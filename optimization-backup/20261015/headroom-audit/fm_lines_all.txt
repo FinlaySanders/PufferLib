@@ -1,0 +1,292 @@
+fast move share of whole process: cycles 32.6%, mispredicts 36.1%, DSB misses 23.0%, L1i misses 15.3%
+
+phase (share of fast-move samples)               cycles  mispredicts   DSB misses   L1i misses
+entry, hide check, believed position, intent         2.1%         2.1%         1.7%         1.9%
+leprechaun, track following                        1.6%         2.2%         0.6%         0.0%
+line of fire, load and likes                       7.2%         6.6%         4.4%         6.2%
+object search                                     30.3%        33.0%        34.8%        23.5%
+legal moves window                                20.3%        20.5%        25.3%        30.1%
+candidate selection                               19.4%        20.7%        18.7%        20.6%
+move execution, display                            2.5%         2.1%         2.2%         1.0%
+post-move rules                                   11.5%        11.2%         8.5%        11.2%
+outside monmove.c (inlined helpers)                5.2%         1.6%         3.9%         5.4%
+
+top source lines by cycles (monmove.c line | innermost location | cycles% mispredicts% DSB% L1i%)
+ 1169  10.5  15.0  10.2   4.4 | int mt2_n = nh_mt2_s3 ? mt2_box_objects(lmx, oomx, lmy, oomy, mt2_list
+ None   5.2   1.6   3.9   5.4 | 
+ 1466   3.4   1.6   2.4   1.0 | if (rn2(4 * (cnt - j)))
+ 1683   3.3   2.7   2.4   2.3 | nh_newsym_moved_far(mtmp->mx, mtmp->my);
+ 1561   2.9   4.1   1.6   0.8 | nh_newsym_moved_far(omx, omy); /* update the old position */
+ 1462   2.7   5.4   2.4   0.2 | hits |= (unsigned int) ((j < jcnt) & (nx == mtrk[j].x) & (ny == mtrk[j
+ 1173   2.7   2.9   2.6   2.5 | otmp = nh_fobj_next(&cursor, otmp, lmx, oomx, lmy, oomy)) {
+ 1120   2.6   1.4   1.1   2.3 | in_line = (lined_up(mtmp)
+ 1448   2.5   3.7   5.0   8.9 | trackmask |= nh_move_position_bit(omx, omy, mtmp->mtrack[j].x, mtmp->m
+ 1159   1.9   1.7   2.9   2.3 | || conceals) && (!mt2_in_shop(omx, omy)
+ 1338   1.9   0.8   2.3   1.2 | unsigned int bad = nh_move_neighbours((cols[0].special & ~(cols[0].doo
+ 1131   1.8   2.2   1.4   1.5 | pctload = (curr_mon_load(mtmp) * 100) / nh_spw_maxload[ptr - mons];
+ 1473   1.7   1.6   1.1   1.0 | int take = appr ? ((nearer != (appr < 0)) | !mmoved) : (!rn2(++chcnt) 
+ 1470   1.4   0.9   0.9   0.4 | ndist = dist2(nx, ny, gx, gy);
+ 1221   1.3   0.2   0.3   0.2 | && (SPWQ(ptr, SPW_THROWSROCKS, throws_rocks(ptr)) || !sobj_at(BOULDER,
+ 1101   1.3   1.9   0.4   0.0 | if ((lepgold = findgold(mtmp->minvent))
+ 1262   1.3   0.8   2.4   0.4 | if ((mtoo = m_at(xx, yy)) != 0
+ 1348   1.2   0.0   1.0   1.7 | unsigned int nonrock_n = nh_move_neighbours(cols[0].nonrock, cols[1].n
+ 1451   1.2   1.1   1.0   1.5 | if (!mtmp->mpeaceful && level.lflags.shortsighted
+ 1078   1.1   0.6   1.0   0.4 | set_apparxy(mtmp); /* second call of the original: re-guesses for Invi
+ 1119   1.0   0.9   0.6   0.8 | if (appr == 1 || Upolyd || nh_lined_geom(mtmp)) {
+ 1344   1.0   0.0   1.4   1.0 | && distmin(omx, omy, u.ux, u.uy) > 1 && distmin(omx, omy, mtmp->mux, m
+ 1341   1.0   0.2   1.5   0.8 | door_n = nh_move_neighbours(cols[0].door & dmask, cols[1].door & dmask
+ 1410   1.0   1.0   1.6   2.9 | cnt++;
+ 1151   0.9   0.6   1.0   1.2 | if (distmin(mtmp->mux, mtmp->muy, omx, omy) < SQSRCHRADIUS
+ 1349   0.9   0.0   0.9   0.0 | unsigned int occ = nh_move_neighbours(cols[0].occupied, cols[1].occupi
+ 1401   0.9   1.1   1.5   1.0 | int b = __builtin_ctz(cand);
+ 1271   0.8   0.4   1.6   0.6 | if ((is_pool(xx, yy) && !SPWQ(ptr, SPW_SWIMMER, is_swimmer(ptr)))
+ 1404   0.8   1.0   1.3   1.2 | poss[cnt].y = omy - 1 + b % 3;
+ 1400   0.8   1.0   1.0   0.4 | while (cand) {
+ 1191   0.8   0.1   0.8   0.8 | if ((mtoo = m_at(xx, yy)) != 0
+ 1450   0.8   1.5   0.8   1.5 | nidist = dist2(nix, niy, gx, gy);
+ 1403   0.8   1.1   1.6   1.2 | poss[cnt].x = omx - 1 + b / 3;
+ 1358   0.8   1.4   0.6   0.6 | dm = NH_TILE(omx - 1 + b / 3, omy - 1 + b % 3).rmflags;
+ 1445   0.8   1.0   1.2   0.8 | jcnt = min(MTSZ, cnt - 1);
+ 1458   0.8   0.5   0.7   1.7 | if (appr != 0 && (trackmask & (1U << cbit[i]))) {
+ 1242   0.8   1.1   0.9   0.8 | } else for (mt2_i = 0; mt2_i < mt2_n; mt2_i++) {
+ 1740   0.7   0.3   0.7   0.0 | if (SPWQ(ptr, SPW_HIDESUNDER, hides_under(ptr)) || ptr->mlet == S_EEL)
+ 1156   0.7   1.1   0.6   0.4 | minr = 1;
+ 1200   0.7   0.1   0.6   0.4 | if ((is_pool(xx, yy) && !SPWQ(ptr, SPW_SWIMMER, is_swimmer(ptr)))
+ 1490   0.7   0.2   0.6   0.4 | if (info[chi] & ALLOW_U) {
+ 1562   0.7   0.6   0.5   0.4 | if (NH_SUMMARY(mtmp->mx, mtmp->my).move_trap_present) { /* mintrap() w
+ 1152   0.6   0.6   0.9   1.0 | && !mtmp->mpeaceful)
+ 1455   0.6   0.6   0.5   0.2 | for (i = 0; i < cnt; i++) {
+ 1571   0.6   0.8   0.5   0.8 | if (!unlock_known && IS_DOOR(TYP_AT(mtmp->mx, mtmp->my))) { can_unlock
+ 1475   0.6   0.4   0.5   1.5 | nix = (xchar) ((nx & m) | (nix & ~m));
+ 1343   0.6   0.3   0.7   0.6 | plain = !bad && !((((cols[1].special & ~(cols[1].door & dmask)) | cols
+ 1406   0.6   1.0   0.8   0.6 | info[cnt] = 0L; /* no hero/image/monster cell in a plain window: only 
+ 1378   0.6   0.9   0.8   3.1 | if (odm || (isdoor && (NH_TILE(omx - 1 + b / 3, omy - 1 + b % 3).rmfla
+ 1685   0.5   0.4   0.4   0.4 | if (nh_move_obj_at(mtmp->mx, mtmp->my) && mtmp->mcanmove) {
+ 1478   0.5   0.6   0.4   0.0 | chi = (i & m) | (chi & ~m);
+ 1342   0.5   0.2   0.4   0.6 | origin_door = ((cols[1].door & dmask) >> omy) & 1U;
+ 1388   0.4   0.4   0.6   0.2 | unsigned int worm_n = (o1 & o3) | ((o1 & o5) << 2) | ((o7 & o3) << 6) 
+ 1386   0.4   0.9   0.4   1.7 | unsigned int squeeze_n = (r1 & r3) | ((r1 & r5) << 2) | ((r7 & r3) << 
+ 1340   0.4   0.7   0.4   0.6 | (cols[2].special & ~(cols[2].door & dmask)) | cols[2].pile | cols[2].t
+ 1258   0.4   0.3   0.7   0.0 | if (xx >= lmx && xx <= oomx && yy >= lmy && yy <= oomy) {
+ 1476   0.4   0.1   0.4   0.2 | niy = (xchar) ((ny & m) | (niy & ~m));
+ 1556   0.4   0.1   0.4   0.0 | boolean canseeit = cansee(mtmp->mx, mtmp->my);
+ 1414   0.4   0.5   0.3   0.0 | can_unlock = (can_open && monhaskey(mtmp, TRUE));
+ 1286   0.4   0.9   0.3   0.2 | || (ptr == &mons[PM_GELATINOUS_CUBE]
+ 1544   0.4   0.7   0.3   0.0 | remove_monster(omx, omy);
+ 1292   0.4   0.3   0.9   0.4 | && (SPWQ(ptr, SPW_THROWSROCKS, throws_rocks(ptr)) || !sobj_at(BOULDER,
+ 1752   0.4   0.3   0.2   0.4 | }
+ 1285   0.4   0.1   0.4   0.2 | || (conceals && !cansee(otmp->ox, otmp->oy))
+ 1402   0.4   0.6   0.7   0.8 | cand &= cand - 1;
+ 1350   0.4   0.0   0.4   0.0 | unsigned int cand = nonrock_n & ~occ;
+ 1133   0.4   0.2   0.2   0.4 | likegems = ((spw & SPW_LIKEGEMS) && pctload < 85);
+ 1339   0.4   0.6   0.2   0.4 | (cols[1].special & ~(cols[1].door & dmask)) | cols[1].pile | cols[1].t
+ 1465   0.4   0.7   0.1   0.0 | hits &= hits - 1;
+ 1477   0.4   0.2   0.3   0.4 | nidist = (ndist & m) | (nidist & ~m);
+ 1249   0.4   0.5   0.6   0.2 | if (otmp->otyp == ROCK)
+ 1546   0.4   0.3   0.3   0.0 | NH_SET_MON(nix, niy, mtmp);
+ 1322   0.4   1.1   0.4   0.4 | if (minr < SQSRCHRADIUS && appr == -1) {
+ 1456   0.3   0.3   0.1   0.2 | nx = poss[i].x;
+ 1689   0.3   0.4   0.2   0.8 | int pctload = (curr_mon_load(mtmp) * 100) / max_mon_load(mtmp);
+ 1187   0.3   0.1   0.4   0.4 | if (xx >= lmx && xx <= oomx && yy >= lmy && yy <= oomy) {
+ 1395   0.3   0.6   0.3   0.0 | if (worm_cross(omx, omy, omx - 1 + b / 3, omy - 1 + b % 3))
+ 1405   0.3   0.6   0.3   0.0 | cbit[cnt] = b;
+ 1158   0.3   0.2   0.5   0.2 | if ((likegold || likegems || likeobjs || likemagic || likerock
+ 1373   0.3   0.8   0.3   2.1 | boolean rogue = Is_rogue_level(&u.uz);
+ 1370   0.3   0.5   0.4   0.4 | } else if ((cand & 0x145U) && (origin_door || (cand & door_n & 0x145U)
+ 1178   0.3   0.3   0.5   0.6 | if (otmp->otyp == ROCK)
+ 1214   0.3   0.1   0.3   0.0 | || (conceals && !cansee(otmp->ox, otmp->oy))
+ 1102   0.3   0.2   0.1   0.0 | && (lepgold->quan > ((ygold = findgold(invent)) ? ygold->quan : 0L)))
+ 1138   0.3   0.4   0.2   0.2 | conceals = (spw & SPW_HIDESUNDER) != 0;
+ 1276   0.3   0.3   0.4   0.4 | || (likeobjs && index(practical, otmp->oclass)
+ 1447   0.2   0.1   0.4   0.6 | for (j = 0; j < jcnt; j++)
+ 1392   0.2   0.1   0.2   0.2 | while (worm_n) {
+ 1318   0.2   0.5   0.1   0.0 | likegems = likeobjs = likemagic = likerock = conceals = 0;
+ 1463   0.2   0.2   0.1   0.0 | while (hits) {
+ 1387   0.2   0.3   0.3   0.6 | unsigned int o1 = (occ >> 1) & 1U, o3 = (occ >> 3) & 1U, o5 = (occ >> 
+ 1708   0.2   0.1   0.3   0.8 | if (g_at(mtmp->mx, mtmp->my) && likegold)
+ 1263   0.2   0.3   0.2   0.2 | && (mtoo->msleeping || mtoo->mundetected
+ 1130   0.2   0.4   0.2   0.0 | || !(spw & (SPW_MINDLESS | SPW_ANIMAL)))
+ 1075   0.2   0.5   0.2   0.4 | if ((spw & SPW_HIDESUNDER) && NH_SUMMARY(omx, omy).move_obj_present &&
+ 1376   0.2   0.2   0.3   0.8 | int b = __builtin_ctz(dbits), isdoor = (door_n >> b) & 1U;
+ 1393   0.2   0.1   0.3   0.6 | int b = __builtin_ctz(worm_n);
+ 1549   0.2   0.1   0.3   0.0 | mtmp->mtrack[j] = mtmp->mtrack[j - 1];
+ 1337   0.2   0.6   0.4   0.4 | unsigned int dmask = nh_mt2_s7 ? ~0U : 0U;
+ 1494   0.2   0.2   0.1   0.0 | if (nix == u.ux && niy == u.uy) {
+ 1136   0.2   0.1   0.2   0.2 | likemagic = ((spw & SPW_LIKEMAGIC) && pctload < 85);
+ 1359   0.2   0.1   0.3   1.0 | if (dm & D_LOCKED) {
+ 1280   0.2   0.2   0.2   0.0 | || (likemagic && index(magical, otmp->oclass))
+ 1087   0.2   0.2   0.0   0.2 | && (NH_TILE(gx, gy).lit || !NH_TILE(omx, omy).lit)
+ 1505   0.2   0.1   0.1   0.2 | if ((info[chi] & ALLOW_M) || (nix == mtmp->mux && niy == mtmp->muy)) {
+ 1435   0.2   0.6   0.1   0.4 | cbit[chi] = 3 * (poss[chi].x - omx + 1) + (poss[chi].y - omy + 1);
+ 1457   0.2   0.0   0.2   0.2 | ny = poss[i].y;
+ 1744   0.2   0.1   0.2   0.0 | if (mtmp->mundetected
+ 1163   0.2   0.0   0.2   0.0 | oomx = min(COLNO - 1, omx + minr);
+ 1354   0.2   0.1   0.2   0.4 | if (!(spw & SPW_AMORPHOUS) && !doorbuster) {
+ 1114   0.2   0.0   0.1   0.2 | if ((!mtmp->mpeaceful || !rn2(10)) && !Is_rogue_level(&u.uz)) { /* the
+ 1368   0.2   0.0   0.1   0.0 | if (spw & SPW_NODIAG) {
+ 1434   0.2   0.5   0.2   0.0 | for (chi = 0; chi < cnt; chi++)
+ 1095   0.2   0.3   0.0   0.0 | || ((spw & SPW_RANDAPPR) && !rn2(3)))
+ 1290   0.1   0.1   0.1   0.0 | && touch_artifact(otmp, mtmp)) {
+ 1134   0.1   0.3   0.2   0.0 | uses_items = (!(spw & (SPW_MINDLESS | SPW_ANIMAL)) && pctload < 75);
+ 1275   0.1   0.0   0.2   0.2 | if (((likegold && otmp->oclass == COIN_CLASS)
+ 1059   0.1   0.3   0.2   0.0 | boolean can_open = 0, can_unlock = 0, doorbuster = 0;
+ 1574   0.1   0.3   0.1   0.2 | && !SPWQ(ptr, SPW_PASSWALL, passes_walls(ptr)) /* doesn't need to open
+ 1471   0.1   0.1   0.1   0.2 | nearer = (ndist < nidist);
+ 1351   0.1   0.0   0.1   0.0 | if (cand & door_n) {
+ 1282   0.1   0.1   0.1   0.2 | || (likerock && otmp->otyp == BOULDER)
+ 1558   0.1   0.1   0.1   0.0 | if (mmoved == 1) {
+ 1745   0.1   0.1   0.1   0.2 | || (mtmp->mcanmove && !mtmp->msleeping && rn2(5)))
+ 1542   0.1   0.2   0.1   0.0 | if (n_regions && !m_in_out_region(mtmp, nix, niy))
+ 1281   0.1   0.3   0.2   0.2 | || (uses_items && searches_for_item(mtmp, otmp))
+ 1717   0.1   0.0   0.2   0.6 | if (!mt2_in_shop(mtmp->mx, mtmp->my) || !rn2(25)) { /* v1.9: same pred
+ 1071   0.1   0.1   0.2   0.0 | boolean unlock_known = 0; /* can_unlock is three inventory walks: comp
+ 1374   0.1   0.3   0.1   0.0 | int odm = origin_door ? (NH_TILE(omx, omy).rmflags & ~D_BROKEN) : 0;
+ 1551   0.1   0.1   0.1   0.2 | mtmp->mtrack[0].y = omy;
+ 1243   0.1   0.4   0.2   0.2 | otmp = mt2_list[mt2_i];
+ 1192   0.1   0.1   0.0   0.2 | && (mtoo->msleeping || mtoo->mundetected
+ 1155   0.1   0.1   0.1   0.2 | if (!mtmp->mpeaceful && SPWQ(ptr, SPW_MERC, is_mercenary(ptr)))
+ 1479   0.1   0.0   0.1   0.0 | mmoved |= (schar) take;
+ 1533   0.1   0.0   0.1   0.2 | mtmp2 = m_at(nix, niy);
+ 1124   0.1   0.0   0.0   0.0 | tbx = mtmp->mux - mtmp->mx;
+ 1139   0.1   0.3   0.1   0.0 | setlikes = TRUE;
+ 1153   0.1   0.1   0.2   0.0 | minr--;
+ 1137   0.1   0.2   0.1   0.0 | likerock = ((spw & SPW_THROWSROCKS) && pctload < 50 && !Sokoban);
+ 1272   0.1   0.0   0.1   0.4 | || (is_lava(xx, yy) && !SPWQ(ptr, SPW_LIKELAVA, likes_lava(ptr))))
+ 1210   0.1   0.0   0.0   0.2 | || (uses_items && searches_for_item(mtmp, otmp))
+ 1251   0.1   0.0   0.2   0.2 | xx = otmp->ox;
+ 1164   0.1   0.2   0.2   0.2 | oomy = min(ROWNO - 1, omy + minr);
+ 1357   0.1   0.1   0.1   0.2 | dbits &= dbits - 1;
+ 1573   0.1   0.0   0.0   0.0 | if (IS_DOOR(TYP_AT(mtmp->mx, mtmp->my))
+ 1666   0.1   0.0   0.1   0.0 | } else if (TYP_AT(mtmp->mx, mtmp->my) == IRONBARS) {
+ 1382   0.1   0.1   0.0   0.0 | if (spw & SPW_NODIAG) {
+ 1172   0.1   0.1   0.1   0.0 | otmp;
+ 1389   0.1   0.0   0.1   0.2 | if ((cand & squeeze_n) && cant_squeeze_thru(mtmp))
+ 1103   0.1   0.0   0.0   0.0 | appr = -1;
+ 1394   0.1   0.1   0.1   0.2 | worm_n &= worm_n - 1;
+ 1529   0.1   0.0   0.1   0.0 | if ((info[chi] & ALLOW_MDISP)) {
+ 1132   0.1   0.1   0.0   0.4 | likegold = ((spw & SPW_LIKEGOLD) && pctload < 95);
+ 1225   0.1   0.0   0.0   0.0 | && !onscary(xx, yy, mtmp)) {
+ 1166   0.1   0.0   0.3   0.0 | lmy = max(0, omy - minr);
+ 1098   0.1   0.0   0.0   0.0 | if (!(mtmp->mconf || (u.uswallow && mtmp == u.ustuck))) { /* the origi
+ 1332   0.1   0.0   0.1   0.2 | nix = omx;
+ 1692   0.1   0.0   0.2   1.0 | likegold = (SPWQ(ptr, SPW_LIKEGOLD, likes_gold(ptr)) && pctload < 95);
+ 1180   0.1   0.0   0.1   0.0 | xx = otmp->ox;
+ 1181   0.1   0.0   0.0   0.0 | yy = otmp->oy;
+ 1209   0.1   0.0   0.1   0.0 | || (likemagic && index(magical, otmp->oclass))
+ 1297   0.1   0.1   0.1   0.2 | minr = distmin(omx, omy, xx, yy);
+ 1391   0.1   0.0   0.1   0.0 | worm_n &= cand;
+ 1283   0.1   0.0   0.2   0.2 | || (likegems && otmp->oclass == GEM_CLASS
+ 1444   0.0   0.0   0.1   0.0 | chcnt = 0;
+ 1204   0.0   0.0   0.1   0.6 | if (((likegold && otmp->oclass == COIN_CLASS)
+ 1170   0.0   0.1   0.0   0.0 | if (mt2_n < 0) {
+ 1384   0.0   0.1   0.1   0.0 | } else if (cand & 0x145U) {
+ 1129   0.0   0.0   0.0   0.0 | if ((spw & (SPW_LIKEGOLD | SPW_LIKEGEMS | SPW_LIKEOBJS | SPW_LIKEMAGIC
+ 1550   0.0   0.0   0.1   0.0 | mtmp->mtrack[0].x = omx;
+ 1088   0.0   0.0   0.0   0.6 | && (dist2(omx, omy, gx, gy) <= 36));
+ 1747   0.0   0.1   0.1   0.2 | newsym(mtmp->mx, mtmp->my);
+ 1487   0.0   0.1   0.1   0.0 | if (mmoved) {
+ 1323   0.0   0.2   0.1   0.0 | if (distmin(omx, omy, mtmp->mux, mtmp->muy) <= 3) {
+ 1299   0.0   0.0   0.0   0.2 | oomy = min(ROWNO - 1, omy + minr);
+ 1211   0.0   0.1   0.0   0.0 | || (likerock && otmp->otyp == BOULDER)
+ 1201   0.0   0.0   0.1   0.2 | || (is_lava(xx, yy) && !SPWQ(ptr, SPW_LIKELAVA, likes_lava(ptr))))
+ 1205   0.0   0.1   0.1   0.2 | || (likeobjs && index(practical, otmp->oclass)
+ 1617   0.0   0.0   0.0   0.0 | } else if (here->doormask == D_CLOSED && can_open) {
+ 1416   0.0   0.0   0.0   0.0 | flag = mtmp->mpeaceful ? (ALLOW_SANCT | ALLOW_SSM) : ALLOW_U; /* Confl
+ 1377   0.0   0.1   0.1   0.2 | dbits &= dbits - 1;
+ 1547   0.0   0.0   0.1   0.0 | mtmp->mstate &= ~(MON_OFFMAP | MON_MIGRATING | MON_LIMBO | MON_BUBBLEM
+ 1356   0.0   0.0   0.1   0.2 | int b = __builtin_ctz(dbits), dm;
+ 1464   0.0   0.0   0.1   0.0 | j = __builtin_ctz(hits);
+ 1215   0.0   0.0   0.1   0.0 | || (ptr == &mons[PM_GELATINOUS_CUBE]
+ 1421   0.0   0.1   0.0   0.2 | if ((spw & SPW_HUMAN) || ptr == &mons[PM_MINOTAUR])
+ 1730   0.0   0.0   0.0   0.0 | if (picked)
+ 1712   0.0   0.0   0.0   0.0 | if (ptr == &mons[PM_GELATINOUS_CUBE]) {
+ 1229   0.0   0.0   0.0   0.0 | lmx = max(1, omx - minr);
+ 1375   0.0   0.0   0.0   0.0 | while (dbits) {
+ 1369   0.0   0.0   0.1   0.0 | cand &= 0x0aaU;
+ 1165   0.0   0.0   0.0   0.4 | lmx = max(1, omx - minr);
+ 1171   0.0   0.2   0.0   0.2 | for (otmp = nh_fobj_next(&cursor, (struct obj *) 0, lmx, oomx, lmy, oo
+ 1729   0.0   0.0   0.0   0.0 | picked |= mpickstuff(mtmp, (char *) 0);
+ 1363   0.0   0.1   0.0   0.0 | if ((dm & D_CLOSED) && !can_open)
+ 1226   0.0   0.1   0.0   0.0 | minr = distmin(omx, omy, xx, yy);
+ 1291   0.0   0.0   0.0   0.0 | if (can_carry(mtmp, otmp) > 0
+ 1693   0.0   0.0   0.0   0.2 | likegems = (SPWQ(ptr, SPW_LIKEGEMS, likes_gems(ptr)) && pctload < 85);
+ 1697   0.0   0.0   0.0   0.2 | likemagic = (SPWQ(ptr, SPW_LIKEMAGIC, likes_magic(ptr)) && pctload < 8
+ 1379   0.0   0.1   0.1   0.4 | cand &= ~(1U << b);
+ 1220   0.0   0.0   0.0   0.0 | if (can_carry(mtmp, otmp) > 0
+ 1219   0.0   0.0   0.0   0.0 | && touch_artifact(otmp, mtmp)) {
+ 1252   0.0   0.0   0.1   0.0 | yy = otmp->oy;
+ 1264   0.0   0.1   0.0   0.0 | || (mtoo->mappearance && !mtoo->iswiz)
+ 1327   0.0   0.0   0.0   0.2 | appr = 1;
+ 1298   0.0   0.0   0.1   0.2 | oomx = min(COLNO - 1, omx + minr);
+ 1592   0.0   0.0   0.1   0.4 | if (flags.verbose && canseemon(mtmp))
+ 1423   0.0   0.1   0.0   0.0 | if ((spw & SPW_UNDEAD) && ptr->mlet != S_GHOST)
+ 1720   0.0   0.1   0.0   0.2 | if (likeobjs)
+ 1361   0.0   0.0   0.0   0.0 | if (!can_unlock) { cand &= ~(1U << b); continue; }
+ 1703   0.0   0.0   0.0   0.0 | if (metallivorous(ptr)) {
+ 1296   0.0   0.1   0.1   0.0 | && !onscary(xx, yy, mtmp)) {
+ 1355   0.0   0.0   0.0   0.2 | while (dbits) {
+ 1449   0.0   0.1   0.0   0.0 | chi = -1;
+ 1265   0.0   0.0   0.1   0.0 | || !mtoo->data->mmove))
+ 1222   0.0   0.0   0.1   0.0 | && (!SPWQ(ptr, SPW_UNICORN, is_unicorn(ptr))
+ 1696   0.0   0.0   0.0   0.0 | likeobjs = (SPWQ(ptr, SPW_LIKEOBJS, likes_objs(ptr)) && pctload < 75);
+ 1122   0.0   0.0   0.0   0.0 | <= (throws_rocks(youmonst.data) ? 20 : ACURRSTR / 2 + 1)));
+ 1193   0.0   0.0   0.0   0.0 | || (mtoo->mappearance && !mtoo->iswiz)
+ 1577   0.0   0.0   0.0   0.0 | boolean btrapped = (here->doormask & D_TRAPPED) != 0,
+ 1206   0.0   0.0   0.0   0.0 | && (otmp->otyp != CORPSE
+ 1333   0.0   0.0   0.0   0.0 | niy = omy;
+ 1390   0.0   0.0   0.1   0.0 | cand &= ~squeeze_n;
+ 1428   0.0   0.0   0.0   0.0 | flag |= OPENDOOR;
+ 1694   0.0   0.0   0.0   0.0 | uses_items =
+ 1127   0.0   0.0   0.0   0.0 | if (appr != 1 || !in_line) {
+ 1305   0.0   0.0   0.1   0.0 | if (gx == omx && gy == omy) {
+ 1727   0.0   0.0   0.0   0.0 | picked |= mpickstuff(mtmp, gem_class);
+ 1746   0.0   0.0   0.0   0.2 | (void) hideunder(mtmp);
+ 1135   0.0   0.0   0.0   0.0 | likeobjs = ((spw & SPW_LIKEOBJS) && pctload < 75);
+ 1194   0.0   0.0   0.0   0.0 | || !mtoo->data->mmove))
+ 1301   0.0   0.0   0.1   0.0 | lmy = max(0, omy - minr);
+ 1751   0.0   0.0   0.0   0.0 | return mmoved;
+ 1300   0.0   0.0   0.0   0.0 | lmx = max(1, omx - minr);
+ 1160   0.0   0.0   0.0   0.0 | || (!rn2(25) && !mtmp->isshk))) {
+ 1688   0.0   0.0   0.0   0.0 | if (setlikes) {
+ 1121   0.0   0.0   0.0   0.2 | && (distmin(mtmp->mx, mtmp->my, mtmp->mux, mtmp->muy)
+ 1721   0.0   0.0   0.0   0.0 | picked |= mpickstuff(mtmp, practical);
+ 1364   0.0   0.1   0.0   0.0 | cand &= ~(1U << b);
+ 1106   0.0   0.0   0.0   0.0 | register coord *cp = gettrack(omx, omy);
+ 1360   0.0   0.0   0.0   0.0 | if (!unlock_known) { can_unlock = (can_open && monhaskey(mtmp, TRUE));
+ 1698   0.0   0.0   0.0   0.2 | likerock = (SPWQ(ptr, SPW_THROWSROCKS, throws_rocks(ptr)) && pctload <
+ 1228   0.0   0.0   0.0   0.0 | oomy = min(ROWNO - 1, omy + minr);
+ 1563   0.0   0.0   0.0   0.0 | if (mintrap(mtmp) >= 2) {
+ 1420   0.0   0.0   0.0   0.0 | flag |= ALLOW_BARS;
+ 1545   0.0   0.1   0.0   0.0 | mtmp->mx = nix, mtmp->my = niy; /* place_monster() without its consist
+ 1722   0.0   0.0   0.0   0.0 | if (likemagic)
+ 1212   0.0   0.0   0.0   0.0 | || (likegems && otmp->oclass == GEM_CLASS
+ 1213   0.0   0.0   0.0   0.0 | && objects[otmp->otyp].oc_material != MINERAL)
+ 1425   0.0   0.0   0.0   0.0 | if (spw & SPW_THROWSROCKS)
+ 1227   0.0   0.0   0.0   0.0 | oomx = min(COLNO - 1, omx + minr);
+ 1315   0.0   0.0   0.0   0.0 | } else if (likegold) {
+ 1293   0.0   0.0   0.0   0.0 | && (!SPWQ(ptr, SPW_UNICORN, is_unicorn(ptr))
+ 1431   0.0   0.0   0.0   0.0 | if (doorbuster)
+ 1093   0.0   0.0   0.0   0.0 | if ((should_see && Invis && !(spw & SPW_PERCEIVES) && rn2(11))
+ 1063   0.0   0.0   0.0   0.0 | schar mmoved = 0;
+ 1433   0.0   0.0   0.0   0.0 | cnt = mfndpos(mtmp, poss, info, flag);
+ 1207   0.0   0.0   0.0   0.0 | || (ptr->mlet == S_NYMPH
+ 1581   0.0   0.0   0.0   0.0 | if (btrapped && has_magic_key(mtmp)) {
+ 1417   0.0   0.0   0.0   0.0 | if (spw & SPW_MINION)
+ 1578   0.0   0.0   0.0   0.2 | observeit = canseeit && canspotmon(mtmp);
+ 1726   0.0   0.0   0.0   0.0 | if (likegems)
+ 1735   0.0   0.0   0.0   0.4 | newsym(mtmp->mx, mtmp->my);
+ 1728   0.0   0.0   0.0   0.0 | if (uses_items)
+ 1695   0.0   0.0   0.0   0.0 | (!SPWQ(ptr, SPW_MINDLESS, mindless(ptr)) && !SPWQ(ptr, SPW_ANIMAL, is_
+ 1231   0.0   0.0   0.0   0.0 | gx = otmp->ox;
+ 1734   0.0   0.0   0.0   0.0 | if (mtmp->minvis) {
+ 1234   0.0   0.0   0.0   0.0 | if (gx == omx && gy == omy) {
+ 1277   0.0   0.0   0.0   0.0 | && (otmp->otyp != CORPSE
+ 1109   0.0   0.0   0.0   0.0 | gy = cp->y;
+ 1317   0.0   0.0   0.0   0.0 | uses_items = 0;
+ 1415   0.0   0.1   0.0   0.0 | unlock_known = 1;
+ 1232   0.0   0.0   0.0   0.0 | gy = otmp->oy;
+ 1278   0.0   0.1   0.0   0.0 | || (ptr->mlet == S_NYMPH
+ 1302   0.0   0.0   0.0   0.0 | gx = otmp->ox;
+ 1303   0.0   0.0   0.0   0.0 | gy = otmp->oy;
+ 1094   0.0   0.0   0.0   0.0 | || mtmp->mpeaceful
+ 1076   0.0   0.0   0.0   0.2 | return 0; /* do not leave hiding place */

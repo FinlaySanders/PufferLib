@@ -526,3 +526,14 @@ Trainer (information only; 5M/2048 scheduler sched_v22, plain PGO lib): NH_MT2=0
 (engine A+D+E +4.8% landed earlier, kernel v1.9 +21.5% on top).
 ROUND CLOSED 2026-10-15 00:51 (user moved the box to the drone sweep). Not landed on fast-nle: landing = mt2_kernel.patch onto
 /puffertank/optimization-backup-20261008/fast-nle + the deferred live 1B seed under gdb (champion10 run_ade.sh recipe).
+
+## FAST MOVE v3 MILESTONE 1 (15:13-15:40) — A kept (+0.22% PGO), B and C reverted; process repaired (headroom dir METHOD.md)
+A lined_up geometry gate for every appr: exact, plain +0.4%, PGO 37,880 -> 37,962 (+0.22%, 3/3 reps). B track-hits table: exact,
+-0.3% (real mispredicts +5.1%/kinstr from a new per-entry branch). C one object-search body: exact, -0.35%. Prediction was +3%.
+
+## FAST MOVE v3 MILESTONE 2 (17:26-17:44) — v2.1 object-interest categories: EXACT, +3.79% PGO (37,974 -> 39,413, 3/3 reps)
+nh_objcat (superset of every interest term; bit 128 any non-rock for hiders; rocks 0), per-cell OR kept by nh_pile_update and
+refreshed at the two corpsenm writers (v2.1b: mkcorpstat after mksobj_at, set_corpsenm); filtered box gather + cursor filter.
+First build broke the 8-game hash: the CG oracle showed 1,292 stale bytes, all bit 8 (corpsenm-dependent) -> v2.1b. Then: 8-game
+hash, quick gates 5/5, CG oracle 0 mismatches over 128 games, rotation hash, corpus 16,777,216 / 0, PGO gates 5/5.
+Plain +3.88%. Engine total vs landed fastnle_ade PGO: 31,211 -> 39,413 (+26.3%).
