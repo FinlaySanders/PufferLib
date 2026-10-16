@@ -1,0 +1,14 @@
+[06:47:52] pgo workload experiment start; base mb_all 70b95add
+[06:50:44] mix built 0d89291a
+[06:51:27] mix exactness: gates rc=0 passes=5 corpus [HASHES lines_pw_mix 16777216 0]
+[07:04:50] mix measured
+[07:07:14] bench built 4ca1eae0
+[07:08:08] bench exactness: gates rc=0 passes=5 corpus [HASHES lines_pw_bench 16777216 0]
+[07:21:33] bench measured
+[07:22:16] hot built 93004b0b
+[07:23:04] hot exactness: gates rc=0 passes=5 corpus [HASHES lines_pw_hot 16777216 0]
+[07:36:23] hot measured
+SUMMARY mix: P mature -0.04%, E mature +1.04%, P steps 0-512 -0.28%, P steps 512-2048 -0.23%, box -0.05%
+SUMMARY bench: P mature -0.43%, E mature +0.02%, P steps 0-512 +0.98%, P steps 512-2048 -0.38%, box -0.13%
+SUMMARY hot: P mature +0.71%, E mature +2.11%, P steps 0-512 +0.74%, P steps 512-2048 +1.01%, box +1.12%
+[07:36:23] PGOW_DONE

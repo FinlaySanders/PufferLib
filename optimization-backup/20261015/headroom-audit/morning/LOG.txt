@@ -1,0 +1,79 @@
+[02:47:56] morning start: base patches [/puffertank/experiments/nethack-headroom-20261015/overnight/patch_e1.py] flags [-march=x86-64-v3 -fno-stack-protector -fcf-protection=none -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -fno-stack-clash-protection] experiments [elig win fo sc cm mi]
+[02:48:38] PGO mb_base a88dd9ae
+[02:49:29] EXACT mb_base: gates rc=0 passes=5 corpus [HASHES lines_mb_base 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+[02:52:20] ORACLE mb_elig: ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 NEWSYM_MISMATCH=0 obs=7a111519e889cf75
+[02:53:02] PGO mb_elig 55d4c0d3
+[02:53:52] EXACT mb_elig: gates rc=0 passes=5 corpus [HASHES lines_mb_elig 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+[03:05:34] AB mb_elig done
+[03:05:34] X elig: P-core 0.233% E-core 0.002%
+[03:08:29] ORACLE mb_win: ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 NEWSYM_MISMATCH=0 obs=7a111519e889cf75
+[03:09:11] PGO mb_win 961b7612
+[03:10:03] EXACT mb_win: gates rc=0 passes=5 corpus [HASHES lines_mb_win 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+[03:21:43] AB mb_win done
+[03:21:43] X win: P-core 1.242% E-core 0.293%
+[03:24:34] ORACLE mb_fo: ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 NEWSYM_MISMATCH=0 obs=7a111519e889cf75
+[03:25:16] PGO mb_fo 490770dc
+[03:26:04] EXACT mb_fo: gates rc=0 passes=5 corpus [HASHES lines_mb_fo 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+[03:37:44] AB mb_fo done
+[03:37:45] X fo: P-core 1.089% E-core 0.346%
+[03:40:40] ORACLE mb_sc: ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 NEWSYM_MISMATCH=0 obs=7a111519e889cf75
+[03:41:21] PGO mb_sc ccc9cc90
+[03:42:12] EXACT mb_sc: gates rc=0 passes=5 corpus [HASHES lines_mb_sc 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+[03:53:52] AB mb_sc done
+[03:53:52] X sc: P-core 1.389% E-core 0.736%
+[03:56:46] ORACLE mb_cm: ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 NEWSYM_MISMATCH=0 obs=7a111519e889cf75
+[03:57:27] PGO mb_cm 108db096
+[03:58:23] EXACT mb_cm: gates rc=0 passes=5 corpus [HASHES lines_mb_cm 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+[04:10:13] AB mb_cm done
+[04:10:13] X cm: P-core -1.452% E-core -2.243%
+[04:13:03] ORACLE mb_mi: ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 NEWSYM_MISMATCH=0 obs=7a111519e889cf75
+[04:13:45] PGO mb_mi a8e9678b
+[04:14:41] EXACT mb_mi: gates rc=0 passes=5 corpus [HASHES lines_mb_mi 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+[04:26:21] AB mb_mi done
+[04:26:21] X mi: P-core 1.040% E-core 0.223%
+[04:26:21] kept (exact, P > +0.15%, E > 0): [ elig win fo sc mi]
+[04:29:15] ORACLE mb_all: ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 NEWSYM_MISMATCH=0 obs=7a111519e889cf75
+[04:29:56] PGO mb_all 70b95add
+[04:30:45] EXACT mb_all: gates rc=0 passes=5 corpus [HASHES lines_mb_all 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+[04:42:22] AB mb_all done
+[04:42:23] COMBINED [ elig win fo sc mi]: P-core 2.583% E-core 0.889%
+[04:45:30] box scoreboard done
+[04:49:50] pool harness done
+[04:49:50] regime check done
+[04:57:36] counters mb_all: cycles -2.59% instructions -3.12% branch-misses -0.36% 
+[04:59:14] atlas mb_all: ==570195== Collected : 11187902303
+[04:59:14] PART1_DONE
+[04:59:14] part 2 start
+[04:59:14] part 2: base mb_all (70b95add), patches [/puffertank/experiments/nethack-headroom-20261015/overnight/patch_e1.py  /puffertank/experiments/nethack-headroom-20261015/morning/patch_elig.py /puffertank/experiments/nethack-headroom-20261015/morning/patch_win.py /puffertank/experiments/nethack-headroom-20261015/morning/patch_fo.py /puffertank/experiments/nethack-headroom-20261015/morning/patch_sc.py /puffertank/experiments/nethack-headroom-20261015/morning/patch_mi.py], items [ds to md mm]
+[05:02:08] ORACLE mb2_ds: SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 NEWSYM_MISMATCH=0 obs=7a111519e889cf75
+[05:02:48] PGO mb2_ds f87ab158
+[05:03:38] EXACT mb2_ds: gates rc=0 passes=5 corpus [HASHES lines_mb2_ds 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+[05:15:12] AB mb2_ds done
+[05:15:12] X2 ds: P-core -0.565% E-core -0.555%
+[05:18:04] ORACLE mb2_to: SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 NEWSYM_MISMATCH=0 obs=7a111519e889cf75
+[05:18:45] PGO mb2_to a814f315
+[05:19:32] EXACT mb2_to: gates rc=0 passes=5 corpus [HASHES lines_mb2_to 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+[05:31:02] AB mb2_to done
+[05:31:02] X2 to: P-core 0.354% E-core 0.907%
+[05:33:56] ORACLE mb2_md: SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 NEWSYM_MISMATCH=0 obs=7a111519e889cf75
+[05:34:38] PGO mb2_md 1fd7ecbc
+[05:35:26] EXACT mb2_md: gates rc=0 passes=5 corpus [HASHES lines_mb2_md 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+[05:46:57] AB mb2_md done
+[05:46:57] X2 md: P-core -0.213% E-core 0.396%
+[05:49:51] ORACLE mb2_mm: SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 NEWSYM_MISMATCH=0 obs=7a111519e889cf75
+[05:50:33] PGO mb2_mm d6a2de07
+[05:51:21] EXACT mb2_mm: gates rc=0 passes=5 corpus [HASHES lines_mb2_mm 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+[06:02:54] AB mb2_mm done
+[06:02:54] X2 mm: P-core -0.261% E-core -0.386%
+[06:02:54] part 2 kept (exact, P > +0.15%, E > 0): [ to]
+[06:05:46] ORACLE mb_all2: SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 NEWSYM_MISMATCH=0 obs=7a111519e889cf75
+[06:06:27] PGO mb_all2 9ca73edb
+[06:07:15] EXACT mb_all2: gates rc=0 passes=5 corpus [HASHES lines_mb_all2 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+[06:18:47] AB mb_all2 done
+[06:18:47] COMBINED2 [ to] vs mb_all: P-core -0.003% E-core 0.078%
+[06:30:25] MORNING final (all2) vs base: P-core +2.13%
+[06:33:33] box scoreboard (morning base vs final) done
+[06:33:33] regime check (morning base vs final) done
+[06:41:20] counters final vs morning base: cycles -2.53% instructions -3.75% branch-misses -0.86% 
+[06:41:20] part 2 done
+[06:41:20] MORNING_DONE

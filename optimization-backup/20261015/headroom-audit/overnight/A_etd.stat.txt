@@ -1,0 +1,21 @@
+
+ Performance counter stats for process id '1270594':
+
+   415,067,596,823      cpu_atom/instructions/                                                
+     <not counted>      cpu_core/instructions/                                                  (0.00%)
+     <not counted>      cpu_core/TOPDOWN.SLOTS/          #      0.0 %  tma_bad_speculation    
+                                                         #      nan %  tma_frontend_bound       (0.00%)
+     <not counted>      cpu_core/topdown-retiring/       #      nan %  tma_backend_bound        (0.00%)
+     <not counted>      cpu_core/topdown-bad-spec/                                              (0.00%)
+     <not counted>      cpu_core/topdown-heavy-ops/      #      nan %  tma_retiring             (0.00%)
+     <not counted>      cpu_core/topdown-fe-bound/                                              (0.00%)
+     <not counted>      cpu_core/topdown-be-bound/                                              (0.00%)
+   422,636,185,111      cpu_atom/TOPDOWN_RETIRING.ALL/   #     42.8 %  tma_retiring           
+                                                         #     22.5 %  tma_bad_speculation    
+   197,343,450,519      cpu_atom/CPU_CLK_UNHALTED.CORE/                                       
+   218,970,538,147      cpu_atom/TOPDOWN_FE_BOUND.ALL/   #     22.2 %  tma_frontend_bound     
+     <not counted>      cpu_core/INT_MISC.UOP_DROPPING/                                         (0.00%)
+   122,771,765,720      cpu_atom/TOPDOWN_BE_BOUND.ALL/   #     12.4 %  tma_backend_bound      
+
+      45.002222915 seconds time elapsed
+

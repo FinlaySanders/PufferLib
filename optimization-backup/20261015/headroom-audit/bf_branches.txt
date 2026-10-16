@@ -1,0 +1,96 @@
+mispredicts (weighted) 3.026e+09, outside libnethack 19.1%; cond branches 9.674e+10
+whole-process mispredict rate per conditional branch 0.0313
+
+ misp%  cum%   rate misp/step  instr | innermost (fn file:line) <- outermost | source
+  3.69   3.7  2.469     60.03  jb     1c87a0 <m_move_fast.lto_pri | m_move_fast monmove.c:1469 <-  | if (appr != 0 && (trackmask & (1U << cbit[i]))) {
+  3.05   6.7  1.100     49.70  cmp    $0xb,%ax                    | movemon mon.c:884 <-  | if (mtmp->movement < NORMAL_SPEED)
+  2.46   9.2  0.225     40.02  jle    1b0c10 <movemon+0x1a0>      | movemon mon.c:884 <-  | if (mtmp->movement < NORMAL_SPEED)
+  1.82  11.0  0.812     29.69  and    0x13f74(%rbp,%rax,4),%esi   | mt2_box_objects monmove.c:2021 <- m_move_fast monmove.c:1178 | while (bits) {
+  1.26  12.3  0.099     20.44  je     1c8898 <m_move_fast.lto_pri | m_move_fast monmove.c:1466 <-  | for (i = 0; i < cnt; i++) {
+  1.11  13.4  0.044     18.07  je     1c8580 <m_move_fast.lto_pri | mt2_box_objects monmove.c:2021 <- m_move_fast monmove.c:1178 | while (bits) {
+  1.02  14.4  0.951     16.57  js     1c8ca0 <m_move_fast.lto_pri | nh_newsym_moved_far display.c:1624 <- m_move_fast monmove.c:1572 | if ((!lev->waslit || (flags.dark_room && iflags.use_color))
+  0.75  15.2  0.149     12.26  jne    1a0cc0 <nle_weight+0x250>   | nle_weight nle.c:725 <-  | int typ = (otmp->dknown && objects[otmp->otyp].oc_name_known
+  0.74  15.9  5.600     12.05  je     1c7e08 <m_move_fast.lto_pri | m_move_fast monmove.c:1381 <-  | } else if ((cand & 0x145U) && (origin_door || (cand & door_n
+  0.73  16.6  0.177     11.83  jae    1c7902 <m_move_fast.lto_pri | m_move_fast monmove.c:1100 <-  | if ((spw & SPW_LEPRECHAUN) && (appr == 1)) {
+  0.70  17.3  0.465     11.40  ja     1b10d8 <movemon+0x668>      | movemon mon.c:888 <-  | if (mtmp->movement >= NORMAL_SPEED)
+  0.66  18.0  0.056     10.76  cmp    $0xb,%ax                    | movemon mon.c:888 <-  | if (mtmp->movement >= NORMAL_SPEED)
+  0.65  18.6  0.441     10.54  jne    1c85b8 <m_move_fast.lto_pri | mt2_box_objects monmove.c:2021 <- m_move_fast monmove.c:1178 | while (bits) {
+  0.63  19.3  0.115     10.33  jne    191150 <vision_recalc+0xa60 | vision_recalc vision.c:951 <-  | || ((next_row[col] & COULD_SEE)
+  0.63  19.9  0.259     10.33  jne    1b8648 <dochug+0x7e8>       | mt2_status_ok monmove.c:951 <- dochug monmove.c:435 | if ((w & nh_mt2_ew.mask[i]) != nh_mt2_ew.want[i]) return 0;
+  0.63  20.5  0.640     10.33  jl     1c85f0 <m_move_fast.lto_pri | mt2_box_objects monmove.c:2019 <- m_move_fast monmove.c:1178 | for (x = lx; x <= hx; x++) {
+  0.61  21.2  0.046      9.90  jne    191040 <vision_recalc+0x950 | vision_recalc vision.c:883 <-  | && (lev->lit || (next_row[col] & TEMP_LIT))) {
+  0.59  21.7  2.250      9.68  and    $0x145,%edx                 | m_move_fast monmove.c:1381 <-  | } else if ((cand & 0x145U) && (origin_door || (cand & door_n
+  0.54  22.3  0.089      8.82  je     1cd378 <find_offensive+0x88 | find_offensive muse.c:1150 <-  | || nohands(mtmp->data))
+  0.53  22.8  0.021      8.61  jne    1b1a70 <mcalcdistress+0x30> | mcalcdistress mon.c:787 <-  | if (mtmp->data->mmove == 0) {
+  0.48  23.3  0.254      7.75  je     1b8300 <dochug+0x4a0>       | mt2_hero_bad monmove.c:879 <- dochug monmove.c:435 | if (!nh_mt2_hero_valid) {
+  0.42  23.7  0.194      6.88  cmp    %ebx,0x28(%rsp)             | mt2_box_objects monmove.c:2019 <- m_move_fast monmove.c:1178 | for (x = lx; x <= hx; x++) {
+  0.42  24.1  0.444      6.88  je     1b1100 <movemon+0x690>      | movemon mon.c:865 <-  | if (nmtmp) { __builtin_prefetch(nmtmp); __builtin_prefetch((
+  0.41  24.5  1.938      6.67  je     1c8628 <m_move_fast.lto_pri | m_move_fast monmove.c:1411 <-  | while (cand) {
+  0.41  25.0  0.153      6.67  je     1c93c0 <m_move_fast.lto_pri | m_move_fast monmove.c:1411 <-  | while (cand) {
+  0.40  25.4 30.000      6.45  jne    1c95f0 <m_move_fast.lto_pri | m_move_fast monmove.c:1403 <-  | while (worm_n) {
+  0.40  25.8  0.857      6.45  je     1c2c46 <mfndpos_masked.lto_ | mfndpos_masked mon.c:2008 <-  | if (nx != x && ny != y
+  0.38  26.1  0.186      6.24  jne    1c93e0 <m_move_fast.lto_pri | m_move_fast monmove.c:1362 <-  | if (cand & door_n) {
+  0.38  26.5  0.081      6.24  jne    1c8fd0 <m_move_fast.lto_pri | mt2_box_objects monmove.c:2024 <- m_move_fast monmove.c:1178 | if (!(nh_move_objcat[x][y] & mm)) continue; /* v2.1: nothing
+  0.37  26.9  0.318      6.02  je     1c2f99 <mfndpos_masked.lto_ | mfndpos_masked mon.c:1979 <-  | while (candidates) {
+  0.36  27.2  0.073      5.81  jne    1b8738 <dochug+0x8d8>       | dochug_fast monmove.c:1902 <- dochug monmove.c:436 | if (!nearby && (SPWQ(mdat, SPW_RANGED, ranged_attk(mdat)) ||
+  0.36  27.6  0.068      5.81  je     1caa5f <m_move_fast.lto_pri | m_move_fast monmove.c:1477 <-  | if (rn2(4 * (cnt - j)))
+  0.36  28.0  0.659      5.81  je     1c91b0 <m_move_fast.lto_pri | m_move_fast monmove.c:1411 <-  | while (cand) {
+  0.33  28.3  0.137      5.38  js     18ed78 <newsym+0x248>       | newsym display.c:906 <-  | } else if (!lev->waslit || (flags.dark_room && iflags.use_co
+  0.33  28.6  0.050      5.38  jne    1c8290 <m_move_fast.lto_pri | m_move_fast monmove.c:1130 <-  | if ((spw & (SPW_LIKEGOLD | SPW_LIKEGEMS | SPW_LIKEOBJS | SPW
+  0.33  28.9  0.269      5.38  je     190ed0 <vision_recalc+0x7e0 | vision_recalc vision.c:882 <-  | } else if ((next_row[col] & COULD_SEE)
+  0.32  29.3  0.045      5.16  jne    1c9b70 <m_move_fast.lto_pri | nh_lined_geom monmove.c:1023 <- m_move_fast monmove.c:1120 | return (dx || dy) && (!dx || !dy || ax == ay) && (ax > ay ? 
+  0.32  29.6  0.087      5.16  test   %ebx,%ebx                   | mt2_box_objects monmove.c:2021 <- m_move_fast monmove.c:1178 | while (bits) {
+  0.32  29.9  0.247      5.16  je     1c92b0 <m_move_fast.lto_pri | m_move_fast monmove.c:1411 <-  | while (cand) {
+  0.30  30.2  2.300      4.95  je     1cac45 <m_move_fast.lto_pri | m_move_fast monmove.c:1582 <-  | if (!unlock_known && IS_DOOR(TYP_AT(mtmp->mx, mtmp->my))) { 
+  0.30  30.5  1.000      4.95  je     1c2c46 <mfndpos_masked.lto_ | mfndpos_masked mon.c:2008 <-  | if (nx != x && ny != y
+  0.30  30.8  1.533      4.95  jb     1c9c60 <m_move_fast.lto_pri | m_move_fast monmove.c:1379 <-  | if (spw & SPW_NODIAG) {
+  0.29  31.1  0.355      4.73  jne    1c2bf0 <mfndpos_masked.lto_ | mfndpos_masked mon.c:2004 <-  | if (!poisongas_ok && !in_poisongas
+  0.29  31.4  3.667      4.73  test   %r9d,%r9d                   | mt2_hero_bad monmove.c:879 <- dochug monmove.c:435 | if (!nh_mt2_hero_valid) {
+  0.29  31.7  0.099      4.73  je     1c8ebe <m_move_fast.lto_pri | nh_newsym_moved_far display.c:1619 <- m_move_fast monmove.c:1694 | || ((s & NH_SENSE_INFRA) && infravisible(mon->data) && could
+  0.28  32.0  0.059      4.52  and    %r9d,%eax                   | m_move_fast monmove.c:1411 <-  | while (cand) {
+  0.28  32.2 10.500      4.52  cmp    %rax,%rbx                   | m_move_fast monmove.c:1466 <-  | for (i = 0; i < cnt; i++) {
+  0.28  32.5  1.000      4.52  je     1c95d0 <m_move_fast.lto_pri | m_move_fast monmove.c:1411 <-  | while (cand) {
+  0.28  32.8  0.073      4.52  jne    1ca438 <m_move_fast.lto_pri | m_move_fast monmove.c:1582 <-  | if (!unlock_known && IS_DOOR(TYP_AT(mtmp->mx, mtmp->my))) { 
+  0.28  33.1  0.128      4.52  jne    1ca6f8 <m_move_fast.lto_pri | findgold steal.c:83 <- m_move_fast monmove.c:1102 | while (chain && chain->otyp != GOLD_PIECE)
+  0.26  33.3  2.222      4.30  test   $0x1,%al                    | vision_recalc vision.c:882 <-  | } else if ((next_row[col] & COULD_SEE)
+  0.26  33.6  0.087      4.30  and    %r12d,%eax                  | m_move_fast monmove.c:1411 <-  | while (cand) {
+  0.25  33.9  0.396      4.09  and    %r9d,%eax                   | m_move_fast monmove.c:1411 <-  | while (cand) {
+  0.25  34.1  1.462      4.09  jne    1c3240 <mfndpos_masked.lto_ | mfndpos_masked mon.c:2090 <-  | if (NH_SUMMARY(nx, ny).move_pile & 1U) {
+  0.25  34.4  0.017      4.09  and    0x2a712(%rdi,%rsi,1),%r13b  | mt2_box_objects monmove.c:2024 <- m_move_fast monmove.c:1178 | if (!(nh_move_objcat[x][y] & mm)) continue; /* v2.1: nothing
+  0.24  34.6  0.041      3.87  jne    18ed98 <newsym+0x268>       | newsym :? <-  | 
+  0.24  34.8  0.011      3.87  je     1b0c10 <movemon+0x1a0>      | dochugw monmove.c:161 <- movemon mon.c:962 | if (occupation && !rd && !Confusion && (!mtmp->mpeaceful || 
+  0.22  35.1  0.014      3.66  and    %r15d,%edx                  | m_move_fast monmove.c:1362 <-  | if (cand & door_n) {
+  0.22  35.3  0.026      3.66  jb     1cabb3 <m_move_fast.lto_pri | m_move_fast monmove.c:1096 <-  | || ((spw & SPW_RANDAPPR) && !rn2(3)))
+  0.22  35.5  0.059      3.66  je     1c8674 <m_move_fast.lto_pri | m_move_fast monmove.c:1462 <-  | if (!mtmp->mpeaceful && level.lflags.shortsighted
+
+ misp%   rate  innermost function
+ 20.59  0.042  m_move_fast
+  7.83  0.040  movemon
+  6.31  0.084  mt2_box_objects
+  3.69  0.056  vision_recalc
+  3.42  0.072  left_side
+  3.36  0.065  right_side
+  3.19  0.041  mfndpos_masked
+  1.92  0.024  nh_newsym_moved_far
+  1.36  0.025  m_move
+  1.24  0.027  newsym
+  1.20  0.013  dochug_fast
+  1.15  0.079  curr_mon_load
+  1.14  0.050  nle_weight
+  0.95  0.022  moveloop
+  0.95  0.056  nh_fobj_next
+  0.90  0.034  nh_objcat
+  0.87  0.025  flush_screen
+  0.79  0.010  dochugw
+  0.77  0.124  mt2_hero_bad
+  0.75  0.030  find_offensive
+  0.74  0.007  mcalcdistress
+  0.70  0.016  mt2_status_ok
+  0.69  0.018  sobj_at
+  0.58  0.098  gethungry
+  0.53  0.073  findgold
+  0.45  0.063  show_glyph
+  0.45  0.238  mt2_in_shop
+  0.40  0.007  nh_lined_geom
+  0.36  0.034  can_carry
+  0.34  0.076  back_to_glyph

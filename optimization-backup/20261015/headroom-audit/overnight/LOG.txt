@@ -1,0 +1,48 @@
+[23:34:53] overnight start; base d3ec2398 twin c6063b6a
+[23:36:54] A pmem (record on cpu 2):  sps=42058.67
+[23:38:55] A ptd3 (stat on cpu 2):  sps=42018.36
+[23:40:56] A ptd4 (stat on cpu 2):  sps=41938.67
+[23:43:56] A ecore (record on cpu 16):  sps=28239.82
+[23:46:56] A etd (stat on cpu 16):  sps=28390.72
+[23:49:55] A emem (record on cpu 16):  sps=28321.53
+[23:50:37] B e1 built [] PGO READY ov_e1 82c743561c46f784627cc06c
+[23:51:30] B e1 exactness: gates rc=0 passes=5 corpus [HASHES lines_ov_e1 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+[00:03:26] B e1 A/B done
+[00:04:08] B v3hard built [-march=x86-64-v3 -fno-stack-protector -fcf-protection=none -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -fno-stack-clash-protection] PGO READY ov_v3hard ee6d64549a8de064eb2b
+[00:04:55] B v3hard exactness: gates rc=0 passes=5 corpus [HASHES lines_ov_v3hard 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+[00:16:46] B v3hard A/B done
+[00:17:27] B e6 built [] PGO READY ov_e6 d250a79bc1bdfeee8a119ed7
+[00:18:19] B e6 exactness: gates rc=0 passes=5 corpus [HASHES lines_ov_e6 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+[00:30:17] B e6 A/B done
+[00:30:59] B native built [-march=native] PGO READY ov_native 001cc1f71bfc48abbeb4
+[00:31:52] B native exactness: gates rc=0 passes=5 corpus [HASHES lines_ov_native 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+[00:43:45] B native A/B done
+[00:44:26] B hard built [-fno-stack-protector -fcf-protection=none -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -fno-stack-clash-protection] PGO READY ov_hard 04e8db4f8cd7bc54f3bff6
+[00:45:23] B hard exactness: gates rc=0 passes=5 corpus [HASHES lines_ov_hard 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+[00:57:18] B hard A/B done
+[00:58:00] B v3e1e6 built [-march=x86-64-v3 -fno-stack-protector -fcf-protection=none -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -fno-stack-clash-protection] PGO READY ov_v3e1e6 f95710bdd76f301812cd
+[00:58:46] B v3e1e6 exactness: gates rc=0 passes=5 corpus [HASHES lines_ov_v3e1e6 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+[01:10:35] B v3e1e6 A/B done
+[01:16:18] packer A/B done
+[01:18:53] C1 atlas done: ==514158== Collected : 11869019512 3048103466 944457145 114652569 37823565 9772615 12848 154427 71330 1855672259 1228581
+[01:19:08] C2 window warm 0 steps 512 done
+[01:20:12] C2 window warm 512 steps 1536 done
+[01:22:11] C2 window warm 2048 steps 2048 done
+[01:23:37] C2 window warm 8192 steps 512 done
+[01:30:18] C3 rotation sweep done
+[01:34:48] C4 scaling done
+[01:34:49] C5 trace: 1599527 bytes
+[01:36:44] C6 census done
+[01:43:08] D scoreboard done
+[01:43:08] OVERNIGHT_DONE
+[01:45:36] E1 packer callgrind done
+[01:49:58] E2 pool bound done
+[01:49:58] APPENDIX_DONE
+[01:58:15] F counters e1: cycles -0.81% instructions +0.70% branch-misses -3.31% 
+[02:06:17] F counters e6: cycles -0.18% instructions -0.23% branch-misses +2.48% 
+[02:14:18] F counters hard: cycles -0.94% instructions -0.85% branch-misses -0.40% 
+[02:22:15] F counters v3hard: cycles -2.14% instructions -3.03% branch-misses +0.25% 
+[02:30:14] F counters native: cycles -1.84% instructions -1.98% branch-misses +0.64% 
+[02:38:09] F counters v3e1e6: cycles -3.09% instructions -2.97% branch-misses -3.22% 
+[02:46:07] F counters x3: cycles -2.10% instructions -2.05% branch-misses +0.54% 
+[02:46:07] COUNTERS_DONE
