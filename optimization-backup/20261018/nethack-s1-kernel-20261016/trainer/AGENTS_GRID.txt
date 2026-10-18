@@ -1,0 +1,9 @@
+G full_lg_a4096_h512_r1 agents=4096 hidden=512 sps_k=382.6 Params 5.1M GPU: 99% Assertion `f' failed.
+G full_lg_a4096_h64_r1 agents=4096 hidden=64 sps_k=462.0 Params 1.1M GPU: 56% Assertion `f' failed.
+G full_lg_a8192_h512_r1 agents=8192 hidden=512 sps_k=none   Assertion `cudaGraphInstantiate( &pufferl->train_cudagraph[slot], graph, 0) == cudaSuccess && "cudaGraphInstantiate failed"' failed.
+G full_lg_a8192_h64_r1 agents=8192 hidden=64 sps_k=240.5 Params 1.1M GPU: 100% Assertion `cudaGraphInstantiate( &pufferl->train_cudagraph[slot], graph, 0) == cudaSuccess && "cudaGraphInstantiate failed"' failed.
+G full_lg_a4096_h512_r2 agents=4096 hidden=512 sps_k=377.9 Params 5.1M GPU: 100% Assertion `f' failed.
+G full_lg_a4096_h64_r2 agents=4096 hidden=64 sps_k=462.2 Params 1.1M GPU: 99% Assertion `f' failed.
+G full_lg_a8192_h512_r2 agents=8192 hidden=512 sps_k=none   Assertion `cudaGraphInstantiate( &pufferl->train_cudagraph[slot], graph, 0) == cudaSuccess && "cudaGraphInstantiate failed"' failed.
+G full_lg_a8192_h64_r2 agents=8192 hidden=64 sps_k=238.8 Params 1.1M GPU: 100% Assertion `cudaGraphInstantiate( &pufferl->train_cudagraph[slot], graph, 0) == cudaSuccess && "cudaGraphInstantiate failed"' failed.
+AGENTS_GRID_DONE

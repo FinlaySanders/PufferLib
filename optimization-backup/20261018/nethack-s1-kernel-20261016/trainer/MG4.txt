@@ -1,0 +1,15 @@
+ref_r1: SPS 673.5K epoch 388.9 ms dashboard Train 777 ms Evaluate 779 ms 
+grp_r1: SPS 706.6K epoch 372.5 ms dashboard Train 713 ms Evaluate 758 ms 
+ref_r2: SPS 673.0K epoch 389.2 ms dashboard Train 777 ms Evaluate 780 ms 
+grp_r2: SPS 708.5K epoch 372.5 ms dashboard Train 713 ms Evaluate 758 ms 
+ref_r3: SPS 673.0K epoch 389.2 ms dashboard Train 779 ms Evaluate 781 ms 
+grp_r3: SPS 702.9K epoch 373.5 ms dashboard Train 716 ms Evaluate 759 ms 
+grp_sync: SPS 370.6K epoch 706.8 ms dashboard Train 278 ms Evaluate 448 ms 
+grp_det1: SPS 694.5K epoch 372.3 ms dashboard Train 714 ms Evaluate 764 ms 
+grp_det2: SPS 693.4K epoch 371.9 ms dashboard Train 715 ms Evaluate 771 ms 
+grp_trace: SPS 705.5K epoch 374.2 ms dashboard Train 715 ms Evaluate 765 ms 
+grouped+lanes1 determinism: run1 vs run2 diffs 0 of 150
+   trace dur_ms=379.9 per_worker_ms: step=325.3 stage=8.5 idle=34.3 other=11.8 | P step=326.1 idle=36.1 | E step=324.9 idle=33.5
+   trace P own 22.1 us (42321) borrowed 26.9 us (62189) | E own 29.0 us (80389) borrowed 37.1 us (77245) | per_worker_ms lockwait=0.7 idle_tail=18.5 crit=1918
+   trace dur_ms=379.9 per_game_ms: ring=20.7 fwd=67.0 ready=152.0 step=3.8 tail_idle=136.4 | finish_ms first=102.1 p10=113.5 median=227.1 p90=357.3 last=379.9
+MG4_DONE

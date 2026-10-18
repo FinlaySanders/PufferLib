@@ -1,0 +1,3 @@
+#!/bin/bash
+cd /puffertank/experiments/nethack-s1-kernel-20261016/port && BASELIB=/puffertank/experiments/nethack-engine-lines-20261014/engines/pk_fl/build PATCHES="/puffertank/experiments/nethack-s1-kernel-20261016/port/patch_k4c.py /puffertank/experiments/nethack-s1-kernel-20261016/port/patch_fl.py" ./run2.sh k4cfl && /puffertank/experiments/nethack-headroom-20261015/hw_pair.sh k4cfl /puffertank/experiments/nethack-engine-lines-20261014/engines/pk_fl/build /puffertank/experiments/nethack-engine-lines-20261014/engines/pk_k4cfl/build 2
+echo K4C_ALL_DONE >> /puffertank/experiments/nethack-s1-kernel-20261016/port/LOG.txt

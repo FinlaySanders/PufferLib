@@ -1,0 +1,155 @@
+--- source/src/env_sched.h	2026-10-14 11:30:54.037479384 +0000
++++ source_cs/src/env_sched.h	2026-10-17 10:17:35.667065501 +0000
+@@ -13,7 +13,7 @@
+ #include <immintrin.h>
+ 
+ typedef struct { int owner; int t; int active; double sent; } ESAgent;
+-typedef struct { int* items; double* times; int head, tail, cap, count; volatile int lock; } ESRing;
++typedef struct { int* items; double* times; int head, tail, cap, count; volatile int lock; unsigned char* ready; } ESRing;
+ 
+ static inline void es_lock(volatile int* l) { while (__atomic_exchange_n(l, 1, __ATOMIC_ACQUIRE)) _mm_pause(); }
+ static inline void es_unlock(volatile int* l) { __atomic_store_n(l, 0, __ATOMIC_RELEASE); }
+@@ -21,7 +21,7 @@
+ 
+ static void es_ring_init(ESRing* r, int cap, int timed) {
+     r->items = (int*)calloc(cap, sizeof(int)); r->times = timed ? (double*)calloc(cap, sizeof(double)) : NULL;
+-    r->head = r->tail = r->count = 0; r->cap = cap; r->lock = 0;
++    r->head = r->tail = r->count = 0; r->cap = cap; r->lock = 0; r->ready = (unsigned char*)calloc(cap, 1);
+ }
+ static inline void es_push(ESRing* r, int x, double now) {
+     es_lock(&r->lock);
+@@ -60,6 +60,7 @@
+     volatile int running, stop;
+     void (*step)(void*, int); void* ctx;
+     void (*before_step)(void*, int, int); // optional hook (recorded-action replay): (ctx, agent, t)
++    void (*stage)(void*, int, int); // optional (contiguous staging): copy the agent's observation to its inference ring position (ctx, agent, pos)
+     pthread_t* threads; ESWorker* args;
+     long *steps_own, *steps_borrow, *activations; double *busy, *idle; long *steps_own_w, *steps_borrow_w, *borrowed_from_w; double* busy_w;
+     int* inrot; double* inrot_sum;  /* own games active and not yet done this segment; summed per step for the mean hot set */
+@@ -68,6 +69,17 @@
+     double borrow_delay; double* idle_start; /* PUF_SCHED_BORROW_US: a worker idles this long before borrowing another core's game */
+ };
+ 
++/* Contiguous staging: reserve the ring position, copy the observation there outside the lock, then mark it ready. */
++static inline void es_push_infer(EnvSched* s, int a, double now) {
++    ESRing* r = &s->infer;
++    if (!s->stage) { es_push(r, a, now); return; }
++    es_lock(&r->lock);
++    int pos = r->tail; r->items[pos] = a; r->times[pos] = now; r->tail = (pos + 1) % r->cap; r->count++;
++    es_unlock(&r->lock);
++    s->stage(s->ctx, a, pos);
++    __atomic_store_n(&r->ready[pos], 1, __ATOMIC_RELEASE);
++}
++
+ static inline void es_step_agent(EnvSched* s, int w, int a, int borrowed) {
+     s->idle_start[w] = 0;
+     ESAgent* g = &s->agent[a];
+@@ -79,7 +91,7 @@
+     int t = ++g->t;
+     s->inrot_sum[w] += s->inrot[g->owner];
+     if (t >= s->horizon) { if (g->active) __atomic_fetch_sub(&s->inrot[g->owner], 1, __ATOMIC_RELAXED); __atomic_fetch_add(&s->done_count, 1, __ATOMIC_ACQ_REL); }
+-    else { double now = es_now(); g->sent = now; int was_empty = __atomic_load_n(&s->infer.count, __ATOMIC_RELAXED) == 0; es_push(&s->infer, a, now);
++    else { double now = es_now(); g->sent = now; int was_empty = __atomic_load_n(&s->infer.count, __ATOMIC_RELAXED) == 0; es_push_infer(s, a, now);
+            if (was_empty && __atomic_load_n(&s->infer_waiters, __ATOMIC_RELAXED)) { pthread_mutex_lock(&s->infer_mu); pthread_cond_broadcast(&s->infer_cv); pthread_mutex_unlock(&s->infer_mu); } }
+ }
+ 
+@@ -155,7 +167,7 @@
+     assert(s->infer.count == 0);
+     __atomic_store_n(&s->done_count, 0, __ATOMIC_RELEASE);
+     double now = es_now();
+-    for (int a = 0; a < s->agents; a++) { s->agent[a].t = 0; s->agent[a].active = 0; es_push(&s->infer, a, now); }
++    for (int a = 0; a < s->agents; a++) { s->agent[a].t = 0; s->agent[a].active = 0; es_push_infer(s, a, now); }
+     __atomic_store_n(&s->running, 1, __ATOMIC_RELEASE);
+ }
+ static int es_segment_done(EnvSched* s) { return __atomic_load_n(&s->done_count, __ATOMIC_ACQUIRE) == s->agents; }
+@@ -183,6 +195,23 @@
+     r->count -= n;
+     es_unlock(&r->lock);
+     return n;
++}
++/* Contiguous staging: as es_infer_pop, but only the run of staged (ready) positions from the head; *first_pos = its ring position. */
++static int es_infer_pop_staged(EnvSched* s, int* ids, int max, double window_s, int* first_pos) {
++    ESRing* r = &s->infer;
++    int c = __atomic_load_n(&r->count, __ATOMIC_RELAXED);
++    if (!c) return 0;
++    if (c < max && es_now() - r->times[r->head] < window_s) return 0;
++    es_lock(&r->lock);
++    int n = r->count < max ? r->count : max;
++    if (n < max && es_now() - r->times[r->head] < window_s) n = 0;
++    int k = 0;
++    while (k < n && __atomic_load_n(&r->ready[(r->head + k) % r->cap], __ATOMIC_ACQUIRE)) k++;
++    n = k; *first_pos = r->head;
++    for (int i = 0; i < n; i++) { ids[i] = r->items[r->head]; r->ready[r->head] = 0; r->head = (r->head + 1) % r->cap; }
++    r->count -= n;
++    es_unlock(&r->lock);
++    return n;
+ }
+ /* Pop whatever is in the inference ring now (up to max), ignoring the window; *first_time = push time of the first popped item. */
+ static int es_infer_pop_any(EnvSched* s, int* ids, int max, double* first_time) {
+--- source/src/pufferl.cu	2026-10-14 11:30:54.038219785 +0000
++++ source_cs/src/pufferl.cu	2026-10-17 10:17:35.675555641 +0000
+@@ -461,6 +461,7 @@
+ #endif
+     // cache-affine scheduler path (PUF_SCHED=1): per-game ownership + windowed inference slots
+     EnvSched* sched; int sched_on, sched_slots, sched_write_slot; long sched_segments; double sched_window;
++    obs_t* stg_obs; unsigned char* stg_mask; /* PUF_SCHED_ZERO_COPY=3: one row per inference ring position */
+     pthread_t* sched_threads; obs_t** st_obs; float **st_rew, **st_term, **st_act; unsigned char** st_mask; int **st_idx, **st_tt, **d_idx, **d_tt;
+     long *sched_forwards, *sched_rows; double* sched_fwd_sum; const unsigned char* replay[4]; size_t replay_size;
+     int sched_zero_copy; obs_t* dh_obs; float *dh_rew, *dh_term; unsigned char* dh_mask;  /* device pointers to the mapped host arrays */
+@@ -1193,7 +1194,8 @@
+             cudaMemcpyAsync(e->terminals.data + start, sterm, R * sizeof(float), cudaMemcpyHostToDevice, stream);
+         } else {
+         double window = vec->sched_window > 0 ? vec->sched_window : fwd_ewma;
+-        n = es_infer_pop(es, idx, R, window);
++        int fpos = 0;
++        n = vec->sched_zero_copy == 3 ? es_infer_pop_staged(es, idx, R, window, &fpos) : es_infer_pop(es, idx, R, window);
+         if (!n) {
+             if (slot_wait_cv) { /* sleep: on an empty ring until the first push (or 200 us); on a partial window until it closes */
+                 double age = es_infer_oldest_age(es);
+@@ -1203,7 +1205,19 @@
+             else if (sleep_ns) { struct timespec ts = {0, sleep_ns}; nanosleep(&ts, NULL); } else for (int i = 0; i < 16; i++) _mm_pause();
+             continue; }
+         wslot = vec->sched_write_slot;
+-        if (vec->sched_zero_copy == 2) {
++        if (vec->sched_zero_copy == 3) { /* contiguous staging: rows [fpos, fpos + n) of the ring, at most two copies */
++            for (int r = 0; r < n; r++) { int g = idx[r]; tt[r] = wslot * H + es->agent[g].t; srew[r] = vec->rewards[g]; sterm[r] = vec->terminals[g]; }
++            for (int r = n; r < R; r++) { idx[r] = -1; tt[r] = wslot * H; srew[r] = 0; sterm[r] = 0; }
++            int cap = es->infer.cap, n1 = n < cap - fpos ? n : cap - fpos;
++            cudaMemcpyAsync(e->obs.data + (size_t)start * OBS_SIZE, vec->stg_obs + (size_t)fpos * OBS_SIZE, (size_t)n1 * OBS_SIZE * sizeof(obs_t), cudaMemcpyHostToDevice, stream);
++            cudaMemcpyAsync(e->action_mask.data + (size_t)start * mask, vec->stg_mask + (size_t)fpos * mask, (size_t)n1 * mask, cudaMemcpyHostToDevice, stream);
++            if (n > n1) {
++                cudaMemcpyAsync(e->obs.data + (size_t)(start + n1) * OBS_SIZE, vec->stg_obs, (size_t)(n - n1) * OBS_SIZE * sizeof(obs_t), cudaMemcpyHostToDevice, stream);
++                cudaMemcpyAsync(e->action_mask.data + (size_t)(start + n1) * mask, vec->stg_mask, (size_t)(n - n1) * mask, cudaMemcpyHostToDevice, stream);
++            }
++            cudaMemcpyAsync(e->rewards.data + start, srew, R * sizeof(float), cudaMemcpyHostToDevice, stream);
++            cudaMemcpyAsync(e->terminals.data + start, sterm, R * sizeof(float), cudaMemcpyHostToDevice, stream);
++        } else if (vec->sched_zero_copy == 2) {
+             for (int r = 0; r < n; r++) { int g = idx[r]; tt[r] = wslot * H + es->agent[g].t; srew[r] = vec->rewards[g]; sterm[r] = vec->terminals[g];
+                 bdst[2 * r] = e->obs.data + (size_t)(start + r) * OBS_SIZE; bsrc[2 * r] = vec->observations + (size_t)g * OBS_SIZE; bsz[2 * r] = (size_t)OBS_SIZE * sizeof(obs_t);
+                 bdst[2 * r + 1] = e->action_mask.data + (size_t)(start + r) * mask; bsrc[2 * r + 1] = vec->action_mask + (size_t)g * mask; bsz[2 * r + 1] = (size_t)mask; }
+@@ -1262,6 +1276,11 @@
+     }
+ }
+ static void env_restart(PuffeRL* p);
++static void sched_stage_row(void* ctx, int a, int pos) { /* worker, right after stepping agent a: its observation is hot in this core's cache */
++    VecEnv* vec = ((PuffeRL*)ctx)->vec; long mask = vec->mask_size;
++    memcpy(vec->stg_obs + (size_t)pos * OBS_SIZE, vec->observations + (size_t)a * OBS_SIZE, OBS_SIZE * sizeof(obs_t));
++    memcpy(vec->stg_mask + (size_t)pos * mask, vec->action_mask + (size_t)a * mask, mask);
++}
+ static void sched_setup(PuffeRL* p) {
+     VecEnv* vec = p->vec; Hypers* h = &p->hypers;
+     assert(vec->size == vec->total_agents && "PUF_SCHED assumes one agent per env");
+@@ -1316,6 +1335,13 @@
+         }
+     }
+     vec->sched = es_create(workers, A, h->horizon, sched_env_step, p, pin);
++    if (vec->sched_zero_copy == 3) {
++        assert(cudaHostAlloc((void**)&vec->stg_obs, (size_t)(A + 1) * OBS_SIZE * sizeof(obs_t), cudaHostAllocPortable) == cudaSuccess);
++        assert(cudaHostAlloc((void**)&vec->stg_mask, (size_t)(A + 1) * mask, cudaHostAllocPortable) == cudaSuccess);
++        assert(vec->sched->infer.cap == A + 1);
++        vec->sched->stage = sched_stage_row;
++        fprintf(stderr, "SCHED contiguous staging: %d ring rows x %d obs bytes\n", A + 1, (int)OBS_SIZE);
++    }
+     vec->sched->before_step = vec->replay[0] ? sched_before_step : NULL;
+     vec->sched_threads = (pthread_t*)calloc(S, sizeof(pthread_t));
+     SchedSlotArg* args = (SchedSlotArg*)calloc(S, sizeof(SchedSlotArg));

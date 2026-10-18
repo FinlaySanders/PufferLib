@@ -1,0 +1,75 @@
+# engines/mb2_ds vs fast-nle backup 1c0656e47 (3 files)
+--- a/include/hack.h
++++ b/include/hack.h
+@@ -675,6 +675,7 @@
+     nh_move_set_terrain(level.move_columns, x, y, !IS_ROCK(typ));
+     nh_move_set_col_bit(&level.move_columns[x + 1].special, y, nh_typ_special(typ));
+     nh_move_set_col_bit(&level.move_columns[x + 1].door, y, typ == DOOR);
++    nh_move_set_col_bit(&level.move_columns[x + 1].hid, y, typ == SDOOR || typ == SCORR); /* ds */
+     nh_move_col_sync_bad(&level.move_columns[x + 1]);
+     nh_vis_epoch++; /* vision input */
+ }
+--- a/include/movement_masks.h
++++ b/include/movement_masks.h
+@@ -1,6 +1,6 @@
+ #ifndef NH_MOVEMENT_MASKS_H
+ #define NH_MOVEMENT_MASKS_H
+-struct nh_move_column { unsigned int nonrock, occupied, bad, door, special, pile, trap, gas, obj, engr; }; /* win: pairs adjacent */
++struct nh_move_column { unsigned int nonrock, occupied, bad, door, special, pile, trap, gas, obj, engr, hid; }; /* win: pairs adjacent */
+ /* special: terrain mfndpos() treats specially (door, bars, liquids, drawbridge, altar, air, cloud); pile/trap/gas/obj: NH_SUMMARY entity bits */
+ static inline void
+ nh_move_set_col_bit(unsigned int *field, int y, int on)
+--- a/src/detect.c
++++ b/src/detect.c
+@@ -1711,6 +1711,42 @@
+     return 0;
+ }
+ 
++/* ds: TRUE when dosearch0()'s neighbour loop can have no effect */
++static boolean
++nh_search_inert(int aflag)
++{
++    int x = u.ux, y = u.uy, dx, dy;
++    const struct nh_move_column *c = &level.move_columns[x];
++    unsigned int any = nh_move_neighbours(c[0].hid | c[0].trap, c[1].hid | c[1].trap, c[2].hid | c[2].trap, y);
++
++    if (!aflag) {
++        if (Blind)
++            return FALSE;
++        any |= nh_move_neighbours(c[0].occupied, c[1].occupied, c[2].occupied, y);
++        if (!any)
++            for (dx = -1; dx <= 1; dx++)
++                for (dy = -1; dy <= 1; dy++)
++                    if ((dx || dy) && isok(x + dx, y + dy) && glyph_is_invisible(NH_TILE(x + dx, y + dy).glyph))
++                        return FALSE;
++    }
++#ifdef NH_MT2_CG
++    if (!any) {
++        extern struct trap *nh_trap_walk_ext(int, int);
++        for (dx = -1; dx <= 1; dx++)
++            for (dy = -1; dy <= 1; dy++) {
++                int xx = x + dx, yy = y + dy, ty;
++                struct trap *tr;
++                if (!(dx || dy) || !isok(xx, yy)) continue;
++                ty = NH_TILE(xx, yy).typ;
++                tr = nh_trap_walk_ext(xx, yy);
++                if (ty == SDOOR || ty == SCORR || (tr && !tr->tseen) || (!aflag && (m_at(xx, yy) || Blind || glyph_is_invisible(NH_TILE(xx, yy).glyph))))
++                    fprintf(stderr, "SEARCH_ORACLE %d,%d aflag %d\n", xx, yy, aflag);
++            }
++    }
++#endif
++    return !any;
++}
++
+ #ifdef NH_MT2_CG
+ NH_CYC_WRAP(int, dosearch0, (int), (int aflag), dosearch0_impl(aflag), nh_cyc_dosearch)
+ #endif
+@@ -1742,6 +1778,8 @@
+             fund += 2; /* JDS: lenses help searching */
+         if (fund > 5)
+             fund = 5;
++        if (nh_search_inert(aflag)) /* ds */
++            return 1;
+         for (x = u.ux - 1; x < u.ux + 2; x++)
+             for (y = u.uy - 1; y < u.uy + 2; y++) {
+                 if (!isok(x, y))

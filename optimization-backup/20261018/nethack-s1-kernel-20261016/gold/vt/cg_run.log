@@ -1,0 +1,15 @@
+==857790== Callgrind, a call-graph generating cache profiler
+==857790== Copyright (C) 2002-2017, and GNU GPL'd, by Josef Weidendorfer et al.
+==857790== Using Valgrind-3.22.0 and LibVEX; rerun with -h for copyright info
+==857790== Command: /puffertank/experiments/nethack-headroom-20261015/replay_cgt 64 1 4096 512 /puffertank/experiments/nethack-comprehensive-20261008/actions
+==857790== 
+==857790== For interactive control, run 'callgrind_control -h'.
+==857790== brk segment overflow in thread #1: can't grow to 0x4859000
+==857790== (see section Limitations in user manual)
+==857790== NOTE: further instances of this message will not be shown
+RESULT mode=sched envs=64 workers=1 event=0 borrow_us=-1 fit=0 cold=1.50 groupfill=1 lazy=0 slack_us=1 spin_us=20 C=1 A=16 A_P=-1 A_E=-1 seg=512 win_us=0 fwd_us=0 streams=0 steal=0 pin=0 pweight=1.00 migrate=2 warm=4096 steps=512 warm_seconds=66.277 seconds=38.744 sps=845.75 busy_sps=851.20 busy_mean=38.496 busy_min=38.496 busy_max=38.496 idle_mean=0.000 bar_mean=0.001 steals=0 migrations=0 splits=0 borrows=0 live_cohorts=64 own_P=0 own_E=64 obs=96fb21b819e28b96 age=23291.61 turns=239994
+==857790== 
+==857790== Events    : Ir
+==857790== Collected : 9850480503
+==857790== 
+==857790== I   refs:      9,850,480,503

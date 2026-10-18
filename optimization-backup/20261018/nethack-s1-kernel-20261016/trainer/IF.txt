@@ -1,0 +1,18 @@
+none: SPS 351.4K epoch 745.4 ms dashboard Train 278 ms Evaluate 566 ms 
+   none     forwards/epoch 1611 rows 163 forward_us 347
+spin: SPS 47.2K epoch 5548.6 ms dashboard Train 0 ms Evaluate 474 ms 
+   spin     forwards/epoch 1567 rows 167 forward_us 352
+      INTERFERE type=spin sms=96
+dram: SPS 217.3K epoch 1206.0 ms dashboard Train 279 ms Evaluate 965 ms 
+   dram     forwards/epoch 1309 rows 200 forward_us 2640
+      INTERFERE type=dram sms=96
+l2: SPS 200.1K epoch 1309.6 ms dashboard Train 278 ms Evaluate 964 ms 
+   l2       forwards/epoch 1012 rows 260 forward_us 3898
+      INTERFERE type=l2 sms=96
+storm: SPS 348.1K epoch 752.6 ms dashboard Train 278 ms Evaluate 597 ms 
+   storm    forwards/epoch 1673 rows 158 forward_us 367
+      INTERFERE type=storm sms=96
+storm96: SPS 348.6K epoch 751.4 ms dashboard Train 278 ms Evaluate 477 ms 
+   storm96  forwards/epoch 1647 rows 160 forward_us 360
+      INTERFERE type=storm96 sms=96
+IF_DONE

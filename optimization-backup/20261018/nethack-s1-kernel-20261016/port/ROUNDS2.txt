@@ -1,0 +1,17 @@
+!/puffertank/experiments/nethack-s1-kernel-20261016/port/festat.sh
+!/puffertank/experiments/nethack-s1-kernel-20261016/port/ferec.sh
+k5 k5
+!echo MEASURE_C6_DONE >> /puffertank/experiments/nethack-s1-kernel-20261016/port/LOG.txt; until grep -q DIV_DONE /puffertank/experiments/nethack-s1-kernel-20261016/port/LOG.txt; do sleep 15; done
+bt bt
+bl bl
+!/puffertank/experiments/nethack-phase-batch-20261017/pb_box.sh
+!/puffertank/experiments/nethack-s1-kernel-20261016/livecorpus/record2.sh
+ob ob
+m1 m1
+ob2 ob
+!/puffertank/experiments/nethack-s1-kernel-20261016/gold/prof_best.sh
+!/puffertank/experiments/nethack-s1-kernel-20261016/livecorpus/replay_best.sh
+lg lg
+nw nw
+!/puffertank/experiments/nethack-s1-kernel-20261016/livecorpus/replay_best.sh
+ROUNDS_STOP

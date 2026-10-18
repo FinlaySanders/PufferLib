@@ -1,0 +1,5 @@
+base2048: SPS 671.7K epoch 390 ms VRAM 7.4G epochs 149 sched_v34: src/pufferl.cu:4287: run_train(Ini*, TrainContext*)::<lambda(const char*, void*, size_t)>: Assertion `f' failed.
+a8192_mb32k_nb16: SPS 178.6K epoch 6421 ms VRAM 23.3G epochs 1 mpl(PuffeRL*, RolloutBuf*): Assertion `cudaGraphInstantiate( &pufferl->train_cudagraph[slot], graph, 0) == cudaSuccess && "cudaGraphInstantiate failed"' failed.
+a8192_mb16k_nb16: SPS 608.1K epoch 1723 ms VRAM 23.0G epochs 59 sched_v34: src/pufferl.cu:4287: run_train(Ini*, TrainContext*)::<lambda(const char*, void*, size_t)>: Assertion `f' failed.
+a8192_mb32k_nb4: SPS 171.3K epoch 6691 ms VRAM 23.3G epochs 1 mpl(PuffeRL*, RolloutBuf*): Assertion `cudaGraphInstantiate( &pufferl->train_cudagraph[slot], graph, 0) == cudaSuccess && "cudaGraphInstantiate failed"' failed.
+A8K_DONE

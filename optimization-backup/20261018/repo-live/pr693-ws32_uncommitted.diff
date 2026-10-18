@@ -1,0 +1,13 @@
+diff --git a/src/algo.cu b/src/algo.cu
+index 7d667ea6..86010f4d 100644
+--- a/src/algo.cu
++++ b/src/algo.cu
+@@ -94,7 +94,7 @@ thread_local int g_num_cublas_streams = 0;
+ // Initialize on the calling thread before capturing any GEMMs on this stream.
+ void cublas_init_stream(cudaStream_t stream) {
+     assert(g_num_cublas_streams < CUBLAS_MAX_STREAMS);
+-    const size_t ws_bytes = 4 * 1024 * 1024;
++    const size_t ws_bytes = 32 * 1024 * 1024;
+     CublasStream* cs = &g_cublas_streams[g_num_cublas_streams++];
+     cs->stream = stream;
+     cublasCreate(&cs->handle);

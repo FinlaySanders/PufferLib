@@ -1,0 +1,19 @@
+t32_r1: SPS 671.0K epoch 390.5 ms dashboard Train 677 ms Evaluate 789 ms 
+ref_r1: SPS 704.1K epoch 375.1 ms dashboard Train 715 ms Evaluate 763 ms 
+t32_r2: SPS 669.5K epoch 390.2 ms dashboard Train 679 ms Evaluate 780 ms 
+t24_r1: SPS 550.2K epoch 477.0 ms dashboard Train 662 ms Evaluate 958 ms 
+t48_r1: SPS 695.5K epoch 377.4 ms dashboard Train 737 ms Evaluate 771 ms 
+t32_w150: SPS 544.2K epoch 482.3 ms dashboard Train 678 ms Evaluate 972 ms 
+t32_w100: SPS 484.5K epoch 540.9 ms dashboard Train 671 ms Evaluate 611 ms 
+t32_delta: SPS 596.5K epoch 438.7 ms dashboard Train 761 ms Evaluate 871 ms 
+t32_det: SPS 657.0K epoch 391.0 ms dashboard Train 680 ms Evaluate 783 ms 
+normal vs green-32+train live digest: diffs 0 of 150
+   GREEN inference SMs=32 rest=96 streams=4 priority=-5
+   GREEN train streams on the remaining SMs
+   DL_PROBE slot=0 nodes=40 kernel=39 memcpy=1 memset=0 host=0 evrec=0 evwait=0 alloc=0 free=0 empty=0 device_launch_instantiate=invalid argument
+   DL_PROBE slot=1 nodes=40 kernel=39 memcpy=1 memset=0 host=0 evrec=0 evwait=0 alloc=0 free=0 empty=0 device_launch_instantiate=invalid argument
+   DL_PROBE slot=3 nodes=40 kernel=39 memcpy=1 memset=0 host=0 evrec=0 evwait=0 alloc=0 free=0 empty=0 device_launch_instantiate=invalid argument
+   DL_PROBE slot=2 nodes=40 kernel=39 memcpy=1 memset=0 host=0 evrec=0 evwait=0 alloc=0 free=0 empty=0 device_launch_instantiate=invalid argument
+   DL_PROBE without node 1 (type 1) instantiates
+   DL_PROBE memcpy node 1 kind=3 bytes=2448384 src_type=2 dst_type=2 srcArray=(nil) dstArray=(nil)
+GT_DONE

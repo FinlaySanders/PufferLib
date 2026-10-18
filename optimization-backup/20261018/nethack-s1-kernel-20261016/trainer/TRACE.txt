@@ -1,0 +1,13 @@
+== sync_w600 (--base.async=0 PUF_SCHED_WINDOW_US=600)
+SCHED_GAME seg=147 dur_ms=469.5 per_game_ms: ring=38.6 fwd=43.6 ready=196.7 step=4.3 tail_idle=186.1 | finish_ms first=94.5 p10=112.2 median=293.3 p90=425.2 last=469.4
+SCHED_GAME seg=148 dur_ms=473.1 per_game_ms: ring=38.0 fwd=43.8 ready=198.1 step=4.3 tail_idle=188.9 | finish_ms first=92.3 p10=113.7 median=291.1 p90=426.0 last=473.1
+SCHED_GAME seg=149 dur_ms=472.1 per_game_ms: ring=38.8 fwd=43.7 ready=196.4 step=4.3 tail_idle=188.9 | finish_ms first=88.8 p10=113.7 median=290.1 p90=428.3 last=472.1
+== async_w600 ( PUF_SCHED_WINDOW_US=600)
+SCHED_GAME seg=147 dur_ms=443.1 per_game_ms: ring=39.4 fwd=68.6 ready=183.0 step=3.8 tail_idle=148.4 | finish_ms first=139.2 p10=152.4 median=293.5 p90=415.2 last=443.1
+SCHED_GAME seg=148 dur_ms=442.4 per_game_ms: ring=39.6 fwd=68.5 ready=184.9 step=3.8 tail_idle=145.4 | finish_ms first=139.1 p10=150.1 median=292.3 p90=417.3 last=442.3
+SCHED_GAME seg=149 dur_ms=441.5 per_game_ms: ring=39.9 fwd=68.2 ready=182.5 step=3.8 tail_idle=147.1 | finish_ms first=138.6 p10=149.3 median=290.3 p90=417.4 last=441.4
+== sync_mock_w300 (--base.async=0 PUF_SCHED_WINDOW_US=300 PUF_SCHED_MOCK_FORWARD=1)
+SCHED_GAME seg=147 dur_ms=752.9 per_game_ms: ring=32.5 fwd=20.7 ready=381.2 step=0.3 tail_idle=318.2 | finish_ms first=68.1 p10=149.3 median=457.2 p90=721.4 last=752.8
+SCHED_GAME seg=148 dur_ms=743.0 per_game_ms: ring=32.2 fwd=20.2 ready=382.3 step=0.3 tail_idle=308.0 | finish_ms first=70.2 p10=178.0 median=475.8 p90=710.6 last=743.0
+SCHED_GAME seg=149 dur_ms=753.7 per_game_ms: ring=32.5 fwd=20.7 ready=380.6 step=0.3 tail_idle=319.7 | finish_ms first=68.4 p10=152.7 median=453.8 p90=716.8 last=753.7
+TRACE_DONE

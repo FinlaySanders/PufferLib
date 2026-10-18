@@ -1,0 +1,45 @@
+== fix 1 (inventory vector) start 12:07:37
+   gate comp_lg obs=eb8b0ad16460389b sps=49304.33 (want obs=eb8b0ad16460389b) SAME
+   gate comp_inv obs=eb8b0ad16460389b sps=49045.74 (want obs=eb8b0ad16460389b) SAME
+   gate champ_lg obs=2b81b3ae77721749 sps=49601.74 (want obs=2b81b3ae77721749) SAME
+   gate champ_inv obs=2b81b3ae77721749 sps=49408.15 (want obs=2b81b3ae77721749) SAME
+   live proof inv_live vs k_base_1: 0 diffs of 37 epochs (37 in run)
+   box lg450a rt=450  sps=557263.17 busy_sps=599404.03 
+   box inv450a rt=450  sps=556408.71 busy_sps=598343.16 
+   box lg450b rt=450  sps=550366.94 busy_sps=589977.79 
+   box inv450b rt=450  sps=551770.18 busy_sps=591813.85 
+   box inv450c rt=450  sps=549947.08 busy_sps=589263.62 
+   box lg450c rt=450  sps=548013.39 busy_sps=586607.86 
+   box lg0 rt=0  sps=942588.40 busy_sps=978624.81 
+   box inv0 rt=0  sps=932062.05 busy_sps=967961.74 
+inv_t_lg_a: SPS 661.2K epoch 1571.8 ms dashboard Train 0 ms Evaluate 0 ms 
+   inv_t_lg_a epoch2h 1614.3 ms -> 649.6K SPS  mean_turn 18256
+      SCHED_STEPCOST seg=36 P own 24.9 us (338379) borrowed 33.6 us (85505) | E own 35.2 us (588006) borrowed 52.0 us (36686) | per_worker_ms lockwait=2.8 idle_tail=72.0 crit=175
+      SCHED_WORKERS seg=36 dur_ms=1555.2 per_worker_ms: step=1413.8 stage=25.7 idle=86.1 other=29.5 | P step=1413.5 idle=92.3 | E step=1414.0 idle=83.0
+      SCHED_STEPCOST seg=36 P own 24.9 us (338379) borrowed 33.6 us (85505) | E own 35.2 us (588006) borrowed 52.0 us (36686) | per_worker_ms lockwait=2.8 i
+inv_t_inv_a: SPS 665.2K epoch 1564.8 ms dashboard Train 0 ms Evaluate 0 ms 
+   inv_t_inv_a epoch2h 1604.2 ms -> 653.6K SPS  mean_turn 18256
+      SCHED_STEPCOST seg=36 P own 25.5 us (339425) borrowed 32.7 us (85135) | E own 35.8 us (588864) borrowed 50.6 us (35152) | per_worker_ms lockwait=3.0 idle_tail=55.7 crit=1109
+      SCHED_WORKERS seg=36 dur_ms=1553.1 per_worker_ms: step=1430.1 stage=24.4 idle=70.3 other=28.3 | P step=1429.7 idle=76.2 | E step=1430.3 idle=67.4
+      SCHED_STEPCOST seg=36 P own 25.5 us (339425) borrowed 32.7 us (85135) | E own 35.8 us (588864) borrowed 50.6 us (35152) | per_worker_ms lockwait=3.0 i
+inv_t_lg_b: SPS 661.2K epoch 1581.2 ms dashboard Train 0 ms Evaluate 0 ms 
+   inv_t_lg_b epoch2h 1617.0 ms -> 648.5K SPS  mean_turn 18256
+      SCHED_STEPCOST seg=36 P own 25.0 us (339192) borrowed 33.7 us (85153) | E own 35.4 us (588523) borrowed 53.0 us (35708) | per_worker_ms lockwait=3.1 idle_tail=75.0 crit=222
+      SCHED_WORKERS seg=36 dur_ms=1560.3 per_worker_ms: step=1419.6 stage=25.2 idle=85.9 other=29.6 | P step=1419.5 idle=92.4 | E step=1419.6 idle=82.7
+      SCHED_STEPCOST seg=36 P own 25.0 us (339192) borrowed 33.7 us (85153) | E own 35.4 us (588523) borrowed 53.0 us (35708) | per_worker_ms lockwait=3.1 i
+inv_t_inv_b: SPS 638.1K epoch 1634.3 ms dashboard Train 0 ms Evaluate 0 ms 
+   inv_t_inv_b epoch2h 1606.8 ms -> 652.6K SPS  mean_turn 18256
+      SCHED_STEPCOST seg=36 P own 24.9 us (338333) borrowed 33.4 us (85295) | E own 35.1 us (588606) borrowed 52.1 us (36342) | per_worker_ms lockwait=2.9 idle_tail=80.1 crit=199
+      SCHED_WORKERS seg=36 dur_ms=1558.0 per_worker_ms: step=1408.6 stage=24.1 idle=94.5 other=30.8 | P step=1408.6 idle=101.3 | E step=1408.6 idle=91.0
+      SCHED_STEPCOST seg=36 P own 24.9 us (338333) borrowed 33.4 us (85295) | E own 35.1 us (588606) borrowed 52.1 us (36342) | per_worker_ms lockwait=2.9 i
+inv_t_inv_c: SPS 650.8K epoch 1600.7 ms dashboard Train 0 ms Evaluate 0 ms 
+   inv_t_inv_c epoch2h 1598.2 ms -> 656.1K SPS  mean_turn 18256
+      SCHED_STEPCOST seg=36 P own 26.2 us (341664) borrowed 36.2 us (80131) | E own 36.9 us (593399) borrowed 55.2 us (33382) | per_worker_ms lockwait=3.2 idle_tail=55.4 crit=2972
+      SCHED_WORKERS seg=36 dur_ms=1600.5 per_worker_ms: step=1483.8 stage=26.3 idle=63.8 other=26.6 | P step=1483.7 idle=68.9 | E step=1483.8 idle=61.3
+      SCHED_STEPCOST seg=36 P own 26.2 us (341664) borrowed 36.2 us (80131) | E own 36.9 us (593399) borrowed 55.2 us (33382) | per_worker_ms lockwait=3.2 i
+inv_t_lg_c: SPS 635.5K epoch 1642.4 ms dashboard Train 0 ms Evaluate 0 ms 
+   inv_t_lg_c epoch2h 1613.0 ms -> 650.1K SPS  mean_turn 18256
+      SCHED_STEPCOST seg=36 P own 24.9 us (337325) borrowed 33.7 us (87191) | E own 35.4 us (587453) borrowed 52.8 us (36607) | per_worker_ms lockwait=2.9 idle_tail=69.4 crit=562
+      SCHED_WORKERS seg=36 dur_ms=1560.9 per_worker_ms: step=1419.3 stage=24.5 idle=86.7 other=30.4 | P step=1418.8 idle=93.6 | E step=1419.5 idle=83.3
+      SCHED_STEPCOST seg=36 P own 24.9 us (337325) borrowed 33.7 us (87191) | E own 35.4 us (587453) borrowed 52.8 us (36607) | per_worker_ms lockwait=2.9 i
+INV_DONE

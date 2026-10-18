@@ -1,0 +1,20 @@
+
+ Performance counter stats for process id '2101562':
+
+   168,427,033,439      cpu_core/cycles/u                                                       (42.85%)
+   399,800,847,424      cpu_core/instructions/u                                                 (49.99%)
+     9,982,186,320      cpu_core/frontend_retired.dsb_miss/u                                        (57.13%)
+     1,358,845,564      cpu_core/frontend_retired.l1i_miss/u                                        (7.15%)
+         4,615,800      cpu_core/frontend_retired.itlb_miss/u                                        (7.15%)
+           705,288      cpu_core/frontend_retired.stlb_miss/u                                        (7.14%)
+         1,721,788      cpu_core/itlb_misses.walk_completed/u                                        (14.29%)
+       103,659,612      cpu_core/itlb_misses.walk_active/u                                        (21.43%)
+     6,658,270,161      cpu_core/icache_data.stalls/u                                           (28.57%)
+       334,285,821      cpu_core/icache_tag.stalls/u                                            (35.73%)
+   328,137,897,238      cpu_core/idq_uops_not_delivered.core/u                                        (42.87%)
+   295,437,859,617      cpu_core/idq.dsb_uops/u                                                 (35.72%)
+   223,409,074,433      cpu_core/idq.mite_uops/u                                                (35.71%)
+     4,125,834,283      cpu_core/decode.lcp/u                                                   (35.71%)
+
+      30.002276250 seconds time elapsed
+

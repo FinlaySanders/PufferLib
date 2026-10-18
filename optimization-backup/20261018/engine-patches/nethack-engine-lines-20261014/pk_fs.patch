@@ -1,0 +1,1256 @@
+# engines/pk_fs vs fast-nle backup 1c0656e47 (20 files)
+--- a/include/display.h
++++ b/include/display.h
+@@ -36,6 +36,7 @@
+ #define NH_SENSE_WARNING 32
+ #define NH_SENSE_SPECIAL 64
+ #define NH_SENSE_ALL 127
++#define NH_SENSE_DARK 256 /* ns2: flags.dark_room && iflags.use_color */
+ #define NH_SENSE_VALID 128 /* 0 = stale: behave as ALL until movemon() recomputes */
+ 
+ #define tp_sensemon(mon) \
+--- a/include/extern.h
++++ b/include/extern.h
+@@ -914,6 +914,7 @@
+ E void FDECL(losehp, (int, const char *, BOOLEAN_P));
+ E int NDECL(weight_cap);
+ E int NDECL(inv_weight);
++E long NDECL(nh_money_invent);
+ E int NDECL(near_capacity);
+ E int FDECL(calc_capacity, (int));
+ E int NDECL(max_capacity);
+--- a/include/nh_ctx_gen.h
++++ b/include/nh_ctx_gen.h
+@@ -15,8 +15,10 @@
+     int g_nh_ctx_serial; /* creation order of this env's context (trace filter) */
+     unsigned g_nh_vis_epoch, g_nh_vis_last_epoch; int g_nh_vis_last_valid; unsigned long long g_nh_vis_last_fp; /* vision_recalc() skip state */
+     char g_nh_vcs[ROWNO * COLNO], g_nh_vcs_rmin[ROWNO], g_nh_vcs_rmax[ROWNO]; int g_nh_vcs_x, g_nh_vcs_y, g_nh_vcs_valid; unsigned g_nh_vcs_epoch; /* v2.3e */
++    unsigned long long g_nh_vcs2_key[15]; unsigned g_nh_vcs2_age[15], g_nh_vcs2_clock; unsigned char g_nh_vcs2_bits[15][ROWNO * COLNO / 8]; char g_nh_vcs2_rmin[15][ROWNO], g_nh_vcs2_rmax[15][ROWNO]; /* vcs2 */
+     long g_nh_invwt_nb; /* global: nh_invwt_nb */
+     long g_nh_invwt_boulder; /* global: nh_invwt_boulder */
++    long g_nh_invgold; /* bl */
+     long g_monstermoves; /* global: monstermoves */
+     int g_multi; /* global: multi */
+     struct sinfo g_program_state; /* global: program_state */
+@@ -510,7 +512,7 @@
+     unsigned char g_nh_no_hero_gold; /* global: nh_no_hero_gold */
+     struct nh_tile_summary g_nh_move_summary[COLNO][ROWNO]; /* global: nh_move_summary */
+     unsigned char g_nh_move_objcat[COLNO][ROWNO]; /* v2.1: per-cell OR of nh_objcat() over the floor objects */
+-    struct monst *g_nh_movers[129]; int g_nh_movers_n, g_nh_movers_valid; /* v2.2c: this turn's possible movers, fmon order */
++    struct monst *g_nh_movers[129]; int g_nh_movers_n, g_nh_movers_valid; int g_nh_any_worm; /* mb */ /* v2.2c: this turn's possible movers, fmon order */
+     /* lazily-allocated per-env blobs whose types are private to one
+      * .c file (e.g. options.c boolopt copy); freed by nh_ctx_free.
+      * Slot assignments are documented at the allocation sites. */
+@@ -551,12 +553,19 @@
+ #define nh_vcs_y (nh_cur->g_nh_vcs_y)
+ #define nh_vcs_valid (nh_cur->g_nh_vcs_valid)
+ #define nh_vcs_epoch (nh_cur->g_nh_vcs_epoch)
++#define nh_vcs2_key (nh_cur->g_nh_vcs2_key)
++#define nh_vcs2_age (nh_cur->g_nh_vcs2_age)
++#define nh_vcs2_clock (nh_cur->g_nh_vcs2_clock)
++#define nh_vcs2_bits (nh_cur->g_nh_vcs2_bits)
++#define nh_vcs2_rmin (nh_cur->g_nh_vcs2_rmin)
++#define nh_vcs2_rmax (nh_cur->g_nh_vcs2_rmax)
+ #define nh_vis_last_epoch (nh_cur->g_nh_vis_last_epoch)
+ #define nh_vis_last_valid (nh_cur->g_nh_vis_last_valid)
+ #define nh_vis_last_fp (nh_cur->g_nh_vis_last_fp)
+ #define nh_mt2_hero_bad (nh_cur->g_nh_mt2_hero_bad)
+ #define nh_invwt_nb (nh_cur->g_nh_invwt_nb)
+ #define nh_invwt_boulder (nh_cur->g_nh_invwt_boulder)
++#define nh_invgold (nh_cur->g_nh_invgold)
+ #define monstermoves (nh_cur->g_monstermoves)
+ #define multi (nh_cur->g_multi)
+ #define program_state (nh_cur->g_program_state)
+@@ -713,5 +722,6 @@
+ #define nh_movers (nh_cur->g_nh_movers)
+ #define nh_movers_n (nh_cur->g_nh_movers_n)
+ #define nh_movers_valid (nh_cur->g_nh_movers_valid)
++#define nh_any_worm (nh_cur->g_nh_any_worm)
+ 
+ #endif /* NH_CTX_GEN_H */
+--- a/src/artifact.c
++++ b/src/artifact.c
+@@ -12,15 +12,18 @@
+ 
+ /* Per-env artifact table — lazy slot 31, seeded from artilist_baseline
+  * on first use. */
++void
++nh_lazy_init_artilist(struct nh_ctx *nh) /* ob */
++{
++    size_t n = sizeof(artilist_baseline) / sizeof(artilist_baseline[0]);
++    struct artifact *p = (struct artifact *) calloc(n, sizeof(struct artifact));
++    memcpy(p, artilist_baseline, n * sizeof(struct artifact));
++    nh->nh_lazy[31] = p;
++}
++
+ static struct artifact *
+ nle_artilist(void)
+ {
+-    if (!nh_cur->nh_lazy[31]) {
+-        size_t n = sizeof(artilist_baseline) / sizeof(artilist_baseline[0]);
+-        struct artifact *p = (struct artifact *) calloc(n, sizeof(struct artifact));
+-        memcpy(p, artilist_baseline, n * sizeof(struct artifact));
+-        nh_cur->nh_lazy[31] = p;
+-    }
+     return (struct artifact *) nh_cur->nh_lazy[31];
+ }
+ #define artilist (nle_artilist())
+--- a/src/botl.c
++++ b/src/botl.c
+@@ -154,7 +154,7 @@
+ 
+     /* dungeon location plus gold */
+     (void) describe_level(dloc); /* includes at least one trailing space */
+-    if ((money = money_cnt(invent)) < 0L)
++    if ((money = nh_money_invent()) < 0L)
+         money = 0L; /* ought to issue impossible() and then discard gold */
+     Sprintf(eos(dloc), "%s:%-2ld", /* strongest hero can lift ~300000 gold */
+             (iflags.in_dumplog || iflags.invis_goldsym) ? "$"
+@@ -420,7 +420,7 @@
+     long deepest = deepest_lev_reached(FALSE);
+     long utotal;
+ 
+-    utotal = money_cnt(invent) + hidden_gold();
++    utotal = nh_money_invent() + hidden_gold();
+     if ((utotal -= u.umoney0) < 0L)
+         utotal = 0L;
+     utotal += u.urexp + (50 * (deepest - 1))
+@@ -708,7 +708,7 @@
+     valset[BL_LEVELDESC] = TRUE; /* indicate val already set */
+ 
+     /* Gold */
+-    if ((money = money_cnt(invent)) < 0L)
++    if ((money = nh_money_invent()) < 0L)
+         money = 0L; /* ought to issue impossible() and then discard gold */
+     blstats[idx][BL_GOLD].a.a_long = min(money, 999999L);
+     /*
+--- a/src/detect.c
++++ b/src/detect.c
+@@ -1742,6 +1742,22 @@
+             fund += 2; /* JDS: lenses help searching */
+         if (fund > 5)
+             fund = 5;
++        if (u.ux > 1 && u.ux < COLNO - 2 && u.uy > 0 && u.uy < ROWNO - 1 && (aflag || !Blind)) { /* ds2 */
++            int hx = u.ux, hy = u.uy, dx, dy, act = 0;
++            for (dx = -1; dx <= 1; dx++) {
++                unsigned int keep = dx ? 7U : 5U; /* not the hero's own square */
++                act |= ((level.move_columns[hx + dx + 1].trap >> (hy - 1)) & keep) != 0;
++                if (!aflag)
++                    act |= ((level.move_columns[hx + dx + 1].occupied >> (hy - 1)) & keep) != 0;
++                for (dy = -1; dy <= 1; dy++) {
++                    int typ = NH_TILE(hx + dx, hy + dy).typ;
++                    act |= ((typ == SDOOR) | (typ == SCORR)
++                            | (!aflag & glyph_is_invisible(NH_TILE(hx + dx, hy + dy).glyph))) & ((dx | dy) != 0);
++                }
++            }
++            if (!act)
++                return 1;
++        }
+         for (x = u.ux - 1; x < u.ux + 2; x++)
+             for (y = u.uy - 1; y < u.uy + 2; y++) {
+                 if (!isok(x, y))
+--- a/src/display.c
++++ b/src/display.c
+@@ -1510,21 +1510,27 @@
+ typedef struct {
+     short glyph[ROWNO][COLNO];
+     xchar changed[ROWNO][COLNO];
++    unsigned long long cbits[ROWNO][2]; /* fs: bit x of row y == (changed[y][x] != 0) */
+ } gbuf_state;
+ _Static_assert(MAX_GLYPH < 32767, "glyphs and NO_GLYPH fit in a signed short");
+ 
+ /* gbuf — per-env display buffer migrated to nle_ctx_t.
+  * ROWNO*COLNO entries; macro casts the flat allocation to a 2D pointer. */
+ /* slot 15: separate glyph and change planes, private to display.c */
++void
++nh_lazy_init_gbuf(struct nh_ctx *nh) /* ob */
++{
++    nh->nh_lazy[15] = calloc(1, sizeof(gbuf_state));
++}
++
+ static void *
+ nle_gbuf_blob(void)
+ {
+-    if (!nh_cur->nh_lazy[15])
+-        nh_cur->nh_lazy[15] = calloc(1, sizeof(gbuf_state));
+     return nh_cur->nh_lazy[15];
+ }
+ #define gbuf_glyph (((gbuf_state *) nle_gbuf_blob())->glyph)
+ #define gbuf_changed (((gbuf_state *) nle_gbuf_blob())->changed)
++#define gbuf_cbits (((gbuf_state *) nle_gbuf_blob())->cbits)
+ #define gbuf_start (nh_cur->g_display_c_gbuf_start)
+ #define gbuf_stop  (nh_cur->g_display_c_gbuf_stop)
+ 
+@@ -1545,6 +1551,7 @@
+         || program_state.done_hup
+ #endif
+         ) s |= NH_SENSE_SPECIAL;
++    if (flags.dark_room && iflags.use_color) s |= NH_SENSE_DARK; /* ns2 */
+     nh_display_sense = s | NH_SENSE_VALID;
+ }
+ 
+@@ -1611,7 +1618,7 @@
+ 
+     if (!(s & NH_SENSE_VALID) | !!(s & NH_SENSE_SPECIAL) | !!cansee(x, y)) /* v2.3d: one branch */
+         goto full;
+-    if ((s & ~NH_SENSE_VALID) && (mon = m_at(x, y)) != 0) {
++    if ((s & NH_SENSE_ALL) && (mon = m_at(x, y)) != 0) { /* ns2: sense bits only */
+         if ((s & NH_SENSE_DETECT)
+             || ((s & NH_SENSE_TPBLIND) && !mindless(mon->data))
+             || ((s & NH_SENSE_TP) && !mindless(mon->data) && distu(mon->mx, mon->my) <= (BOLT_LIM * BOLT_LIM))
+@@ -1626,7 +1633,7 @@
+         goto full;
+     { /* v2.3d: remembered-lit-floor test and glyph compare as one branch */
+         int g = lev->glyph, ty = lev->typ;
+-        int drk = !lev->waslit | (!!flags.dark_room & !!iflags.use_color);
++        int drk = !lev->waslit | ((s & NH_SENSE_DARK) != 0); /* ns2 */
+         int flr = ((g == cmap_to_glyph(S_litcorr)) & (ty == CORR)) | ((g == cmap_to_glyph(S_room)) & (ty == ROOM));
+         if ((drk & flr) | (gb->glyph[y][x] != g))
+             goto full;
+@@ -1645,6 +1652,7 @@
+ {
+     newsym(x,y);
+     gbuf_changed[y][x] = 1;
++    gbuf_cbits[y][x >> 6] |= 1ULL << (x & 63); /* fs */
+     if (gbuf_start[y] > x)
+         gbuf_start[y] = x;
+     if (gbuf_stop[y] < x)
+@@ -1727,6 +1735,7 @@
+     if (gbuf_glyph[y][x] != glyph || iflags.use_background_glyph) {
+         gbuf_glyph[y][x] = glyph;
+         gbuf_changed[y][x] = 1;
++        gbuf_cbits[y][x >> 6] |= 1ULL << (x & 63); /* fs */
+         if (gbuf_start[y] > x)
+             gbuf_start[y] = x;
+         if (gbuf_stop[y] < x)
+@@ -1770,6 +1779,8 @@
+             gbuf_glyph[y][x] = (short) nh_cur->g_display_c_nul_gbuf_glyph;
+             gbuf_changed[y][x] = (xchar) nh_cur->g_display_c_nul_gbuf_new;
+         }
++        gbuf_cbits[y][0] = (xchar) nh_cur->g_display_c_nul_gbuf_new ? ~0ULL : 0ULL; /* fs */
++        gbuf_cbits[y][1] = (xchar) nh_cur->g_display_c_nul_gbuf_new ? (1ULL << (COLNO - 64)) - 1ULL : 0ULL;
+     }
+     reset_glyph_bbox();
+     nle_glyphs_cleared();
+@@ -1833,12 +1844,25 @@
+         return;
+ #endif
+ 
+-    for (y = 0; y < ROWNO; y++) {
+-        for (x = gbuf_start[y]; x <= gbuf_stop[y]; x++)
+-            if (gbuf_changed[y][x]) {
++#ifdef NH_MT2_CG
++    for (y = 0; y < ROWNO; y++)
++        for (x = 0; x < COLNO; x++)
++            if ((gbuf_changed[y][x] != 0) != (int) ((gbuf_cbits[y][x >> 6] >> (x & 63)) & 1ULL))
++                fprintf(stderr, "FS_ORACLE %d,%d changed %d\n", x, y, gbuf_changed[y][x]);
++#endif
++    for (y = 0; y < ROWNO; y++) { /* fs: set bits of the row's changed range, ascending x */
++        int s = gbuf_start[y], e = gbuf_stop[y], w;
++        for (w = s >> 6; s <= e && w <= (e >> 6); w++) {
++            int lo = w << 6, a = s > lo ? s - lo : 0, b = e < lo + 63 ? e - lo : 63;
++            unsigned long long m = gbuf_cbits[y][w] & (~0ULL << a) & (b == 63 ? ~0ULL : (1ULL << (b + 1)) - 1ULL);
++            while (m) {
++                x = lo + __builtin_ctzll(m);
++                m &= m - 1;
+                 print_glyph(WIN_MAP, x, y, gbuf_glyph[y][x], get_bk_glyph(x, y));
+                 gbuf_changed[y][x] = 0;
++                gbuf_cbits[y][w] &= ~(1ULL << (x - lo));
+             }
++        }
+     }
+ 
+     if (cursor_on_u)
+--- a/src/fountain.c
++++ b/src/fountain.c
+@@ -470,6 +470,7 @@
+                             (money + denomination - 1) / denomination;
+                         coin_loss = min(coin_loss, otmp->quan);
+                         otmp->quan -= coin_loss;
++                        nh_invwt_dirty(); /* bl: coin quantity changed in place */
+                         money -= coin_loss * denomination;
+                         if (!otmp->quan)
+                             delobj(otmp);
+--- a/src/hack.c
++++ b/src/hack.c
+@@ -3115,6 +3115,42 @@
+ 
+ /* returns how far beyond the normal capacity the player is currently. */
+ /* inv_weight() is negative if the player is below normal capacity. */
++static void
++nh_invwt_fill()
++{
++    register struct obj *otmp;
++    long nb = 0, b = 0, g = 0;
++    int gf = 0;
++
++    for (otmp = invent; otmp; otmp = otmp->nobj) {
++        if (otmp->oclass == COIN_CLASS) {
++            nb += (long) (((long) otmp->quan + 50L) / 100L);
++            g = gf ? g : otmp->quan; /* bl: money_cnt() returns the first coin stack */
++            gf = 1;
++        } else if (otmp->otyp == BOULDER)
++            b += (long) otmp->owt;
++        else
++            nb += (long) otmp->owt;
++    }
++    nh_invwt_nb = nb;
++    nh_invwt_boulder = b;
++    nh_invgold = g;
++    nh_invwt_valid = 1;
++}
++
++/* bl: money_cnt(invent) from the inventory walk cache */
++long
++nh_money_invent()
++{
++    if (!nh_invwt_valid)
++        nh_invwt_fill();
++#ifdef NH_MT2_CG
++    if (nh_invgold != money_cnt(invent))
++        fprintf(stderr, "BL_ORACLE cached %ld walked %ld\n", nh_invgold, money_cnt(invent));
++#endif
++    return nh_invgold;
++}
++
+ int
+ inv_weight()
+ {
+@@ -3125,20 +3161,8 @@
+        is invalidated by nh_invwt_dirty() at every top-level inventory change
+        (addinv, extract from invent, replace_object, merged, nh_set_owt). The
+        boulder term depends on the hero's form, so it is kept separate. */
+-    if (!nh_invwt_valid) {
+-        long nb = 0, b = 0;
+-        for (otmp = invent; otmp; otmp = otmp->nobj) {
+-            if (otmp->oclass == COIN_CLASS)
+-                nb += (long) (((long) otmp->quan + 50L) / 100L);
+-            else if (otmp->otyp == BOULDER)
+-                b += (long) otmp->owt;
+-            else
+-                nb += (long) otmp->owt;
+-        }
+-        nh_invwt_nb = nb;
+-        nh_invwt_boulder = b;
+-        nh_invwt_valid = 1;
+-    }
++    if (!nh_invwt_valid)
++        nh_invwt_fill();
+     wt = (int) (nh_invwt_nb + (throws_rocks(youmonst.data) ? 0L : nh_invwt_boulder));
+ #ifdef NLE_INVWT_VERIFY
+     {
+--- a/src/invent.c
++++ b/src/invent.c
+@@ -1446,6 +1446,42 @@
+ !!!! test if gold can be used in unusual ways (eaten etc.)
+ !!!! may be able to remove "usegold"
+  */
++/* gs: sortloot(olist, SORTLOOT_INVLET, FALSE, NULL) without qsort: same key (invlet rank), ties by original index */
++static int
++nh_invlet_rank(int c)
++{
++    return ('a' <= c && c <= 'z') ? (c - 'a' + 2) : ('A' <= c && c <= 'Z') ? (c - 'A' + 2 + 26)
++           : (c == '$') ? 1 : (c == '#') ? 1 + 52 + 1 : 1 + 52 + 1 + 1;
++}
++static Loot *
++nh_sortloot_invlet(struct obj **olist)
++{
++    Loot *sli, tmp;
++    struct obj *o;
++    unsigned n = 0, i, j;
++    int k;
++
++    for (o = *olist; o; o = o->nobj)
++        ++n;
++    sli = (Loot *) alloc((n + 1) * sizeof *sli);
++    for (i = 0, o = *olist; o; o = o->nobj, ++i) {
++        sli[i].obj = o, sli[i].indx = (int) i;
++        sli[i].str = (char *) 0;
++        sli[i].orderclass = sli[i].subclass = sli[i].disco = 0;
++    }
++    for (i = 1; i < n; i++) {
++        tmp = sli[i];
++        k = nh_invlet_rank(tmp.obj->invlet);
++        for (j = i; j > 0 && nh_invlet_rank(sli[j - 1].obj->invlet) > k; j--)
++            sli[j] = sli[j - 1];
++        sli[j] = tmp;
++    }
++    sli[n].obj = (struct obj *) 0, sli[n].indx = -1;
++    sli[n].str = (char *) 0;
++    sli[n].orderclass = sli[n].subclass = sli[n].disco = 0;
++    return sli;
++}
++
+ struct obj *
+ getobj(let, word)
+ register const char *let, *word;
+@@ -1507,9 +1543,30 @@
+ 
+     /* force invent to be in invlet order before collecting candidate
+        inventory letters */
+-    sortedinvent = sortloot(&invent, SORTLOOT_INVLET, FALSE,
+-                            (boolean FDECL((*), (OBJ_P))) 0);
++    sortedinvent = nh_sortloot_invlet(&invent); /* gs */
+ 
++    { /* gs: the action word tests, once per call */
++    boolean gw_takeoff = taking_off(word), gw_puton = putting_on(word), gw_rubstone = !strncmp(word, "rub on the stone", 16);
++    boolean gw_adjust = !strcmp(word, "adjust");
++    boolean gw_call = !strcmp(word, "call");
++    boolean gw_charge = !strcmp(word, "charge");
++    boolean gw_dip = !strcmp(word, "dip");
++    boolean gw_eat = !strcmp(word, "eat");
++    boolean gw_grease = !strcmp(word, "grease");
++    boolean gw_invoke = !strcmp(word, "invoke");
++    boolean gw_open = !strcmp(word, "open");
++    boolean gw_read = !strcmp(word, "read");
++    boolean gw_ready = !strcmp(word, "ready");
++    boolean gw_rub = !strcmp(word, "rub");
++    boolean gw_sacrifice = !strcmp(word, "sacrifice");
++    boolean gw_stash = !strcmp(word, "stash");
++    boolean gw_tin = !strcmp(word, "tin");
++    boolean gw_tip = !strcmp(word, "tip");
++    boolean gw_untrap_with = !strcmp(word, "untrap with");
++    boolean gw_use_or_apply = !strcmp(word, "use or apply");
++    boolean gw_wield = !strcmp(word, "wield");
++    boolean gw_write_on = !strcmp(word, "write on");
++    boolean gw_write_with = !strcmp(word, "write with");
+     for (srtinv = sortedinvent; (otmp = srtinv->obj) != 0; ++srtinv) {
+         if (&bp[foo] == &buf[sizeof buf - 1]
+             || ap == &altlets[sizeof altlets - 1]) {
+@@ -1528,18 +1585,18 @@
+ /* *INDENT-OFF* */
+             /* ugly check: remove inappropriate things */
+             if (
+-                (taking_off(word) /* exclude if not worn */
++                (gw_takeoff /* exclude if not worn */
+                  && !(otmp->owornmask & (W_ARMOR | W_ACCESSORY)))
+-             || (putting_on(word) /* exclude if already worn */
++             || (gw_puton /* exclude if already worn */
+                  && (otmp->owornmask & (W_ARMOR | W_ACCESSORY)))
+ #if 0 /* 3.4.1 -- include currently wielded weapon among 'wield' choices */
+-             || (!strcmp(word, "wield")
++             || (gw_wield
+                  && (otmp->owornmask & W_WEP))
+ #endif
+-             || (!strcmp(word, "ready")    /* exclude when wielded... */
++             || (gw_ready    /* exclude when wielded... */
+                  && ((otmp == uwep || (otmp == uswapwep && u.twoweap))
+                      && otmp->quan == 1L)) /* ...unless more than one */
+-             || ((!strcmp(word, "dip") || !strcmp(word, "grease"))
++             || ((gw_dip || gw_grease)
+                  && inaccessible_equipment(otmp, (const char *) 0, FALSE))
+              ) {
+                 foo--;
+@@ -1549,26 +1606,26 @@
+              * "else" in "you don't have anything else to ___".
+              */
+             else if (
+-                (putting_on(word)
++                (gw_puton
+                  && ((otmp->oclass == FOOD_CLASS && otmp->otyp != MEAT_RING)
+                      || (otmp->oclass == TOOL_CLASS && otyp != BLINDFOLD
+                          && otyp != TOWEL && otyp != LENSES)))
+-             || (!strcmp(word, "wield")
++             || (gw_wield
+                  && (otmp->oclass == TOOL_CLASS && !is_weptool(otmp)))
+-             || (!strcmp(word, "eat") && !is_edible(otmp))
+-             || (!strcmp(word, "sacrifice")
++             || (gw_eat && !is_edible(otmp))
++             || (gw_sacrifice
+                  && (otyp != CORPSE && otyp != AMULET_OF_YENDOR
+                      && otyp != FAKE_AMULET_OF_YENDOR))
+-             || (!strcmp(word, "write with")
++             || (gw_write_with
+                  && (otmp->oclass == TOOL_CLASS
+                      && otyp != MAGIC_MARKER && otyp != TOWEL))
+-             || (!strcmp(word, "tin")
++             || (gw_tin
+                  && (otyp != CORPSE || !tinnable(otmp)))
+-             || (!strcmp(word, "rub")
++             || (gw_rub
+                  && ((otmp->oclass == TOOL_CLASS && otyp != OIL_LAMP
+                       && otyp != MAGIC_LAMP && otyp != BRASS_LANTERN)
+                      || (otmp->oclass == GEM_CLASS && !is_graystone(otmp))))
+-             || (!strcmp(word, "use or apply")
++             || (gw_use_or_apply
+                  /* Picks, axes, pole-weapons, bullwhips */
+                  && ((otmp->oclass == WEAPON_CLASS
+                       && !is_pick(otmp) && !is_axe(otmp)
+@@ -1581,7 +1638,7 @@
+                      || (otmp->oclass == FOOD_CLASS
+                          && otyp != CREAM_PIE && otyp != EUCALYPTUS_LEAF)
+                      || (otmp->oclass == GEM_CLASS && !is_graystone(otmp))))
+-             || (!strcmp(word, "invoke")
++             || (gw_invoke
+                  && !otmp->oartifact
+                  && !object_defaults[otyp].oc_unique
+                  && (otyp != FAKE_AMULET_OF_YENDOR || otmp->known)
+@@ -1592,21 +1649,21 @@
+                  && otyp != MAGIC_LAMP
+                  && (otyp != OIL_LAMP /* don't list known oil lamp */
+                      || (otmp->dknown && objects[OIL_LAMP].oc_name_known)))
+-             || (!strcmp(word, "untrap with")
++             || (gw_untrap_with
+                  && ((otmp->oclass == TOOL_CLASS && otyp != CAN_OF_GREASE)
+                      || (otmp->oclass == POTION_CLASS
+                          /* only applicable potion is oil, and it will only
+                             be offered as a choice when already discovered */
+                          && (otyp != POT_OIL || !otmp->dknown
+                              || !objects[POT_OIL].oc_name_known))))
+-             || (!strcmp(word, "tip") && !Is_container(otmp)
++             || (gw_tip && !Is_container(otmp)
+                  /* include horn of plenty if sufficiently discovered */
+                  && (otmp->otyp != HORN_OF_PLENTY || !otmp->dknown
+                      || !objects[HORN_OF_PLENTY].oc_name_known))
+-             || (!strcmp(word, "charge") && !is_chargeable(otmp))
+-             || (!strcmp(word, "open") && otyp != TIN)
+-             || (!strcmp(word, "call") && !objtyp_is_callable(otyp))
+-             || (!strcmp(word, "adjust") && otmp->oclass == COIN_CLASS
++             || (gw_charge && !is_chargeable(otmp))
++             || (gw_open && otyp != TIN)
++             || (gw_call && !objtyp_is_callable(otyp))
++             || (gw_adjust && otmp->oclass == COIN_CLASS
+                  && !usegold)
+              ) {
+                 foo--;
+@@ -1617,27 +1674,27 @@
+              */
+             else if (
+              /* ugly check for unworn armor that can't be worn */
+-                (putting_on(word) && *let == ARMOR_CLASS
++                (gw_puton && *let == ARMOR_CLASS
+                  && !canwearobj(otmp, &dummymask, FALSE))
+              /* or armor with 'P' or 'R' or accessory with 'W' or 'T' */
+-             || ((putting_on(word) || taking_off(word))
++             || ((gw_puton || gw_takeoff)
+                  && ((*let == ARMOR_CLASS) ^ (otmp->oclass == ARMOR_CLASS)))
+              /* or unsuitable items rubbed on known touchstone */
+-             || (!strncmp(word, "rub on the stone", 16)
++             || (gw_rubstone
+                  && *let == GEM_CLASS && otmp->dknown
+                  && objects[otyp].oc_name_known)
+              /* suppress corpses on astral, amulets elsewhere */
+-             || (!strcmp(word, "sacrifice")
++             || (gw_sacrifice
+                  /* (!astral && amulet) || (astral && !amulet) */
+                  && (!Is_astralevel(&u.uz) ^ (otmp->oclass != AMULET_CLASS)))
+              /* suppress container being stashed into */
+-             || (!strcmp(word, "stash") && !ck_bag(otmp))
++             || (gw_stash && !ck_bag(otmp))
+              /* worn armor (shirt, suit) covered by worn armor (suit, cloak)
+                 or accessory (ring) covered by cursed worn armor (gloves) */
+-             || (taking_off(word)
++             || (gw_takeoff
+                  && inaccessible_equipment(otmp, (const char *) 0,
+                                       (boolean) (otmp->oclass == RING_CLASS)))
+-             || (!strcmp(word, "write on")
++             || (gw_write_on
+                  && (!(otyp == SCR_BLANK_PAPER || otyp == SPE_BLANK_PAPER)
+                      || !otmp->dknown || !objects[otyp].oc_name_known))
+              ) {
+@@ -1650,10 +1707,11 @@
+ /* clang-format on */
+         } else {
+             /* "ugly check" for reading fortune cookies, part 2 */
+-            if ((!strcmp(word, "read") && is_readable(otmp)))
++            if ((gw_read && is_readable(otmp)))
+                 allowall = usegold = TRUE;
+         }
+     }
++    }
+     unsortloot(&sortedinvent);
+ 
+     bp[foo] = 0;
+--- a/src/mon.c
++++ b/src/mon.c
+@@ -851,6 +851,13 @@
+     int nh_arr = nh_movers_valid, nh_ai = 0, nh_keep = 0; /* v2.2b: array mode while the movers invariant holds */
+ 
+     nh_display_sense_recalc();
++    { /* mb: does any long worm have segments on this level */
++        int wi;
++        unsigned long long acc = 0;
++        for (wi = 1; wi < MAX_NUM_WORMS; wi++) /* an OR reduction the vectorizer turns into a few wide loads */
++            acc |= (unsigned long long) (size_t) nh_cur->g_worm_c_wheads[wi];
++        nh_any_worm = acc != 0;
++    }
+     nh_mt2_hero_valid = 0; /* hero actions since the last pass may have changed the cached hero-state word */
+ 
+     /*
+--- a/src/monmove.c
++++ b/src/monmove.c
+@@ -153,7 +153,7 @@
+ register struct monst *mtmp;
+ {
+     int x = mtmp->mx, y = mtmp->my;
+-    boolean already_saw_mon = (!occupation || distu(x, y) > (BOLT_LIM + 1) * (BOLT_LIM + 1)) ? 0 : canspotmon(mtmp); /* unread beyond that range */
++    boolean already_saw_mon = ((occupation != 0) & (distu(x, y) <= (BOLT_LIM + 1) * (BOLT_LIM + 1))) ? canspotmon(mtmp) : 0; /* mb: one bit; unread beyond that range */
+     int rd = dochug(mtmp);
+ #ifdef NH_MT2_TRACE
+     if (nh_mt2_trace_elig && nh_mt2_trace_fp && mt2_trace_on()) fprintf(nh_mt2_trace_fp, "E%d  exit id%u rd%d rng%d\n", nh_ctx_serial, mtmp->m_id, rd, nle_rng_state(0)->n);
+@@ -161,9 +161,7 @@
+ 
+     /* a similar check is in monster_nearby() in hack.c */
+     /* check whether hero notices monster and stops current activity */
+-    if (occupation && !rd && !Confusion && (!mtmp->mpeaceful || Hallucination)
+-        /* it's close enough to be a threat */
+-        && distu(x, y) <= (BOLT_LIM + 1) * (BOLT_LIM + 1)
++    if (((occupation != 0) & (distu(x, y) <= (BOLT_LIM + 1) * (BOLT_LIM + 1))) && !rd && !Confusion && (!mtmp->mpeaceful || Hallucination) /* mb: one bit, read after dochug() (it can end the occupation or move the hero) */
+         /* and either couldn't see it before, or it was too far away */
+         && (!already_saw_mon || !couldsee(x, y)
+             || distu(x, y) > (BOLT_LIM + 1) * (BOLT_LIM + 1))
+@@ -635,7 +633,7 @@
+ 
+     if (!nearby || mtmp->mflee || scared || mtmp->mconf || mtmp->mstun
+         || (mtmp->minvis && !rn2(3))
+-        || (mdat->mlet == S_LEPRECHAUN && !findgold(invent)
++        || (mdat->mlet == S_LEPRECHAUN && !nh_money_invent() /* lg */
+             && (findgold(mtmp->minvent) || rn2(2)))
+         || (SPWQ(mdat, SPW_WANDER, is_wanderer(mdat)) && !rn2(4)) || (Conflict && !mtmp->iswiz)
+         || (!mtmp->mcansee && !rn2(4)) || mtmp->mpeaceful) {
+@@ -926,7 +924,7 @@
+     unsigned char mb[sizeof(struct monst)], wb[sizeof(struct monst)];
+     size_t off;
+     memset(mb, 0, sizeof mb); memset(wb, 0, sizeof wb);
+-    NH_EW_ZERO(mtame); NH_EW_ZERO(m_ap_type); NH_EW_ZERO(mundetected); NH_EW_ZERO(mflee); NH_EW_ZERO(msleeping);
++    NH_EW_ZERO(mtame); NH_EW_ZERO(m_ap_type); NH_EW_ZERO(mflee); /* hd: mundetected free */ NH_EW_ZERO(msleeping);
+     NH_EW_ZERO(mstun); NH_EW_ZERO(mconf); NH_EW_ZERO(mtrapped); NH_EW_ZERO(isshk); NH_EW_ZERO(isgd); NH_EW_ZERO(ispriest);
+     NH_EW_ZERO(iswiz); NH_EW_ZERO(wormno); NH_EW_ZERO(mstrategy); NH_EW_ZERO(meating);
+     NH_EW_ONES(mcansee); NH_EW_ONES(mcanmove); NH_EW_ONES(cham); /* NON_PM == -1: all ones */
+@@ -1024,7 +1022,7 @@
+     if (m->msleeping) return MT2WHY(4);
+     if (m->mflee) return MT2WHY(5);
+     if (m->mconf || m->mstun || m->mtrapped || m->meating || !m->mcanmove || !m->mcansee
+-        || m->mundetected || M_AP_TYPE(m) != M_AP_NOTHING || m->cham != NON_PM || m == u.ustuck)
++        || M_AP_TYPE(m) != M_AP_NOTHING || m->cham != NON_PM || m == u.ustuck) /* hd: mundetected allowed */
+         return MT2WHY(6);
+     if (nh_spw[p - mons] & SPW_MT2_NOFAST) {
+         MT2WHY_SP(p - mons);
+@@ -1047,7 +1045,7 @@
+ nh_lined_geom(const struct monst *m)
+ {
+     int dx = m->mux - m->mx, dy = m->muy - m->my, ax = abs(dx), ay = abs(dy);
+-    return (dx || dy) && (!dx || !dy || ax == ay) && (ax > ay ? ax : ay) < BOLT_LIM;
++    return ((dx | dy) != 0) & ((dx == 0) | (dy == 0) | (ax == ay)) & ((ax > ay ? ax : ay) < BOLT_LIM); /* mb */
+ }
+ 
+ /* *in_rooms(x, y, SHOPBASE) != '\0' */
+@@ -1055,9 +1053,9 @@
+ mt2_in_shop(int x, int y)
+ {
+     int rno = NH_TILE(x, y).roomno;
+-    if (rno == NO_ROOM) return 0;
+-    if (rno >= ROOMOFFSET) return rooms[rno - ROOMOFFSET].rtype >= SHOPBASE;
+-    return *in_rooms(x, y, SHOPBASE) != '\0';
++    if (__builtin_expect((unsigned) (rno - 1) < (unsigned) (ROOMOFFSET - 1), 0)) /* mb: shared cells keep in_rooms() */
++        return *in_rooms(x, y, SHOPBASE) != '\0';
++    return (rno >= ROOMOFFSET) & (rooms[rno >= ROOMOFFSET ? rno - ROOMOFFSET : 0].rtype >= SHOPBASE);
+ }
+ 
+ /* any floor object inside the search box: the search loop body has no effect when it never runs */
+@@ -1128,6 +1126,51 @@
+             && sengr_at("Elbereth", x, y, TRUE));
+ }
+ 
++/* xt: mfndpos_masked()'s trap test outside Sokoban */
++static boolean
++nh_trap_harms(struct monst *mon, int tt)
++{
++    struct permonst *mdat = mon->data;
++    return (tt != RUST_TRAP || mdat == &mons[PM_IRON_GOLEM]) && tt != STATUE_TRAP && tt != VIBRATING_SQUARE
++           && ((!is_pit(tt) && !is_hole(tt)) || (!is_flyer(mdat) && !is_floater(mdat) && !is_clinger(mdat)))
++           && (tt != SLP_GAS_TRAP || !resists_sleep(mon))
++           && (tt != BEAR_TRAP
++               || (mdat->msize > MZ_SMALL && !amorphous(mdat) && !is_flyer(mdat) && !is_floater(mdat) && !is_whirly(mdat)
++                   && !unsolid(mdat)))
++           && (tt != FIRE_TRAP || !resists_fire(mon))
++           && (tt != SQKY_BOARD || !is_flyer(mdat))
++           && (tt != WEB || (!amorphous(mdat) && !webmaker(mdat) && !is_whirly(mdat) && !unsolid(mdat)))
++           && (tt != ANTI_MAGIC || !resists_magm(mon));
++}
++
++/* xt: the window cells in c that mfndpos() drops for a boulder, garlic or a known trap; 0 when a cell keeps the fallback */
++static int
++nh_xt_excl(struct monst *mtmp, unsigned long long spw, int omx, int omy, unsigned int c, unsigned int *excl)
++{
++    unsigned int e = 0x10U; /* the origin bit, never a candidate: marks the window as decided here */
++    int nogarlic = (spw & SPW_UNDEAD) && mtmp->data->mlet != S_GHOST;
++    while (c) {
++        int b = __builtin_ctz(c), nx = omx - 1 + b / 3, ny = omy - 1 + b % 3, tt;
++        unsigned int pl = NH_SUMMARY(nx, ny).move_pile;
++        c &= c - 1;
++        if (pl & 4U)
++            return 0;
++        if (((pl & 2U) && nogarlic) || ((pl & 1U) && !(spw & SPW_THROWSROCKS)))
++            e |= 1U << b;
++        if (NH_SUMMARY(nx, ny).move_trap_present) {
++            tt = NH_SUMMARY(nx, ny).move_trap;
++            if (tt == 0 || tt >= TRAPNUM)
++                return 0;
++            if ((mtmp->mtrapseen & (1L << (tt - 1))) && nh_trap_harms(mtmp, tt))
++                e |= 1U << b;
++        }
++    }
++    *excl = e;
++    return 1;
++}
++
++static const unsigned int nh_k4_lane[5][4] __attribute__((aligned(16))) = { /* k4: track entries j < min(MTSZ, cnt - 1) */
++    { 0, 0, 0, 0 }, { ~0U, 0, 0, 0 }, { ~0U, ~0U, 0, 0 }, { ~0U, ~0U, ~0U, 0 }, { ~0U, ~0U, ~0U, ~0U } };
+ static int
+ m_move_fast(mtmp)
+ register struct monst *mtmp;
+@@ -1150,9 +1193,11 @@
+     struct nh_move_column *cols = &level.move_columns[omx];
+     coord poss[9];
+     unsigned int nh_red = 0; /* v2.3c: window bits handled by the selection reduction */
++    int k4done = 0; /* k4: a plain window's selection already made */
+     unsigned char cbit[9]; /* neighbourhood bit of each candidate: the track test needs no coordinate arithmetic */
+     unsigned int door_n, origin_door;
+     boolean unlock_known = 0; /* can_unlock is three inventory walks: computed only when a locked door is in reach */
++    unsigned int xt_excl = 0; /* xt */
+     boolean should_see;
+ 
+     /* mtrapped and meating are excluded; sawmon (vampshifter) is excluded */
+@@ -1160,6 +1205,7 @@
+         return 0; /* do not leave hiding place */
+ 
+     set_apparxy(mtmp); /* second call of the original: re-guesses for Invis/Displaced */
++    int nh_dmu = distmin(omx, omy, mtmp->mux, mtmp->muy); /* dc */
+     can_open = !(spw & (SPW_NOHANDS | SPW_VERYSMALL));
+     doorbuster = (spw & SPW_GIANT) != 0;
+     /* can_unlock (three inventory walks) is only read with a door in reach: computed on the fallback path */
+@@ -1167,9 +1213,9 @@
+     gx = mtmp->mux;
+     gy = mtmp->muy;
+     appr = mtmp->mflee ? -1 : 1; /* mflee/mconf were 0 at the eligibility test but distfleeck()/item use in this dochug may set them */
+-    should_see = (couldsee(omx, omy)
+-                  && (NH_TILE(gx, gy).lit || !NH_TILE(omx, omy).lit)
+-                  && (dist2(omx, omy, gx, gy) <= 36));
++    should_see = ((dist2(omx, omy, gx, gy) <= 36) /* fl: pure terms, the cheap one first */
++                  && couldsee(omx, omy)
++                  && (NH_TILE(gx, gy).lit || !NH_TILE(omx, omy).lit));
+     if (mtmp->mconf || (u.uswallow && mtmp == u.ustuck)) {
+         appr = 0;
+     } else {
+@@ -1180,13 +1226,13 @@
+             appr = 0;
+     }
+     if (!(mtmp->mconf || (u.uswallow && mtmp == u.ustuck))) { /* the original's else branch continues */
+-        if ((spw & SPW_LEPRECHAUN) && (appr == 1)) {
++        if (((spw & SPW_LEPRECHAUN) != 0) & (appr == 1)) { /* mb */
+             struct obj *lepgold, *ygold;
+             if ((lepgold = findgold(mtmp->minvent))
+-                && (lepgold->quan > ((ygold = findgold(invent)) ? ygold->quan : 0L)))
++                && (lepgold->quan > (ygold = 0, nh_money_invent()) /* lg */))
+                 appr = -1;
+         }
+-        if (!should_see && ((uwep && uwep->oartifact == ART_EXCALIBUR) || (spw & SPW_HASEYES)) && nh_track_near[omx + 1][omy + 1]) {
++        if ((!should_see) & ((uwep && uwep->oartifact == ART_EXCALIBUR) | ((spw & SPW_HASEYES) != 0)) & (nh_track_near[omx + 1][omy + 1] != 0)) { /* mb */
+             register coord *cp = gettrack(omx, omy);
+             if (cp) {
+                 gx = cp->x;
+@@ -1232,7 +1278,7 @@
+         struct nh_fobj_cursor cursor;
+ 
+         /* cut down the search radius if it thinks character is closer. */
+-        if (distmin(mtmp->mux, mtmp->muy, omx, omy) < SQSRCHRADIUS
++        if (nh_dmu < SQSRCHRADIUS /* dc */
+             && !mtmp->mpeaceful)
+             minr--;
+         /* guards shouldn't get too distracted */
+@@ -1312,7 +1358,7 @@
+                                   && touch_petrifies(&mons[otmp->corpsenm]))))
+                         && (otmp->oartifact ? touch_artifact(otmp, mtmp) : (nh_cur->g_artifact_c_touch_blasted = FALSE, 1))) { /* sc */
+                         if (can_carry(mtmp, otmp) > 0
+-                            && (SPWQ(ptr, SPW_THROWSROCKS, throws_rocks(ptr)) || !sobj_at(BOULDER, xx, yy))
++                            && (SPWQ(ptr, SPW_THROWSROCKS, throws_rocks(ptr)) || !(NH_SUMMARY(xx, yy).move_pile & 1U)) /* fl: boulder pile bit */
+                             && (!SPWQ(ptr, SPW_UNICORN, is_unicorn(ptr))
+                                 || objects[otmp->otyp].oc_material == GEMSTONE)
+                             /* Don't get stuck circling an Elbereth */
+@@ -1383,7 +1429,7 @@
+                                   && touch_petrifies(&mons[otmp->corpsenm]))))
+                         && (otmp->oartifact ? touch_artifact(otmp, mtmp) : (nh_cur->g_artifact_c_touch_blasted = FALSE, 1))) { /* sc */
+                         if (can_carry(mtmp, otmp) > 0
+-                            && (SPWQ(ptr, SPW_THROWSROCKS, throws_rocks(ptr)) || !sobj_at(BOULDER, xx, yy))
++                            && (SPWQ(ptr, SPW_THROWSROCKS, throws_rocks(ptr)) || !(NH_SUMMARY(xx, yy).move_pile & 1U)) /* fl: boulder pile bit */
+                             && (!SPWQ(ptr, SPW_UNICORN, is_unicorn(ptr))
+                                 || objects[otmp->otyp].oc_material == GEMSTONE)
+                             /* Don't get stuck circling an Elbereth */
+@@ -1443,16 +1489,25 @@
+                                      cols[2].special | cols[2].pile | cols[2].trap | cols[2].gas, omy);
+             door_n = 0;
+         }
++        if (bad) { /* xt */
++            unsigned int pn = nh_move_neighbours(cols[0].pile, cols[1].pile, cols[2].pile, omy);
++            unsigned int tn = nh_move_neighbours(cols[0].trap, cols[1].trap, cols[2].trap, omy);
++            if (!(bad & ~(pn | tn)) && nh_xt_excl(mtmp, spw, omx, omy, pn | tn, &xt_excl))
++                bad = 0;
++        }
+         origin_door = ((cols[1].door & dmask) >> omy) & 1U;
+         plain = !bad && !((((cols[1].special & ~(cols[1].door & dmask)) | cols[1].gas) >> omy) & 1U) && !level.lflags.has_temple && !Sokoban
+-                && distmin(omx, omy, u.ux, u.uy) > 1 && distmin(omx, omy, mtmp->mux, mtmp->muy) > 1;
++                && nh_dmu > 1; /* k4: distmin to the hero > 1 since eligibility; dc */
++#ifdef NH_MT2_CG
++        if (distmin(omx, omy, u.ux, u.uy) <= 1) fprintf(stderr, "K4_ORACLE hero adjacent at %d,%d\n", omx, omy);
++#endif
+     }
+     if (plain) {
+         /* mfndpos() for a window of plain floor: every per-cell test of the original is decided by the masks */
+         unsigned long long nw = nh_move_neighbours2(nh_move_pair(&cols[0], 0), nh_move_pair(&cols[1], 0), nh_move_pair(&cols[2], 0), omy); /* win */
+         unsigned int nonrock_n = (unsigned int) nw;
+         unsigned int occ = (unsigned int) (nw >> 32);
+-        unsigned int cand = nonrock_n & ~occ;
++        unsigned int cand = nonrock_n & ~occ & ~xt_excl; /* xt */
+         if (cand & door_n) {
+             /* mfndpos(): a closed door needs OPENDOOR, a locked one UNLOCKDOOR, unless amorphous (can_fog excluded) or a doorbuster */
+             unsigned int dbits = cand & door_n;
+@@ -1483,13 +1538,23 @@
+                     cand &= ~(1U << b);
+             }
+         }
+-        if (cand & 0x145U) { /* v2.3d: NODIAG species have no diagonal candidates here */
++        { /* mb: no guard on diagonal candidates; the squeeze and worm tests fire on their own bits */
+             unsigned int R = ~nonrock_n & 0xAAU, O = occ & 0xAAU; /* win: a diagonal bit when both its orthogonal neighbours are set */
+             unsigned int squeeze_n = (((R >> 1) & 0x41U) | ((R << 1) & 0x104U)) & (((R >> 3) & 0x5U) | ((R << 3) & 0x140U));
+             unsigned int worm_n = (((O >> 1) & 0x41U) | ((O << 1) & 0x104U)) & (((O >> 3) & 0x5U) | ((O << 3) & 0x140U));
+             if ((cand & squeeze_n) && cant_squeeze_thru(mtmp))
+                 cand &= ~squeeze_n;
+-            worm_n &= cand;
++#ifdef NH_MT2_CG
++            if (!nh_any_worm) {
++                unsigned int wv = worm_n & cand;
++                while (wv) {
++                    int wb = __builtin_ctz(wv);
++                    wv &= wv - 1;
++                    if (worm_cross(omx, omy, omx - 1 + wb / 3, omy - 1 + wb % 3)) fprintf(stderr, "MB_ORACLE worm_cross true without a worm\n");
++                }
++            }
++#endif
++            worm_n &= cand & (0U - (unsigned int) nh_any_worm); /* mb: no long worm on the level, worm_cross() is FALSE everywhere */
+             while (worm_n) {
+                 int b = __builtin_ctz(worm_n);
+                 worm_n &= worm_n - 1;
+@@ -1497,12 +1562,132 @@
+                     cand &= ~(1U << b);
+             }
+         }
++#ifdef NH_MT2_CG
++        if (xt_excl) {
++            coord rp[9];
++            long ri[9], rf = mtmp->mpeaceful ? (ALLOW_SANCT | ALLOW_SSM) : ALLOW_U;
++            unsigned int rm = 0;
++            int rn, k;
++            xchar sx = mtmp->mux, sy = mtmp->muy;
++            if (spw & SPW_MINION) rf |= ALLOW_SANCT;
++            if (spw & SPW_PASSBARS) rf |= ALLOW_BARS;
++            if ((spw & SPW_HUMAN) || ptr == &mons[PM_MINOTAUR]) rf |= ALLOW_SSM;
++            if ((spw & SPW_UNDEAD) && ptr->mlet != S_GHOST) rf |= NOGARLIC;
++            if (spw & SPW_THROWSROCKS) rf |= ALLOW_ROCK;
++            if (can_open) rf |= OPENDOOR;
++            if (can_open && monhaskey(mtmp, TRUE)) rf |= UNLOCKDOOR;
++            if (doorbuster) rf |= BUSTDOOR;
++            rn = mfndpos(mtmp, rp, ri, rf);
++            mtmp->mux = sx, mtmp->muy = sy;
++            for (k = 0; k < rn; k++) rm |= 1U << (3 * (rp[k].x - omx + 1) + (rp[k].y - omy + 1));
++            if (rm != cand) fprintf(stderr, "XT_ORACLE cand %x vs mfndpos %x at %d,%d\n", cand, rm, omx, omy);
++        }
++#endif
+ #ifndef NH_MT2_TRACE
+-        if (appr != 0 && !(cand & 0x10U)
+-            && !(appr == 1 && !mtmp->mpeaceful && level.lflags.shortsighted && dist2(omx, omy, gx, gy) > (couldsee(omx, omy) ? 144 : 36))) {
+-            nh_red = cand; /* v2.3c: no candidate list; the choice is a reduction over these bits */
++        { /* k4 */
++            int k4a = appr, best = -1;
++            unsigned int v = cand;
++            k4done = 1;
+             cnt = __builtin_popcount(cand);
+-        } else
++            if (level.lflags.shortsighted && k4a == 1 && !mtmp->mpeaceful && dist2(omx, omy, gx, gy) > (couldsee(omx, omy) ? 144 : 36))
++                k4a = 0; /* k4c: the never-true level flag first (appr == 1 first mispredicted ~17 times per step) */
++            if (cand && !k4a) { /* the original reservoir: one draw per candidate, in candidate order */
++                unsigned int c;
++                int k = 0;
++                for (c = cand; c; c &= c - 1) { int bt = __builtin_ctz(c), r = rn2(++k); best = r ? best : bt; } /* mb: cmov */
++            } else if (cand) {
++                if (cnt > 1) { /* track entries j < min(MTSZ, cnt - 1); on-track candidates draw in candidate order, entries in order */
++                    unsigned int th, tm;
++#ifdef __AVX2__
++                    unsigned long long mt;
++                    __m128i D, in8, bits;
++                    memcpy(&mt, &mtmp->mtrack[0], 8);
++                    D = _mm_sub_epi8(_mm_cvtsi64_si128((long long) mt), _mm_set1_epi16((short) ((((omy - 1) & 0xff) << 8) | ((omx - 1) & 0xff))));
++                    in8 = _mm_cmpeq_epi8(_mm_subs_epu8(D, _mm_set1_epi8(2)), _mm_setzero_si128());
++                    bits = _mm_sllv_epi32(_mm_set1_epi32(1), _mm_cvtepu16_epi32(_mm_maddubs_epi16(D, _mm_set1_epi16(0x0103))));
++                    bits = _mm_and_si128(bits, _mm_and_si128(_mm_cvtepi16_epi32(_mm_cmpeq_epi16(in8, _mm_set1_epi16(-1))),
++                                                             _mm_load_si128((const __m128i *) nh_k4_lane[cnt - 1 < MTSZ ? cnt - 1 : MTSZ])));
++                    {
++                        __m128i t2 = _mm_or_si128(bits, _mm_shuffle_epi32(bits, _MM_SHUFFLE(1, 0, 3, 2)));
++                        tm = (unsigned int) _mm_cvtsi128_si32(_mm_or_si128(t2, _mm_shuffle_epi32(t2, _MM_SHUFFLE(2, 3, 0, 1))));
++                    }
++#else
++                    unsigned int pb[MTSZ];
++                    int jj, jc = min(MTSZ, cnt - 1);
++                    tm = 0;
++                    for (jj = 0; jj < MTSZ; jj++) {
++                        pb[jj] = nh_move_position_bit(omx, omy, mtmp->mtrack[jj].x, mtmp->mtrack[jj].y) & (0U - (unsigned int) (jj < jc));
++                        tm |= pb[jj];
++                    }
++#endif
++#ifdef NH_MT2_CG
++                    {
++                        unsigned int rtm = 0; int jj, jc = min(MTSZ, cnt - 1);
++                        for (jj = 0; jj < jc; jj++) rtm |= nh_move_position_bit(omx, omy, mtmp->mtrack[jj].x, mtmp->mtrack[jj].y);
++                        if (rtm != tm) fprintf(stderr, "K4_ORACLE track mask %x vs %x\n", tm, rtm);
++                    }
++#endif
++                    th = cand & tm;
++                    while (th) {
++                        unsigned int bb = th & (0U - th), hits;
++#ifdef __AVX2__
++                        hits = (unsigned int) _mm_movemask_ps(_mm_castsi128_ps(_mm_cmpeq_epi32(bits, _mm_set1_epi32((int) bb))));
++#else
++                        hits = (pb[0] == bb) | ((pb[1] == bb) << 1) | ((pb[2] == bb) << 2) | ((pb[3] == bb) << 3);
++#endif
++#ifdef NH_MT2_CG
++                        {
++                            unsigned int rh = 0; int jj, jc = min(MTSZ, cnt - 1);
++                            for (jj = 0; jj < jc; jj++) rh |= (unsigned int) (nh_move_position_bit(omx, omy, mtmp->mtrack[jj].x, mtmp->mtrack[jj].y) == bb) << jj;
++                            if (rh != hits) fprintf(stderr, "K4_ORACLE hits %x vs %x\n", hits, rh);
++                        }
++#endif
++                        th &= th - 1;
++                        while (hits) {
++                            int jh = __builtin_ctz(hits);
++                            hits &= hits - 1;
++                            if (rn2(4 * (cnt - jh))) { v &= ~bb; break; }
++                        }
++                    }
++                }
++                if (v & (v - 1)) { /* first minimum (approach) or last maximum (flee) of dist2 over the remaining bits */
++                    __m128i X = _mm_add_epi16(_mm_set1_epi16((short) (omx - 1 - gx)), _mm_load_si128((const __m128i *) nh_sel_dx));
++                    __m128i Y = _mm_add_epi16(_mm_set1_epi16((short) (omy - 1 - gy)), _mm_load_si128((const __m128i *) nh_sel_dy));
++                    __m128i Dd = _mm_add_epi16(_mm_mullo_epi16(X, X), _mm_mullo_epi16(Y, Y));
++                    __m128i LB = _mm_set_epi16(128, 64, 32, 16, 8, 4, 2, 1), VM;
++                    unsigned int lm = (v & 0xFU) | ((v >> 1) & 0xF0U);
++                    int l, l1, l2; /* mb: both reductions, the approach/flee choice by cmov */
++                    __m128i K1, K2;
++                    VM = _mm_cmpeq_epi16(_mm_and_si128(_mm_set1_epi16((short) lm), LB), LB);
++                    K1 = _mm_or_si128(_mm_and_si128(VM, Dd), _mm_andnot_si128(VM, _mm_set1_epi16(0x7fff)));
++                    K2 = _mm_or_si128(_mm_and_si128(VM, Dd), _mm_andnot_si128(VM, _mm_set1_epi16(-1)));
++                    l1 = __builtin_ctz((unsigned int) _mm_movemask_epi8(_mm_cmpeq_epi16(K1, nh_hmin16(K1)))) >> 1;
++                    l2 = (31 - __builtin_clz((unsigned int) _mm_movemask_epi8(_mm_cmpeq_epi16(K2, nh_hmax16(K2))))) >> 1;
++                    l = k4a > 0 ? l1 : l2;
++                    best = nh_sel_bit[l];
++                } else if (v)
++                    best = __builtin_ctz(v);
++#ifdef NH_MT2_CG
++                {
++                    unsigned int c = v; int rb = -1, rd = 0;
++                    while (c) {
++                        int bt = __builtin_ctz(c), nd = dist2(omx - 1 + bt / 3, omy - 1 + bt % 3, gx, gy);
++                        c &= c - 1;
++                        if (rb < 0 || (k4a > 0 ? nd < rd : nd >= rd)) { rb = bt; rd = nd; }
++                    }
++                    if (rb != best) fprintf(stderr, "K4_ORACLE choice %d vs %d (cand %x v %x appr %d)\n", best, rb, cand, v, k4a);
++                }
++#endif
++            }
++            if (best >= 0) {
++                nix = (xchar) (omx - 1 + best / 3);
++                niy = (xchar) (omy - 1 + best % 3);
++                chi = __builtin_popcount(cand & ((1U << best) - 1U));
++                info[chi] = 0L;
++                mmoved = 1;
++            }
++        }
++        if (0)
+ #endif
+         {
+         cnt = 0;
+@@ -1544,7 +1729,7 @@
+         for (chi = 0; chi < cnt; chi++)
+             cbit[chi] = 3 * (poss[chi].x - omx + 1) + (poss[chi].y - omy + 1);
+     }
+-    {
++    if (!k4done) {
+         register int i, j, nx, ny, nearer;
+         unsigned int trackmask;
+         int jcnt;
+@@ -1930,10 +2115,15 @@
+     if (head_engr) /* wipe_engr_at() is a no-op without an engraving on the level */
+         wipe_engr_at(mtmp->mx, mtmp->my, 1, FALSE);
+     set_apparxy(mtmp); /* believed hero position (original function: exact for Invis/Displaced) */
+-    distfleeck(mtmp, &inrange, &nearby, &scared); /* not adjacent: nearby = scared = 0; inrange feeds the wield block */
++    int nh_d2mu = dist2(mtmp->mx, mtmp->my, mtmp->mux, mtmp->muy); /* dc */
++    if (nh_d2mu > (BOLT_LIM * BOLT_LIM)) { /* fl: out of range, distfleeck() is its draw and three zeros */
++        (void) rn2(5);
++        inrange = nearby = scared = 0;
++    } else
++        distfleeck(mtmp, &inrange, &nearby, &scared); /* not adjacent: nearby = scared = 0; inrange feeds the wield block */
+     if (inrange)
+         nh_mt2_hero_valid = 0; /* items, spells and attacks below may change hero properties */
+-    if (dist2(mtmp->mx, mtmp->my, mtmp->mux, mtmp->muy) <= 36) {
++    if (nh_d2mu <= 36) { /* dc */
+         if (find_defensive(mtmp)) {
+             if (use_defensive(mtmp) != 0)
+                 return 1;
+@@ -1947,7 +2137,7 @@
+     /* If monster is nearby you, and has to wield a weapon, do so.   This
+      * costs the monster a move, of course.
+      */
+-    if ((!mtmp->mpeaceful || Conflict) && inrange
++    if (inrange && (!mtmp->mpeaceful || Conflict) /* mb: the rarely true term first */
+         && dist2(mtmp->mx, mtmp->my, mtmp->mux, mtmp->muy) <= 8
+         && SPWQ(mdat, SPW_WEAPATTK, attacktype(mdat, AT_WEAP))) {
+         struct obj *mw_tmp;
+@@ -1998,7 +2188,7 @@
+ 
+     if (!nearby || mtmp->mflee || scared || mtmp->mconf || mtmp->mstun
+         || (mtmp->minvis && !rn2(3))
+-        || (mdat->mlet == S_LEPRECHAUN && !findgold(invent)
++        || (mdat->mlet == S_LEPRECHAUN && !nh_money_invent() /* lg */
+             && (findgold(mtmp->minvent) || rn2(2)))
+         || (SPWQ(mdat, SPW_WANDER, is_wanderer(mdat)) && !rn2(4)) || (Conflict && !mtmp->iswiz)
+         || (!mtmp->mcansee && !rn2(4)) || mtmp->mpeaceful) {
+@@ -2056,8 +2246,8 @@
+             /* Monsters can move and then shoot on same turn;
+                our hero can't.  Is that fair? */
+             if (!nearby && (SPWQ(mdat, SPW_RANGED, ranged_attk(mdat))
+-                            || ((mtmp->mpeaceful || (nh_spw[mdat - mons] & (SPW_ANIMAL | SPW_MINDLESS | SPW_NOHANDS)))
+-                                ? nh_find_offensive_none() : find_offensive(mtmp)))) /* fo */
++                            || ((mtmp->mpeaceful || (nh_spw[mtmp->data - mons] & (SPW_ANIMAL | SPW_MINDLESS | SPW_NOHANDS)))
++                                ? nh_find_offensive_none() : find_offensive(mtmp)))) /* fo2: current form */
+                 break;
+             /* engulfer/grabber checks */
+             if (mtmp == u.ustuck) {
+@@ -2480,7 +2670,7 @@
+         if (monsndx(ptr) == PM_LEPRECHAUN && (appr == 1)
+             && ((lepgold = findgold(mtmp->minvent))
+                 && (lepgold->quan
+-                    > ((ygold = findgold(invent)) ? ygold->quan : 0L))))
++                    > (ygold = 0, nh_money_invent()) /* lg */)))
+             appr = -1;
+ 
+         if (!should_see && can_track(ptr)) {
+--- a/src/muse.c
++++ b/src/muse.c
+@@ -59,12 +59,16 @@
+      */
+ };
+ 
++void
++nh_lazy_init_muse(struct nh_ctx *nh) /* ob */
++{
++    nh->nh_lazy[25] = calloc(1, sizeof(struct musable));
++}
++
+ static struct musable *
+ nle_musable(void)
+ {
+-    if (!nh_cur->nh_lazy[25]) /* slot 25: muse.c struct musable */
+-        nh_cur->nh_lazy[25] = calloc(1, sizeof(struct musable));
+-    return (struct musable *) nh_cur->nh_lazy[25];
++    return (struct musable *) nh_cur->nh_lazy[25]; /* slot 25: muse.c struct musable */
+ }
+ #define m     (*nle_musable())
+ 
+--- a/src/nh_ctx_gen.c
++++ b/src/nh_ctx_gen.c
+@@ -44,6 +44,13 @@
+     memcpy(&nh->g_sfcap, &nh_tmpl_sfcap, sizeof(nh->g_sfcap));
+     memcpy(&nh->g_sfsaveinfo, &nh_tmpl_sfsaveinfo, sizeof(nh->g_sfsaveinfo));
+     nh_ctx_fixup(nh);
++#if !defined(NLE_OBJECTS_GLOBAL) && !defined(NLE_LEVEL_COMPILER)
++    { /* ob: hot lazy slots filled now, so their accessors need no first-use test */
++        extern void nh_lazy_init_objects(struct nh_ctx *), nh_lazy_init_muse(struct nh_ctx *), nh_lazy_init_gbuf(struct nh_ctx *),
++            nh_lazy_init_artilist(struct nh_ctx *);
++        nh_lazy_init_objects(nh); nh_lazy_init_muse(nh); nh_lazy_init_gbuf(nh); nh_lazy_init_artilist(nh);
++    }
++#endif
+     return nh;
+ }
+ 
+--- a/src/o_init.c
++++ b/src/o_init.c
+@@ -9,27 +9,26 @@
+  * seeded from the const baselines in objects.c. The tables are shuffled
+  * per game (description randomization), so they can't be process-shared.
+  * NUM_OBJECTS + 1 covers the terminator entry. */
++void
++nh_lazy_init_objects(struct nh_ctx *nh) /* ob: at context creation */
++{
++    void *p = calloc(NUM_OBJECTS + 1, sizeof(struct objclass));
++    memcpy(p, objects_baseline, (NUM_OBJECTS + 1) * sizeof(struct objclass));
++    nh->nh_lazy[40] = p;
++    p = calloc(NUM_OBJECTS + 1, sizeof(struct objdescr));
++    memcpy(p, obj_descr_baseline, (NUM_OBJECTS + 1) * sizeof(struct objdescr));
++    nh->nh_lazy[41] = p;
++}
++
+ struct objclass *
+ nle_objects(void)
+ {
+-    if (!nh_cur->nh_lazy[40]) {
+-        void *p = calloc(NUM_OBJECTS + 1, sizeof(struct objclass));
+-        memcpy(p, objects_baseline,
+-               (NUM_OBJECTS + 1) * sizeof(struct objclass));
+-        nh_cur->nh_lazy[40] = p;
+-    }
+     return (struct objclass *) nh_cur->nh_lazy[40];
+ }
+ 
+ struct objdescr *
+ nle_obj_descr(void)
+ {
+-    if (!nh_cur->nh_lazy[41]) {
+-        void *p = calloc(NUM_OBJECTS + 1, sizeof(struct objdescr));
+-        memcpy(p, obj_descr_baseline,
+-               (NUM_OBJECTS + 1) * sizeof(struct objdescr));
+-        nh_cur->nh_lazy[41] = p;
+-    }
+     return (struct objdescr *) nh_cur->nh_lazy[41];
+ }
+ #include "lev.h" /* save & restore info */
+--- a/src/timeout.c
++++ b/src/timeout.c
+@@ -549,6 +549,10 @@
+     }
+ 
+     was_flying = Flying;
++    long tm_any = 0;
++    for (upp = u.uprops; upp < u.uprops + SIZE(u.uprops); upp++) /* tm */
++        tm_any |= upp->intrinsic;
++    if (tm_any & TIMEOUT)
+     for (upp = u.uprops; upp < u.uprops + SIZE(u.uprops); upp++)
+         if ((upp->intrinsic & TIMEOUT) && !(--upp->intrinsic & TIMEOUT)) {
+             kptr = find_delayed_killer((int) (upp - u.uprops));
+--- a/src/vision.c
++++ b/src/vision.c
+@@ -515,6 +515,46 @@
+  *      + Right after the hero is swallowed. [gulpmu()]
+  *      + Just before bubbles are moved. [movebubbles()]
+  */
++#include <immintrin.h>
++/* vcs2: 1680 could-see bytes (0 or COULD_SEE) <-> 210 bytes of bits, row-major */
++static void
++nh_vcs2_pack(unsigned char *bits, const char *cs)
++{
++    int i;
++#ifdef __AVX2__
++    for (i = 0; i + 32 <= ROWNO * COLNO; i += 32) {
++        unsigned int w = (unsigned int) _mm256_movemask_epi8(_mm256_cmpgt_epi8(_mm256_loadu_si256((const __m256i *) (cs + i)), _mm256_setzero_si256()));
++        memcpy(bits + i / 8, &w, 4);
++    }
++#else
++    i = 0;
++#endif
++    for (; i < ROWNO * COLNO; i += 8) {
++        int k; unsigned int b = 0;
++        for (k = 0; k < 8; k++) b |= (unsigned int) (cs[i + k] != 0) << k;
++        bits[i / 8] = (unsigned char) b;
++    }
++}
++static void
++nh_vcs2_unpack(char *cs, const unsigned char *bits)
++{
++    int i;
++#ifdef __AVX2__
++    const __m256i spread = _mm256_setr_epi8(0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3);
++    const __m256i sel = _mm256_set1_epi64x(0x8040201008040201LL), one = _mm256_set1_epi8(COULD_SEE);
++    for (i = 0; i + 32 <= ROWNO * COLNO; i += 32) {
++        unsigned int w;
++        __m256i v;
++        memcpy(&w, bits + i / 8, 4);
++        v = _mm256_and_si256(_mm256_shuffle_epi8(_mm256_set1_epi32((int) w), spread), sel);
++        _mm256_storeu_si256((__m256i *) (cs + i), _mm256_and_si256(_mm256_cmpeq_epi8(v, sel), one));
++    }
++#else
++    i = 0;
++#endif
++    for (; i < ROWNO * COLNO; i++) cs[i] = (bits[i / 8] >> (i % 8)) & 1U ? COULD_SEE : 0;
++}
++
+ /* hero-side and light-source inputs of vision_recalc(), folded into one word (the level-side inputs are tracked by nh_vis_epoch) */
+ static unsigned long long
+ nh_vis_fingerprint(void)
+@@ -761,9 +801,40 @@
+                 }
+ #endif
+             } else {
+-                view_from(u.uy, u.ux, next_array, next_rmin, next_rmax, 0,
+-                          (void FDECL((*), (int, int, genericptr_t))) 0,
+-                          (genericptr_t) 0);
++                unsigned long long k2 = (1ULL << 63) | ((unsigned long long) nh_vis_epoch << 16) | ((unsigned) u.uy << 8) | (unsigned) u.ux;
++                unsigned int hit = 0;
++                int vi, j;
++                for (j = 0; j < 15; j++) hit |= (unsigned int) (nh_vcs2_key[j] == k2) << j;
++                if (hit) { /* vcs2: an earlier position at this epoch */
++                    vi = __builtin_ctz(hit);
++                    nh_vcs2_unpack(next_array[0], nh_vcs2_bits[vi]);
++                    memcpy(next_rmin, nh_vcs2_rmin[vi], ROWNO);
++                    memcpy(next_rmax, nh_vcs2_rmax[vi], ROWNO);
++#ifdef NH_MT2_CG
++                    {
++                        static char sc[ROWNO][COLNO], smin[ROWNO], smax[ROWNO]; static char *sr[ROWNO]; int r2;
++                        for (r2 = 0; r2 < ROWNO; r2++) { sr[r2] = sc[r2]; smin[r2] = COLNO - 1; smax[r2] = 0; }
++                        memset(sc, 0, sizeof sc);
++                        view_from(u.uy, u.ux, sr, smin, smax, 0, (void FDECL((*), (int, int, genericptr_t))) 0, (genericptr_t) 0);
++                        if (memcmp(sc, next_array[0], ROWNO * COLNO) || memcmp(smin, next_rmin, ROWNO) || memcmp(smax, next_rmax, ROWNO))
++                            fprintf(stderr, "VCS2_ORACLE mismatch at %d,%d epoch %u\n", u.ux, u.uy, nh_vis_epoch);
++                    }
++#endif
++                } else {
++                    unsigned int a = ~0U;
++                    for (vi = 0, j = 0; j < 15; j++) if (nh_vcs2_age[j] < a) { a = nh_vcs2_age[j]; vi = j; } /* least recently used */
++                    view_from(u.uy, u.ux, next_array, next_rmin, next_rmax, 0,
++                              (void FDECL((*), (int, int, genericptr_t))) 0,
++                              (genericptr_t) 0);
++                }
++                if (nh_vcs_valid && nh_vcs_epoch == nh_vis_epoch) { /* the position left behind takes slot vi */
++                    nh_vcs2_pack(nh_vcs2_bits[vi], nh_vcs);
++                    memcpy(nh_vcs2_rmin[vi], nh_vcs_rmin, ROWNO);
++                    memcpy(nh_vcs2_rmax[vi], nh_vcs_rmax, ROWNO);
++                    nh_vcs2_key[vi] = (1ULL << 63) | ((unsigned long long) nh_vcs_epoch << 16) | ((unsigned) nh_vcs_y << 8) | (unsigned) nh_vcs_x;
++                    nh_vcs2_age[vi] = ++nh_vcs2_clock;
++                } else if (hit)
++                    nh_vcs2_key[vi] = 0;
+                 memcpy(nh_vcs, next_array[0], ROWNO * COLNO);
+                 memcpy(nh_vcs_rmin, next_rmin, ROWNO);
+                 memcpy(nh_vcs_rmax, next_rmax, ROWNO);
+--- a/src/worm.c
++++ b/src/worm.c
+@@ -124,8 +124,10 @@
+         for (seg = new_tail; seg->nseg; seg = seg->nseg)
+             ;
+         wheads[wnum] = seg;
++        nh_any_worm = 1; /* mb */
+     } else {
+         wtails[wnum] = wheads[wnum] = seg = newseg();
++        nh_any_worm = 1; /* mb */
+         seg->nseg = (struct wseg *) 0;
+         seg->wx = worm->mx;
+         seg->wy = worm->my;
+--- a/win/rl/winrl.cc
++++ b/win/rl/winrl.cc
+@@ -891,7 +891,7 @@
+     blstats_[NLE_BL_HP] = hitpoints;               /* hitpoints         */
+     blstats_[NLE_BL_HPMAX] = max_hitpoints;        /* max_hitpoints     */
+     blstats_[NLE_BL_DEPTH] = depth(&u.uz);         /* depth             */
+-    blstats_[NLE_BL_GOLD] = money_cnt(invent);     /* gold              */
++    blstats_[NLE_BL_GOLD] = nh_money_invent();     /* gold              */
+     blstats_[NLE_BL_ENE] = min(u.uen, 9999);       /* energy            */
+     blstats_[NLE_BL_ENEMAX] = min(u.uenmax, 9999); /* max_energy        */
+     blstats_[NLE_BL_AC] = u.uac;                   /* armor_class       */
+--- a/win/tty/termcap.c
++++ b/win/tty/termcap.c
+@@ -608,7 +608,8 @@
+ cmov(x, y)
+ register int x, y;
+ {
+-    xputs(tgoto(nh_CM, x, y));
++    if (!ttyDisplay || ttyDisplay->nle_emit) /* em: xputs() drops the string otherwise */
++        xputs(tgoto(nh_CM, x, y));
+     ttyDisplay->cury = y;
+     ttyDisplay->curx = x;
+ }

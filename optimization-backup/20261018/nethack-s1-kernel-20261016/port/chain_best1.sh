@@ -1,0 +1,13 @@
+#!/bin/bash
+# after eg: the combination (mb2 + hd + fe + em + gs + ds) against mb2+hd, then the whole box x4 (k4cfl / mb2+hd / combination),
+# then a callgrind profile of the combination for the next round
+until grep -q EG_DONE /puffertank/experiments/nethack-s1-kernel-20261016/port/LOG.txt; do sleep 10; done
+EXTRA=""; grep -q "EXACT: gates rc=0 passes=5 corpus \[HASHES lines_pk_k4cflmb2hdeg 16777216 0\]" /puffertank/experiments/nethack-s1-kernel-20261016/port/LOG.txt && EXTRA="/puffertank/experiments/nethack-s1-kernel-20261016/port/patch_em.py /puffertank/experiments/nethack-s1-kernel-20261016/port/patch_gs.py /puffertank/experiments/nethack-s1-kernel-20261016/port/patch_ds.py"
+cd /puffertank/experiments/nethack-s1-kernel-20261016/port && BASELIB=/puffertank/experiments/nethack-engine-lines-20261014/engines/pk_k4cflmb2hd/build PATCHES="/puffertank/experiments/nethack-s1-kernel-20261016/port/patch_k4c.py /puffertank/experiments/nethack-s1-kernel-20261016/port/patch_fl.py /puffertank/experiments/nethack-s1-kernel-20261016/port/patch_mb2.py /puffertank/experiments/nethack-s1-kernel-20261016/port/patch_hd.py /puffertank/experiments/nethack-s1-kernel-20261016/port/patch_fe.py $EXTRA" ./run3.sh best1
+export NETHACKDIR=/puffertank/experiments/nethack-perf-20260917/dat NH_ZT_MASK=0 NH_MT2=1
+for r in 1 2 3 4; do for e in k4cfl k4cflmb2hd best1; do L=/puffertank/experiments/nethack-engine-lines-20261014/engines/pk_$e/build
+  env LD_LIBRARY_PATH=$L SCHED_GROUPFILL=0 SCHED_LAZY=1 SCHED_C=1 SCHED_BORROW_US=0 SCHED_EVENT=1 SCHED_SEG=128 SCHED_WIN_US=0 SCHED_FWD_US=0 /puffertank/experiments/nethack-headroom-20261015/replay_pkA 2048 24 8192 2048 /puffertank/experiments/nethack-comprehensive-20261008/actions > /puffertank/experiments/nethack-s1-kernel-20261016/port/box4c_${e}_$r.log 2>&1
+  echo "BOX4 $e rep$r $(grep -oE ' sps=[0-9.]+|obs=[^ ]+' /puffertank/experiments/nethack-s1-kernel-20261016/port/box4c_${e}_$r.log | tr '\n' ' ')" >> /puffertank/experiments/nethack-s1-kernel-20261016/port/BOX4c.txt; done; done
+echo "[$(date -u +%T)] BOX4c done" >> /puffertank/experiments/nethack-s1-kernel-20261016/port/LOG.txt
+/puffertank/experiments/nethack-s1-kernel-20261016/gold/profile.sh best1 /puffertank/experiments/nethack-s1-kernel-20261016/port/patch_k4c.py /puffertank/experiments/nethack-s1-kernel-20261016/port/patch_fl.py /puffertank/experiments/nethack-s1-kernel-20261016/port/patch_mb2.py /puffertank/experiments/nethack-s1-kernel-20261016/port/patch_hd.py /puffertank/experiments/nethack-s1-kernel-20261016/port/patch_fe.py $EXTRA
+echo BEST1_DONE >> /puffertank/experiments/nethack-s1-kernel-20261016/port/LOG.txt

@@ -1,0 +1,174 @@
+===== l3 misses at rt450: total 2.699e+08 (rt0 2.211e+07, x12.2)
+  7.2%  basic_string.h:223(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char>>::_M_data() const) <- basic_string.h:264(std::__cxx11
+          | 
+  5.7%  winrl.cc:693(nethack_rl::NetHackRL::fill_obs(nle_observation*))
+          | int nk = (int) otmp->dknown & (int) objects[otmp->otyp].oc_name_known;
+  1.9%  string_fortified.h:29(memcpy) <- replay_sched.c:68(step_game)
+          | 
+  1.6%  ~monmove.c:1923(m_move_fast)
+          | if (!unlock_known && IS_DOOR(TYP_AT(mtmp->mx, mtmp->my))) { can_unlock = (can_open && monhaskey(mtmp, TRUE)); 
+  1.4%  ~mon.c:1800(nh_objcat) <- monmove.c:2384(mt2_box_objects) <- monmove.c:1307(m_move_fast)
+          | if (!__atomic_load_n(&nh_oc_ready, __ATOMIC_ACQUIRE)) pthread_once(&nh_oc_once, nh_objcat_init);
+  1.3%  avx2intrin.h:261(_mm256_cmpgt_epi8) <- vision.c:526(nh_vcs2_pack) <- vision.c:831(vision_recalc)
+          | 
+  1.2%  ~monmove.c:2370(mt2_box_objects) <- monmove.c:1307(m_move_fast)
+          | unsigned int b = (~(unsigned int) _mm_movemask_epi8(_mm_cmpeq_epi8(v, z))) & rmask;
+  1.1%  isaac64.c:93(isaac64_update.lto_priv.0)
+          | m[i]=y=m[lower_bits(x)]+a+b;
+  1.1%  isaac64.c:97(isaac64_update.lto_priv.0)
+          | m[i]=y=m[lower_bits(x)]+a+b;
+  1.1%  nethack.h:317(nethack_ray_target) <- nethack.h:522(nethack_compute_mask) <- nethack.h:763(nethack_pack_obs)
+          | || (gl >= 5589 && gl < 5595))
+  1.1%  mon.c:858(movemon)
+          | acc |= (unsigned long long) (size_t) nh_cur->g_worm_c_wheads[wi];
+  1.1%  ~mon.c:1412(can_carry)
+          | if (objects[otyp].oc_material == SILVER && mon_hates_silver(mtmp)
+  1.1%  isaac64.c:89(isaac64_update.lto_priv.0)
+          | m[i]=y=m[lower_bits(x)]+a+b;
+  1.0%  ~movement_masks.h:59(nh_move_neighbours2) <- monmove.c:1483(m_move_fast)
+          | return ((((left << 1) >> y) & k) | ((((middle << 1) >> y) & k) << 3) | ((((right << 1) >> y) & k) << 6))
+  1.0%  ~monmove.c:52(nh_move_obj_at) <- monmove.c:2037(m_move_fast)
+          | boolean present = NH_SUMMARY(x, y).move_obj_present;
+  0.9%  invent.c:1464(nh_sortloot_invlet) <- invent.c:1546(getobj)
+          | for (o = *olist; o; o = o->nobj)
+  0.9%  winrl.cc:689(nethack_rl::NetHackRL::fill_obs(nle_observation*))
+          | otmp = otmp->nobj, ++i) {
+  0.9%  ~invent.c:1370(g_at) <- monmove.c:2060(m_move_fast)
+          | while (obj) {
+  0.9%  winrl.cc:128(nethack_rl::shuffled_glyph(int)) <- winrl.cc:795(nethack_rl::NetHackRL::update_inventory_method())
+          | if (!objects[obj].oc_name_known) return GLYPH_OBJ_OFF + gem_canon(objects[obj].oc_descr_idx);
+  0.9%  winrl.cc:692(nethack_rl::NetHackRL::fill_obs(nle_observation*))
+          | int oc = otmp->oclass;
+  0.9%  isaac64.c:101(isaac64_update.lto_priv.0)
+          | m[i]=y=m[lower_bits(x)]+a+b;
+  0.9%  mon.c:935(movemon)
+          | if ((mtmp->data->mlet == S_EEL || nh_typ_liquidish(TYP_AT(mtmp->mx, mtmp->my))) && minliquid(mtmp)) /* minliqu
+  0.8%  ~monmove.c:1235(m_move_fast)
+          | if ((!should_see) & ((uwep && uwep->oartifact == ART_EXCALIBUR) | ((spw & SPW_HASEYES) != 0)) & (nh_track_near
+  0.8%  ~mon.c:1348(curr_mon_load) <- monmove.c:1261(m_move_fast)
+          | if (obj->otyp != BOULDER || !throws_rocks(mtmp->data))
+  0.8%  ??:0(jump_fcontext)
+          | 
+  0.8%  ~monmove.c:2383(mt2_box_objects) <- monmove.c:1307(m_move_fast)
+          | for (o = level.objs[x][y]; o; o = o->nexthere) {
+  0.7%  display.c:855(newsym)
+          | _map_location(x, y, 1); /* map the location */\
+  0.7%  winrl.cc:328(nethack_rl::NetHackRL::maybe_true_glyph(int)) <- winrl.cc:545(nethack_rl::NetHackRL::fill_obs(nle_observation*))
+          | && objects[glyph_to_obj(glyph)].oc_name_known)
+  0.7%  winrl.cc:764(nethack_rl::NetHackRL::getch_method()) <- winrl.cc:1310(nethack_rl::NetHackRL::rl_nhgetch()) <- winrl.cc:1321(nethack_rl::NetHackRL::rl_n
+          | if (ttyDisplay && ttyDisplay->toplin == 1)
+  0.6%  winrl.cc:758(nethack_rl::NetHackRL::getch_method()) <- winrl.cc:1310(nethack_rl::NetHackRL::rl_nhgetch()) <- winrl.cc:1321(nethack_rl::NetHackRL::rl_n
+          | if (WIN_MESSAGE != WIN_ERR && wins[WIN_MESSAGE])
+  0.6%  _int_malloc [libc.so.6]
+          | 
+  0.6%  display.c:865(newsym)
+          | } else if ((mon = m_at(x, y)) != 0
+  0.6%  ~monmove.c:1914(m_move_fast)
+          | if (NH_SUMMARY(mtmp->mx, mtmp->my).move_trap_present) { /* mintrap() without a trap only clears mtrapped (alre
+  0.6%  mon.c:2155(mfndpos_masked.lto_priv.0)
+          | if (MON_AT(nx, ny)) {
+  0.6%  ~hack.h:626(isok) <- hack.h:720(is_pool) <- monmove.c:1411(m_move_fast)
+          | return x >= 1 && x <= COLNO - 1 && y >= 0 && y <= ROWNO - 1;
+  0.6%  mon.c:3922(hideunder)
+          | } else if (hides_under(mtmp->data) && OBJ_AT(x, y)) {
+  0.6%  ~display.c:1633(nh_newsym_moved_far) <- monmove.c:2035(m_move_fast)
+          | int g = lev->glyph, ty = lev->typ;
+  0.5%  nethack.h:915(nethack_tile_claim)
+          | 
+  0.5%  vision.c:984(vision_recalc)
+          | && (lev->lit || (next_row[col] & TEMP_LIT))) {
+  0.5%  ~monmove.c:1519(m_move_fast)
+          | if (dm & D_LOCKED) {
+===== l2 misses at rt450: total 1.159e+09 (rt0 7.262e+07, x16.0)
+ 10.3%  replay_sched.c:102(worker)
+          | int pick=-1;for(int k=0;k<ncoh;k++){Cohort*c=&coh[k];if(LD(c->holder)!=w||LD(c->tick)>=se)continue;int in=0;fo
+  7.8%  winrl.cc:693(nethack_rl::NetHackRL::fill_obs(nle_observation*))
+          | int nk = (int) otmp->dknown & (int) objects[otmp->otyp].oc_name_known;
+  2.2%  basic_string.h:223(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char>>::_M_data() const) <- basic_string.h:264(std::__cxx11
+          | 
+  1.3%  nethack.h:317(nethack_ray_target) <- nethack.h:522(nethack_compute_mask) <- nethack.h:763(nethack_pack_obs)
+          | || (gl >= 5589 && gl < 5595))
+  1.3%  mon.c:935(movemon)
+          | if ((mtmp->data->mlet == S_EEL || nh_typ_liquidish(TYP_AT(mtmp->mx, mtmp->my))) && minliquid(mtmp)) /* minliqu
+  1.2%  winrl.cc:128(nethack_rl::shuffled_glyph(int)) <- winrl.cc:795(nethack_rl::NetHackRL::update_inventory_method())
+          | if (!objects[obj].oc_name_known) return GLYPH_OBJ_OFF + gem_canon(objects[obj].oc_descr_idx);
+  1.1%  winrl.cc:692(nethack_rl::NetHackRL::fill_obs(nle_observation*))
+          | int oc = otmp->oclass;
+  1.1%  ~monmove.c:1914(m_move_fast)
+          | if (NH_SUMMARY(mtmp->mx, mtmp->my).move_trap_present) { /* mintrap() without a trap only clears mtrapped (alre
+  1.1%  ~mon.c:1800(nh_objcat) <- monmove.c:2384(mt2_box_objects) <- monmove.c:1307(m_move_fast)
+          | if (!__atomic_load_n(&nh_oc_ready, __ATOMIC_ACQUIRE)) pthread_once(&nh_oc_once, nh_objcat_init);
+  1.1%  ~monmove.c:2370(mt2_box_objects) <- monmove.c:1307(m_move_fast)
+          | unsigned int b = (~(unsigned int) _mm_movemask_epi8(_mm_cmpeq_epi8(v, z))) & rmask;
+  1.0%  cmd.c:5802(get_count) <- cmd.c:5849(parse) <- cmd.c:4799(rhack)
+          | } else if (key == Cmd.spkeys[NHKF_ESC]) {
+  1.0%  ~monmove.c:1923(m_move_fast)
+          | if (!unlock_known && IS_DOOR(TYP_AT(mtmp->mx, mtmp->my))) { can_unlock = (can_open && monhaskey(mtmp, TRUE)); 
+  0.9%  winrl.cc:689(nethack_rl::NetHackRL::fill_obs(nle_observation*))
+          | otmp = otmp->nobj, ++i) {
+  0.9%  isaac64.c:89(isaac64_update.lto_priv.0)
+          | m[i]=y=m[lower_bits(x)]+a+b;
+  0.9%  ~monmove.c:1235(m_move_fast)
+          | if ((!should_see) & ((uwep && uwep->oartifact == ART_EXCALIBUR) | ((spw & SPW_HASEYES) != 0)) & (nh_track_near
+  0.9%  invent.c:1464(nh_sortloot_invlet) <- invent.c:1546(getobj)
+          | for (o = *olist; o; o = o->nobj)
+  0.9%  ~movement_masks.h:59(nh_move_neighbours2) <- monmove.c:1483(m_move_fast)
+          | return ((((left << 1) >> y) & k) | ((((middle << 1) >> y) & k) << 3) | ((((right << 1) >> y) & k) << 6))
+  0.9%  ~mon.c:1348(curr_mon_load) <- monmove.c:1261(m_move_fast)
+          | if (obj->otyp != BOULDER || !throws_rocks(mtmp->data))
+  0.8%  ~monmove.c:2383(mt2_box_objects) <- monmove.c:1307(m_move_fast)
+          | for (o = level.objs[x][y]; o; o = o->nexthere) {
+  0.8%  mon.c:858(movemon)
+          | acc |= (unsigned long long) (size_t) nh_cur->g_worm_c_wheads[wi];
+  0.8%  ~monmove.c:52(nh_move_obj_at) <- monmove.c:2037(m_move_fast)
+          | boolean present = NH_SUMMARY(x, y).move_obj_present;
+  0.8%  ??:0(jump_fcontext)
+          | 
+  0.8%  string_fortified.h:29(memcpy) <- replay_sched.c:68(step_game)
+          | 
+  0.7%  nethack.h:747(nethack_pack_obs)
+          | env->log.illegal_actions += (float)env->stats.illegal_actions;
+  0.7%  winrl.cc:758(nethack_rl::NetHackRL::getch_method()) <- winrl.cc:1310(nethack_rl::NetHackRL::rl_nhgetch()) <- winrl.cc:1321(nethack_rl::NetHackRL::rl_n
+          | if (WIN_MESSAGE != WIN_ERR && wins[WIN_MESSAGE])
+  0.7%  isaac64.c:97(isaac64_update.lto_priv.0)
+          | m[i]=y=m[lower_bits(x)]+a+b;
+  0.7%  ~monmove.c:1056(mt2_in_shop) <- monmove.c:1289(m_move_fast)
+          | if (__builtin_expect((unsigned) (rno - 1) < (unsigned) (ROOMOFFSET - 1), 0)) /* mb: shared cells keep in_rooms
+  0.6%  display.c:865(newsym)
+          | } else if ((mon = m_at(x, y)) != 0
+  0.6%  ~mon.c:1412(can_carry)
+          | if (objects[otyp].oc_material == SILVER && mon_hates_silver(mtmp)
+  0.6%  engrave.c:273(engr_at) <- engrave.c:319(wipe_engr_at) <- monmove.c:2116(dochug_fast.lto_priv.0)
+          | if ((unsigned) x < COLNO && (unsigned) y < ROWNO && !((level.move_columns[x + 1].engr >> y) & 1U)) {
+  0.6%  nethack.h:904(nethack_tile_claim)
+          | // exp, gains only
+  0.6%  avx2intrin.h:261(_mm256_cmpgt_epi8) <- vision.c:526(nh_vcs2_pack) <- vision.c:831(vision_recalc)
+          | 
+  0.6%  nethack.h:1183(puf_step)
+          | int done = env->obs.done || env->stats.length >= NETHACK_MAX_EPISODE_STEPS;
+  0.6%  cfree@GLIBC_2.2.5 [libc.so.6]
+          | 
+  0.6%  replay_sched.c:136(worker)
+          | for(int k=0;k<nc;k++){Cohort*d=&coh[k];if(LD(d->holder)==w||LD(d->busy)||LD(d->tick)>=se||d->ready>t0)continue
+  0.6%  isaac64.c:101(isaac64_update.lto_priv.0)
+          | m[i]=y=m[lower_bits(x)]+a+b;
+  0.5%  apply.c:780(check_leash) <- hack.c:1945(domove_core.lto_priv.0)
+          | if (otmp->otyp == LEASH)
+  0.5%  ~display.c:1633(nh_newsym_moved_far) <- monmove.c:2035(m_move_fast)
+          | int g = lev->glyph, ty = lev->typ;
+  0.5%  hack.c:2928(monster_nearby)
+          | if ((mtmp = m_at(x, y)) && M_AP_TYPE(mtmp) != M_AP_FURNITURE
+  0.4%  allmain.c:141(moveloop)
+          | if (nle_spawn_monsters() && !rn2(u.uevent.udemigod ? 25
+
+===== l3 misses by data structure, rt450 (share) | per-step increase vs rt0 is x12.2 overall
+   23.9%  inventory + object lists (struct obj chains)
+   16.2%  monster structs + movement (monst, summaries)
+   14.3%  engine loop / allocator / other
+   11.1%  obs strings / messages (std::string)
+    9.8%  level map / display (levl, glyphs)
+    7.7%  RNG state (isaac64)
+    5.3%  tty / window / input state
+    5.2%  env packer / mask (pufferlib nethack.h)
+    3.9%  vision arrays
+    2.6%  harness (box-harness only)

@@ -1,0 +1,133 @@
+== v50 mature comparison start 09:15:06
+   A_rel_1                  epoch2h 2046.8 ms -> 128.1K SPS  mean_turn 18745
+      turns epoch=0 mean_turn=18962.69 epoch=1 mean_turn=18809.55 epoch=2 mean_turn=18845.43
+      turns 
+   A_pr_1                   epoch2h 2046.2 ms -> 128.1K SPS  mean_turn 18745
+      turns epoch=0 mean_turn=18962.69 epoch=1 mean_turn=18809.55 epoch=2 mean_turn=18845.43
+   A_prpk_1                 epoch2h 908.8 ms -> 288.5K SPS  mean_turn 18745
+      turns epoch=0 mean_turn=18962.69 epoch=1 mean_turn=18809.55 epoch=2 mean_turn=18845.43
+   A_rel_2                  epoch2h 2082.6 ms -> 125.9K SPS  mean_turn 18745
+      turns epoch=0 mean_turn=18962.69 epoch=1 mean_turn=18809.55 epoch=2 mean_turn=18845.43
+      turns 
+   B_rel_1                  epoch2h 1804.0 ms -> 145.3K SPS  mean_turn 19057
+      turns epoch=0 mean_turn=20067.73 epoch=1 mean_turn=19077.32 epoch=2 mean_turn=19339.86
+      turns 
+   B_pr_1                   epoch2h 1801.6 ms -> 145.5K SPS  mean_turn 19057
+      turns epoch=0 mean_turn=20067.73 epoch=1 mean_turn=19077.32 epoch=2 mean_turn=19339.86
+   B_prpk_1                 epoch2h 1009.0 ms -> 259.8K SPS  mean_turn 19057
+      turns epoch=0 mean_turn=20067.73 epoch=1 mean_turn=19077.32 epoch=2 mean_turn=19339.86
+   B_rel_2                  epoch2h 1799.6 ms -> 145.7K SPS  mean_turn 19057
+      turns epoch=0 mean_turn=20067.73 epoch=1 mean_turn=19077.32 epoch=2 mean_turn=19339.86
+      turns 
+V50_DONE
+== v50 traces start 09:35:20
+SUMMARY (mature champion replay, identical games: per-epoch mean turns equal across all arms; 1.1M params; mb 4096; second-half epoch wall time):
+  config A 512 x h512 (5.0 default): 5.0 release 128.1/125.9K (127.0K) | 5.0+PR693 128.1K | 5.0+PR693+pk_lg 288.5K | ours 590.9/606.9K (598.9K) -> 4.72x
+  config B 2048 x h128:              5.0 release 145.3/145.7K (145.5K) | 5.0+PR693 145.5K | 5.0+PR693+pk_lg 259.8K | ours 662.3/647.6K (655.0K) -> 4.50x
+  target 2048 x h512: 5.0 cannot run it on 24 GB (graph capture/instantiate asserts at >=1024 agents x h512; unpatched binary too); ours 649.9K
+  (ours rows computed from run logs: the v50.sh summary line for our arms was lost to the run() 'tag' global clash)
+[v50+pk_lg] window 3.99 s = 4.1 epochs | kernels 1202938 (293160/epoch) | kernel time 1558 ms/epoch | GPU busy (union) 816 ms/epoch (84%) | memcpy 215 ms/epoch
+[v50+pk_lg]   stream 4119: 318 ms/epoch, 61913 kernels/epoch, top: Kernel2, splitKreduce_kernel, muon_sum_sq_partials
+[v50+pk_lg]   stream 4116: 317 ms/epoch, 61913 kernels/epoch, top: Kernel2, splitKreduce_kernel, muon_sum_sq_partials
+[v50+pk_lg]   stream 18: 230 ms/epoch, 41960 kernels/epoch, top: Kernel2, nh_bias_relu_kernel, splitKreduce_kernel
+[v50+pk_lg]   stream 16: 228 ms/epoch, 41855 kernels/epoch, top: Kernel2, nh_bias_relu_kernel, splitKreduce_kernel
+[v50+pk_lg]   stream 15: 227 ms/epoch, 41876 kernels/epoch, top: Kernel2, nh_bias_relu_kernel, splitKreduce_kernel
+[v50+pk_lg]   stream 17: 225 ms/epoch, 41771 kernels/epoch, top: Kernel2, nh_bias_relu_kernel, splitKreduce_kernel
+[v50+pk_lg]   stream 14: 13 ms/epoch, 1871 kernels/epoch, top: Kernel2, splitKreduce_kernel, muon_sum_sq_partials
+[ours] window 3.94 s = 8.4 epochs | kernels 1079278 (127909/epoch) | kernel time 811 ms/epoch | GPU busy (union) 385 ms/epoch (82%) | memcpy 221 ms/epoch
+[ours]   stream 15: 92 ms/epoch, 26408 kernels/epoch, top: splitKreduce_kernel, ampere_bf16_s16816gemm_bf16_, mingru_gate
+[ours]   stream 16: 92 ms/epoch, 26241 kernels/epoch, top: splitKreduce_kernel, ampere_bf16_s16816gemm_bf16_, mingru_gate
+[ours]   stream 31: 74 ms/epoch, 11480 kernels/epoch, top: Kernel2, cast_rew_term, cast
+[ours]   stream 40: 74 ms/epoch, 11408 kernels/epoch, top: Kernel2, cast_rew_term, cast
+[ours]   stream 50: 59 ms/epoch, 3814 kernels/epoch, top: Kernel2, splitKreduce_kernel, muon_g_gemm
+[ours]   stream 57: 58 ms/epoch, 3814 kernels/epoch, top: Kernel2, splitKreduce_kernel, muon_g_gemm
+[ours]   stream 51: 58 ms/epoch, 3739 kernels/epoch, top: Kernel2, splitKreduce_kernel, muon_g_gemm
+[ours]   stream 58: 57 ms/epoch, 3739 kernels/epoch, top: Kernel2, splitKreduce_kernel, muon_g_gemm
+V50_TRACE_DONE
+== 15M (5.0 shipped config) mature comparison start 09:38:28
+      rel_1 Params            15.6M
+   rel_1          epoch2h 2370.8 ms -> 110.6K SPS | turns 18962.69 18809.55 18845.43
+   (above rel_1 = 5.0 release with INIT weights, 110.6K; run restarted with the champion 15M weights in both trainers)
+== 15M (5.0 shipped config, champion 15M weights in both) mature comparison start 09:39:58
+   (15M run relaunched 09:40:50 with champion weights in both trainers)
+== 15M (5.0 shipped config, champion 15M weights in both) mature comparison start 09:40:50
+      rel_1 Params            15.6M
+   rel_1          epoch2h 2366.6 ms -> 110.8K SPS | turns 18962.69 18809.55 18845.43
+   (15M runs stopped again: 5.0 ignores load_model_path in training; adding PUF_PERF_START_WEIGHTS load to the 5.0 copies, rebuild)
+   (15M relaunch 09:42:50: champion weights loaded in both trainers via PUF_PERF_START_WEIGHTS)
+== 15M (5.0 shipped config, champion 15M weights in both) mature comparison start 09:42:50
+      rel_1 PERF_START_WEIGHTS loaded
+      rel_1 weights_loaded=1
+   rel_1          epoch2h 2387.2 ms -> 109.8K SPS | turns 18962.69 18809.55 18845.43
+   ours_1         epoch2h 2433.5 ms -> 107.7K SPS | turns 18962.69 18809.55 18845.43
+      ours_1 params=15552136
+      pr_1 PERF_START_WEIGHTS loaded
+      pr_1 weights_loaded=1
+   pr_1           epoch2h 2314.0 ms -> 113.3K SPS | turns 18962.69 18809.55 18845.43
+      prpk_1 PERF_START_WEIGHTS loaded
+      prpk_1 weights_loaded=1
+   prpk_1         epoch2h 1524.8 ms -> 171.9K SPS | turns 18962.69 18809.55 18845.43
+      rel_2 PERF_START_WEIGHTS loaded
+      rel_2 weights_loaded=1
+   rel_2          epoch2h 2386.3 ms -> 109.9K SPS | turns 18962.69 18809.55 18845.43
+   ours_2         epoch2h 2432.7 ms -> 107.8K SPS | turns 18962.69 18809.55 18845.43
+      ours_2 params=15552136
+      pr_2 PERF_START_WEIGHTS loaded
+      pr_2 weights_loaded=1
+   pr_2           epoch2h 2303.4 ms -> 113.8K SPS | turns 18962.69 18809.55 18845.43
+M15_DONE
+== 15M traces start 09:54:24
+   trace15 epochs: 5.0+pk epoch -nans window s | ours epoch 2.4245s window 7.306546097s
+Traceback (most recent call last):
+  File "/puffertank/experiments/v50-mature-20261018/train_attr.py", line 9, in <module>
+    a, an = load(sys.argv[1], float(sys.argv[2])); b, bn = load(sys.argv[3], float(sys.argv[4]))
+                              ^^^^^^^^^^^^^^^^^^
+ValueError: could not convert string to float: '/puffertank/experiments/nethack-24h-20261009/runs/ov_trace15_ours/trace.sqlite'
+TRACE15_DONE
+== fact check start 09:55:41
+   ldcheck pk:    1207695:	  trying file=/puffertank/experiments/nethack-engine-lines-20261014/engines/pk_lg/build/glibc-hwcaps/x86-64-v3/libnethack.so
+   ldcheck pk:    1207695:	  trying file=/puffertank/experiments/nethack-engine-lines-20261014/engines/pk_lg/build/glibc-hwcaps/x86-64-v2/libnethack.so
+   ldcheck bundled:    1207700:	calling init: /puffertank/experiments/v50-mature-20261018/pr693/vendor/fast-nle/build/libnethack.so
+   young_rel        epochs 19 epoch2h 2327 ms -> 112.6K SPS (dashboard median K) mean_turn 1190
+   young_pr         epochs 19 epoch2h 1514 ms -> 173.1K SPS (dashboard median K) mean_turn 1086
+   young_prpk       epochs 19 epoch2h 1511 ms -> 173.5K SPS (dashboard median K) mean_turn 1086
+FACTCHECK_DONE
+   ldcheck pk:    1208151:	calling init: /puffertank/experiments/nethack-engine-lines-20261014/engines/pk_lg/build/libnethack.so
+   trace15 epochs: 5.0+pk epoch 1.53521s window 7.992920659s epochs_run 71 | ours epoch 2.4245s window 7.306546097s
+total kernel ms/epoch: 5.0+pk 2844 | ours 4784
+  Kernel2                                  5.0+pk   932.8 ms (  94742/ep)   ours  1283.4 ms (  34760/ep)
+  muon_g_gemm                              5.0+pk     0.0 ms (      0/ep)   ours  1502.1 ms (   1687/ep)
+  sample_logits                            5.0+pk   518.8 ms (   1995/ep)   ours     0.0 ms (      0/ep)
+  ampere_bf16_s1688gemm_bf16_128x128_ldg8_ 5.0+pk   130.1 ms (    949/ep)   ours   157.2 ms (   1125/ep)
+  entity_fused                             5.0+pk     0.0 ms (      0/ep)   ours   230.1 ms (   8339/ep)
+  mingru_gate                              5.0+pk    41.6 ms (   7979/ep)   ours   164.5 ms (   8339/ep)
+  splitKreduce_kernel                      5.0+pk    57.7 ms (  23350/ep)   ours   125.7 ms (   9914/ep)
+  ampere_bf16_s16816gemm_bf16_128x64_ldg8_ 5.0+pk   171.1 ms (   4554/ep)   ours     6.4 ms (    337/ep)
+  muon_g_reduce                            5.0+pk     0.0 ms (      0/ep)   ours   173.6 ms (    562/ep)
+  nh_front_kernel                          5.0+pk     0.0 ms (      0/ep)   ours   159.9 ms (   2085/ep)
+  nh_bias_relu_kernel                      5.0+pk   119.5 ms (  33433/ep)   ours     5.0 ms (    900/ep)
+  mingru_scan_backward_row                 5.0+pk    39.4 ms (    380/ep)   ours    66.2 ms (    450/ep)
+  sample_logits_heads_par                  5.0+pk     0.0 ms (      0/ep)   ours    86.6 ms (   2085/ep)
+  nh_min_sgate_kernel                      5.0+pk    18.6 ms (   4179/ep)   ours    68.0 ms (   4395/ep)
+  pf_ring_copy                             5.0+pk     0.0 ms (      0/ep)   ours    80.6 ms (   4170/ep)
+  mingru_scan_forward_row                  5.0+pk    28.3 ms (    380/ep)   ours    50.2 ms (    450/ep)
+  nh_ptr3_cos_kernel                       5.0+pk    16.3 ms (   2090/ep)   ours    48.6 ms (   2197/ep)
+  cast                                     5.0+pk    27.9 ms (   4084/ep)   ours    36.8 ms (   2197/ep)
+  sched_pre_kernel                         5.0+pk     0.0 ms (      0/ep)   ours    48.7 ms (   2085/ep)
+  nh_dec_assemble_kernel                   5.0+pk    10.2 ms (   2090/ep)   ours    37.9 ms (   2197/ep)
+  nh_relu_bias_bwd_kernel                  5.0+pk    34.0 ms (   1613/ep)   ours    11.6 ms (   1012/ep)
+  sched_post_kernel                        5.0+pk     0.0 ms (      0/ep)   ours    43.7 ms (   2085/ep)
+  nh_min_summax_kernel                     5.0+pk    43.5 ms (   8358/ep)   ours     0.0 ms (      0/ep)
+  nh_pass_kernel                           5.0+pk    41.8 ms (   2090/ep)   ours     0.0 ms (      0/ep)
+  muon_clip_nesterov                       5.0+pk    18.4 ms (     95/ep)   ours    23.0 ms (    112/ep)
+TRACE15B_DONE
+== Muon A/B start 10:00:09
+   m15_grouped_a    epoch2h 2432.8 ms -> 107.8K SPS | last (train-only) epoch 2091 ms
+   m15_cublas_a     epoch2h 1094.1 ms -> 239.6K SPS | last (train-only) epoch 947 ms
+   m15_cublas_b     epoch2h 1094.3 ms -> 239.5K SPS | last (train-only) epoch 947 ms
+   m15_grouped_b    epoch2h 2433.7 ms -> 107.7K SPS | last (train-only) epoch 2092 ms
+   m11_grouped_a    epoch2h 1639.7 ms -> 639.5K SPS | last (train-only) epoch 1183 ms
+   m11_cublas_a FAILED epochs=1
+   m11_grouped_b    epoch2h 1631.5 ms -> 642.7K SPS | last (train-only) epoch 1172 ms
+   m11_cublas_b FAILED epochs=1
+MUON_AB_DONE

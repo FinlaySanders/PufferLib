@@ -1,0 +1,88 @@
+Compiling ocean/nmmo3/nmmo3.h -> puffer_nmmo3...
+./ocean/nmmo3/nmmo3.h(2363): warning #2464-D: conversion from a string literal to "char *" is deprecated
+      "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="
+      ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+./ocean/nmmo3/nmmo3.h(2363): warning #2464-D: conversion from a string literal to "char *" is deprecated
+      "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="
+           ^
+
+./ocean/nmmo3/nmmo3.h(2363): warning #2464-D: conversion from a string literal to "char *" is deprecated
+      "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="
+                ^
+
+./ocean/nmmo3/nmmo3.h(2363): warning #2464-D: conversion from a string literal to "char *" is deprecated
+      "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="
+                     ^
+
+./ocean/nmmo3/nmmo3.h(2363): warning #2464-D: conversion from a string literal to "char *" is deprecated
+      "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="
+                          ^
+
+./ocean/nmmo3/nmmo3.h(2363): warning #2464-D: conversion from a string literal to "char *" is deprecated
+      "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="
+                               ^
+
+./ocean/nmmo3/nmmo3.h(2363): warning #2464-D: conversion from a string literal to "char *" is deprecated
+      "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="
+                                    ^
+
+./ocean/nmmo3/nmmo3.h(2363): warning #2464-D: conversion from a string literal to "char *" is deprecated
+      "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="
+                                         ^
+
+./ocean/nmmo3/nmmo3.h(2363): warning #2464-D: conversion from a string literal to "char *" is deprecated
+      "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="
+                                              ^
+
+./ocean/nmmo3/nmmo3.h(2363): warning #2464-D: conversion from a string literal to "char *" is deprecated
+      "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="
+                                                   ^
+
+./ocean/nmmo3/nmmo3.h(2363): warning #2464-D: conversion from a string literal to "char *" is deprecated
+      "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="
+                                                        ^
+
+./ocean/nmmo3/nmmo3.h(2363): warning #2464-D: conversion from a string literal to "char *" is deprecated
+      "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="
+                                                             ^
+
+src/pufferl.cu(928): error: identifier "sample_logits_heads" is undefined
+          sample_logits_heads<<<n, 32, 0, stream>>>(
+          ^
+
+src/pipeline_bench.cuh(52): error: class "Env" has no member "blstats"
+          long turn = p->vec->envs[i].blstats[NLE_BL_TIME]; sum += turn; over += turn >= 10000;
+                                      ^
+
+src/pipeline_bench.cuh(52): error: identifier "NLE_BL_TIME" is undefined
+          long turn = p->vec->envs[i].blstats[NLE_BL_TIME]; sum += turn; over += turn >= 10000;
+                                              ^
+
+src/pufferl.cu(3387): error: class "Env" has no member "blstats"
+              for(int i=0;i<p->vec->size;i++){long t=p->vec->envs[i].blstats[NLE_BL_TIME];turns+=t;if(t>max_turn)max_turn=t;mature+=t>=10000;}
+                                                                     ^
+
+src/pufferl.cu(3387): error: identifier "NLE_BL_TIME" is undefined
+              for(int i=0;i<p->vec->size;i++){long t=p->vec->envs[i].blstats[NLE_BL_TIME];turns+=t;if(t>max_turn)max_turn=t;mature+=t>=10000;}
+                                                                             ^
+
+src/pufferl.cu(3681): error: class "Env" has no member "blstats"
+              long t = e->blstats[NLE_BL_TIME];
+                          ^
+
+src/pufferl.cu(3681): error: identifier "NLE_BL_TIME" is undefined
+              long t = e->blstats[NLE_BL_TIME];
+                                  ^
+
+src/pufferl.cu(3684): error: class "Env" has no member "blstats"
+              perf_depth8 += e->blstats[NLE_BL_DEPTH] >= 8;
+                                ^
+
+src/pufferl.cu(3684): error: identifier "NLE_BL_DEPTH" is undefined
+              perf_depth8 += e->blstats[NLE_BL_DEPTH] >= 8;
+                                        ^
+
+9 errors detected in the compilation of "src/pufferl.cu".

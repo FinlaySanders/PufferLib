@@ -1,0 +1,710 @@
+[08:47:02] port k4 start
+[08:49:50] ORACLE: K4_ORACLE=0 SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 obs=7a111519e889cf75
+[08:50:32] PGO ecdef8a9
+[08:51:20] EXACT: gates rc=0 passes=5 corpus [HASHES lines_pk_k4 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+SUMMARY k4: P mature 44,914 -> 45,482 +1.26%, E mature 30,123 -> 30,452 +1.09%, P steps 0-512 85,909 -> 86,636 +0.85%, P steps 512-2048 57,633 -> 58,405 +1.34%, box 847,777 -> 864,117 +1.93%
+[09:04:25] PORT_DONE k4
+[09:13:52] port k4b start
+[09:16:42] ORACLE: K4_ORACLE=0 SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 obs=7a111519e889cf75
+[09:17:24] PGO 7dc5641a
+[09:18:13] EXACT: gates rc=0 passes=5 corpus [HASHES lines_pk_k4b 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+SUMMARY k4b: P mature 44,876 -> 45,063 +0.42%, E mature 30,119 -> 30,204 +0.28%, P steps 0-512 85,833 -> 86,032 +0.23%, P steps 512-2048 57,631 -> 57,918 +0.50%, box 846,579 -> 855,351 +1.04%
+[09:31:23] PORT_DONE k4b
+K4B_ALL_DONE
+[09:39:18] port fl start
+[09:39:57] fl on k4b stopped (k4b lost to k4); restarting fl on k4
+[09:39:57] port fl start
+[09:42:44] ORACLE: K4_ORACLE=0 SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 obs=7a111519e889cf75
+[09:43:26] PGO 86ac7fbd
+[09:44:12] EXACT: gates rc=0 passes=5 corpus [HASHES lines_pk_fl 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+SUMMARY fl: P mature 45,475 -> 45,659 +0.41%, E mature 30,433 -> 30,683 +0.82%, P steps 0-512 85,311 -> 86,584 +1.49%, P steps 512-2048 58,477 -> 58,319 -0.27%, box 862,336 -> 869,241 +0.80%
+[09:57:11] PORT_DONE fl
+FL_ALL_DONE
+[10:11:23] port k4cfl start
+[10:14:11] ORACLE: K4_ORACLE=0 SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 obs=7a111519e889cf75
+[10:14:53] PGO d551b0c6
+[10:15:42] EXACT: gates rc=0 passes=5 corpus [HASHES lines_pk_k4cfl 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+SUMMARY k4cfl: P mature 45,631 -> 46,266 +1.39%, E mature 30,652 -> 30,876 +0.73%, P steps 0-512 86,717 -> 87,130 +0.48%, P steps 512-2048 58,385 -> 59,203 +1.40%, box 879,693 -> 872,024 -0.87%
+[10:28:35] PORT_DONE k4cfl
+K4C_ALL_DONE
+[11:19:37] port k4cflmb start
+[11:22:31] ORACLE: K4_ORACLE=0 SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 MB_ORACLE=0 obs=7a111519e889cf75
+[11:23:37] PGO 3e13ed19
+[11:24:24] EXACT: gates rc=0 passes=5 corpus [HASHES lines_pk_k4cflmb 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+[11:24:24] timing waits for /puffertank/experiments/nethack-s1-kernel-20261016/gold/mb/LOG.txt
+[11:29:38] MB_ALL_DONE stopped after P rep 1 (base 46,286 / mb 46,266): profile shows gather + mcalcdistress items net negative -> mb2
+[11:35:25] PREDICT mb2 vs k4cfl: P -0.3..+0.3% (precise misses -39/step, but +41 instr per fast move: dochug no longer inlined into dochugw, track test +4)
+[11:35:25] PREDICT mb3 vs k4cfl: P +0.4..+0.8% (mb2 minus dochugw/lep/track/reservoir: ~-40 misses/step, ~+9 instr per fast move)
+[11:35:52] port k4cflmb2 start
+[11:38:41] ORACLE: K4_ORACLE=0 SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 MB_ORACLE=0 obs=7a111519e889cf75
+[11:39:22] PGO dc97dc40
+[11:40:07] EXACT: gates rc=0 passes=5 corpus [HASHES lines_pk_k4cflmb2 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+[11:47:33] PREDICT ni vs mb3 (cost model + mb2 evidence): +0.5..+1.0% P if mb3's build inlines dochug into dochugw again (mb2 ran +1.2% while dochug was out of line), ~0 if it does not
+[11:47:33] PREDICT sl vs mb3: +0.2..+0.5% P (11 sleeping calls/step x ~85 instr = -960 instr, ~-10 misses: model -450 cycles)
+SUMMARY k4cflmb2: P mature 46,237 -> 46,805 +1.23%, E mature 30,856 -> 31,002 +0.47%, P steps 0-512 87,118 -> 87,472 +0.41%, P steps 512-2048 59,251 -> 59,788 +0.91%, box 873,874 -> 878,893 +0.57%
+[11:52:54] PORT_DONE k4cflmb2
+MB2_ALL_DONE
+[11:55:05] port k4cflmb3 start
+[11:56:05] mb3 build keeps dochug out of line (elig 97 instr/fast move, like mb2): ni would be a no-op; replaced by fi (forced inline)
+[11:56:05] PREDICT mb4 vs mb3: +0.3..+0.6% P (door + leprechaun sites ~-34 misses/step, ~+15 instr/fast move: model -570 cycles)
+[11:56:05] PREDICT fi vs mb3: -0.5..+0.5% P (elig -20 instr/fast move = -440 cycles; frontend effect of the bigger movemon loop unknown)
+[11:57:52] ORACLE: K4_ORACLE=0 SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 MB_ORACLE=0 obs=7a111519e889cf75
+[11:58:33] PGO 5bc18960
+[11:59:24] EXACT: gates rc=0 passes=5 corpus [HASHES lines_pk_k4cflmb3 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+[12:04:51] NOTE mb3 P rep 2 (41,907) ran while E-core cpu 31 side work ran: contaminated (ring clock); clean re-time queued after the follow-ups
+[12:07:14] mb3 clean rep 3 +0.08% (rep 1 +0.12%, rep 2 contaminated): far below mb2's +1.23%; fi dropped, layout study queued (k4cfl/mb2/mb3 x align 16/32/64)
+SUMMARY k4cflmb3: P mature 46,242 -> 44,833 -3.05%, E mature 30,868 -> 30,977 +0.36%, P steps 0-512 86,936 -> 86,825 -0.13%, P steps 512-2048 59,230 -> 59,147 -0.14%, box 869,555 -> 874,460 +0.56%
+[12:12:18] PORT_DONE k4cflmb3
+MB3_ALL_DONE
+[12:12:24] port k4cflmb3sl start
+[12:12:34] mb3 FINAL (excluding contaminated P rep 2): P +0.10% (reps 1,3), E +0.36%, early -0.13/-0.14%, box +0.56% (2/2 reps, = mb2's +0.57%): the batch's logic effect shows on E-cores and the box; mb2's extra P-core gain is P-only (layout study pending)
+[12:15:12] ORACLE: K4_ORACLE=0 SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 MB_ORACLE=0 SL_ORACLE=0 obs=7a111519e889cf75
+[12:15:54] PGO c7ddfd9c
+[12:16:43] EXACT: gates rc=0 passes=5 corpus [HASHES lines_pk_k4cflmb3sl 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+SUMMARY k4cflmb3sl: P mature 46,357 -> 46,298 -0.13%, E mature 30,948 -> 30,826 -0.39%
+[12:27:44] PORT_DONE k4cflmb3sl
+[12:27:44] port k4cflmb3mb4 start
+[12:28:27] sl REJECTED: exact (SL_ORACLE 0) but P -0.13% (3/3 reps -0.18/-0.15/-0.04), E -0.39% (2/2); predicted +0.2..+0.5%
+[12:30:33] ORACLE: K4_ORACLE=0 SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 MB_ORACLE=0 SL_ORACLE=0 obs=7a111519e889cf75
+[12:31:15] PGO ebb8513c
+[12:32:00] EXACT: gates rc=0 passes=5 corpus [HASHES lines_pk_k4cflmb3mb4 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+SUMMARY k4cflmb3mb4: P mature 46,339 -> 46,522 +0.40%, E mature 30,976 -> 30,936 -0.13%
+[12:43:00] PORT_DONE k4cflmb3mb4
+[12:43:38] mb4 (door masks + laundered leprechaun test, on mb3): exact; P +0.40% (3/3: +0.40/+0.44/+0.35, predicted +0.3..+0.6%), E -0.13% (2/2: -0.24/-0.02); box x4 queued
+NEXT_ALL_DONE
+[13:04:11] DRAWSITE w sps=28230.79 sps=56481.80 obs=2c3e25e127ae3263  m sps=38014.33 sps=38199.08 obs=9fc3e4494862e007  DRAWSITE_DONE 
+[13:08:45] BOX4 mb3/mb4/mb2: k4cflmb3 876,459 (sd 2,279) +0.00% vs mb3 k4cflmb3mb4 876,758 (sd 4,498) +0.03% vs mb3 k4cflmb2 879,321 (sd 8,343) +0.33% vs mb3 
+BOX4B_DONE
+[13:58] LAYOUT (P-core, 2 interleaved rounds, all 9 builds exact): alignment moves a build by <=0.25%; vs k4cfl at the same alignment
+  mb2 +1.30/+1.30/+1.50% (default/a32/a64), mb3 +0.19/+0.48/+0.66%: mb2's lead over mb3 (0.8-1.1 pt) is NOT function-alignment luck.
+[13:58] BOX x4: mb3 876.5K (sd 2.3K), mb4 876.8K (+0.03%), mb2 879.3K (+0.33%, sd 8.3K). mb4 REJECTED (P +0.40, E -0.13, box 0).
+  BEST stays mb2.
+[13:58] DRAW FLOOR: 568 monster-file draws/agent step (mature); fresh-draw branches as written bound misses at ~20-25/step
+  (reservoir 8.1, track 4.8, set_apparxy ~2-7, random approach 1.3, ...); mcalcmove rounding (198 draws/step) and the two discarded
+  distfleeck rn2(5) (175/step) carry no forced miss (branch-free / unused). Measured S1 misses ~600/step: >=95% on game-state branches.
+[17:13:36] PREDICT dw (pickless dwarves on the fast path, on mb2): +0.3..+0.6% P (1.09 slow moves/step converted, ~-1.6K instr and ~-12 misses each)
+[17:13:36] PREDICT hd (hidden hides_under monsters on the fast path, on mb2): +0.1..+0.4% P (2.6 moves/step, 90% stop at the hiding check in both paths)
+[17:13:36] port k4cflmb2dw start
+[17:15:05] PREDICT dg (dochugw dispatches straight to dochug_fast, original body out of line as dochug_slow; on mb2): +0.2..+0.4% P and E (~-17 instr per fast move: dochug's prologue and call)
+[17:16:23] ORACLE: K4_ORACLE=0 SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 MB_ORACLE=0 SL_ORACLE=0 DW_ORACLE=0 obs=7a111519e889cf75
+[17:17:05] PGO 60d0042d
+[17:17:54] EXACT: gates rc=0 passes=5 corpus [HASHES lines_pk_k4cflmb2dw 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+SUMMARY k4cflmb2dw: P mature 46,795 -> 46,759 -0.08%, E mature 30,981 -> 31,157 +0.57%, P steps 0-512 87,240 -> 86,839 -0.46%, P steps 512-2048 59,901 -> 59,559 -0.57%, box 912,938 -> 877,894 -3.84%
+[17:30:37] PORT_DONE k4cflmb2dw
+[17:30:37] port k4cflmb2hd start
+[17:31:30] dw (pickless dwarves): exact (DW_ORACLE 0) but P -0.08% (3 reps +0.04/-0.07/-0.20), E +0.57%, early -0.46/-0.57%, box unusable (base 929K/897K vs ~879K before): NOT KEPT
+[17:31:30] rng unit test: incremental ISAAC64 = batch original, 11.7M draws / 39 seeds / bounded draws, 0 mismatches
+[17:31:30] PREDICT rng (one ISAAC64 step per draw, on mb2): +1..+2.5% P (refill 4.4% of cycles at ~9 cycles/value, latency-bound; +~6 instr per draw)
+[17:33:26] ORACLE: K4_ORACLE=0 SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 MB_ORACLE=0 SL_ORACLE=0 DW_ORACLE=0 obs=7a111519e889cf75
+[17:34:08] PGO cc5ab66f
+[17:35:02] EXACT: gates rc=0 passes=5 corpus [HASHES lines_pk_k4cflmb2hd 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+SUMMARY k4cflmb2hd: P mature 46,843 -> 47,142 +0.64%, E mature 31,052 -> 31,461 +1.32%, P steps 0-512 87,413 -> 87,458 +0.05%, P steps 512-2048 59,826 -> 60,305 +0.80%, box 881,370 -> 887,983 +0.75%
+[17:47:42] PORT_DONE k4cflmb2hd
+DWHD_DONE
+[17:47:49] port k4cflmb2rng start
+[17:50:38] ORACLE: K4_ORACLE=0 SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 MB_ORACLE=0 SL_ORACLE=0 DW_ORACLE=0 obs=7a111519e889cf75
+[17:51:20] PGO 209fe1b0
+[17:52:08] EXACT: gates rc=0 passes=5 corpus [HASHES lines_pk_k4cflmb2rng 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+SUMMARY k4cflmb2rng: P mature 46,862 -> 45,747 -2.38%, E mature 31,058 -> 30,438 -2.00%, P steps 0-512 87,421 -> 85,930 -1.71%, P steps 512-2048 59,971 -> 58,430 -2.57%, box 890,444 -> 850,755 -4.46%
+[18:05:01] PORT_DONE k4cflmb2rng
+RNG_DONE
+[18:05:01] port k4cflmb2dg start
+[18:06] hd (hidden monsters on the fast path, on mb2): EXACT (all oracles 0, gates 5/5, corpus 0, hashes); P +0.64%, E +1.32%,
+  early +0.05/+0.80%, box +0.75% (881.4K -> 888.0K). Predicted +0.1..+0.4% P. KEPT: NEW BEST = mb2 + hd (engines/pk_k4cflmb2hd).
+[18:06] rng (one ISAAC64 step per draw): exact, but P -2.38%, E -2.00%, early -1.71/-2.57%, box -4.46%. Predicted +1..+2.5%.
+  REVERTED. Likely cause: the 6 KB per-context generator state (m, r, q) no longer stays in L1 between draws across the 16
+  rotated games, plus per-draw state loads/stores and mix tables; the batch loop's latency chain was the cheaper evil.
+[18:07:24] PREDICT fe (fleeing monsters on the fast path, on mb2+hd): +0.1..+0.3% P (0.46 slow moves/step converted)
+[18:07:47] ORACLE: K4_ORACLE=0 SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 MB_ORACLE=0 SL_ORACLE=0 DW_ORACLE=0 obs=7a111519e889cf75
+[18:08:29] PGO 4a7e6503
+[18:09:19] EXACT: gates rc=0 passes=5 corpus [HASHES lines_pk_k4cflmb2dg 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+SUMMARY k4cflmb2dg: P mature 46,845 -> 46,819 -0.06%, E mature 30,969 -> 31,289 +1.03%, P steps 0-512 87,346 -> 87,264 -0.09%, P steps 512-2048 59,770 -> 59,982 +0.36%, box 888,294 -> 883,933 -0.49%
+[18:22:02] PORT_DONE k4cflmb2dg
+DG_DONE
+[18:22:05] port k4cflmb2hdfe start
+[18:23] dg (dochugw dispatches to dochug_fast directly, on mb2): exact; P -0.06%, E +1.03%, early -0.09/+0.36%, box -0.49%: NOT KEPT.
+[18:23] RNG interleave microbench (isaac_ilv.c): 4 contexts interleaved vs one at a time: 1.16x (P), 1.29x (E), outputs identical.
+  The batch loop is not strongly latency bound; even a harness-assisted cross-game refill would recover <~0.7% of a step. DROPPED.
+[18:24:52] ORACLE: K4_ORACLE=0 SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 MB_ORACLE=0 SL_ORACLE=0 DW_ORACLE=0 obs=7a111519e889cf75
+[18:25:33] PGO e731f7fe
+[18:26:23] EXACT: gates rc=0 passes=5 corpus [HASHES lines_pk_k4cflmb2hdfe 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+[18:27:02] PREDICT eg (em: cmov skips the discarded tgoto sprintf with tty output off; gs: getobj word tests hoisted + insertion sort; on mb2+hd): +0.5..+1.2% (about -5.5K instr/step: sprintf 2.6K, getobj strcmp 1.5K, qsort 1.4K)
+[18:28:52] PREDICT ds (autosearch early exit, 6.3 calls/step x ~600 instr) added to the eg run: eg+ds total +0.8..+1.6%
+SUMMARY k4cflmb2hdfe: P mature 47,104 -> 47,361 +0.54%, E mature 31,439 -> 31,534 +0.30%, P steps 0-512 85,999 -> 87,451 +1.69%, P steps 512-2048 60,349 -> 60,279 -0.12%, box 895,448 -> 891,639 -0.43%
+[18:38:58] PORT_DONE k4cflmb2hdfe
+FE_DONE
+[18:39:02] port k4cflmb2hdeg start
+[18:39:27] fe (fleeing monsters on the fast path, on mb2+hd): EXACT; P +0.54% (3/3 +0.48/+0.60/+0.55), E +0.30% (2/2), early +1.69/-0.12% (base outlier in rep 2), box -0.43% (+0.42/-1.26, base 889K/902K: noise). KEPT on P/E; box x4 on the final combination
+[18:41:51] ORACLE: K4_ORACLE=0 SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 MB_ORACLE=0 SL_ORACLE=0 DW_ORACLE=0 obs=7a111519e889cf75
+[18:42:32] PGO 1b930075
+[18:43:20] EXACT: gates rc=0 passes=5 corpus [HASHES lines_pk_k4cflmb2hdeg 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+SUMMARY k4cflmb2hdeg: P mature 47,106 -> 47,972 +1.84%, E mature 31,474 -> 32,009 +1.70%, P steps 0-512 87,297 -> 87,998 +0.80%, P steps 512-2048 60,397 -> 61,222 +1.37%, box 892,540 -> 900,504 +0.89%
+[18:55:50] PORT_DONE k4cflmb2hdeg
+EG_DONE
+[18:55:53] port best1 start
+[18:56:21] eg+ds (cmov skips the discarded sprintf; getobj word tests hoisted + insertion sort; autosearch early exit; on mb2+hd): EXACT; P +1.84%, E +1.70%, early +0.80/+1.37%, box +0.89%. Predicted +0.8..+1.6%. KEPT
+[18:58:38] ORACLE: K4_ORACLE=0 SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 MB_ORACLE=0 SL_ORACLE=0 DW_ORACLE=0 obs=7a111519e889cf75
+[18:59:20] PGO fca6e0bc
+[19:00:07] EXACT: gates rc=0 passes=5 corpus [HASHES lines_pk_best1 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+SUMMARY best1: P mature 47,105 -> 48,173 +2.27%, E mature 31,228 -> 32,220 +3.18%, P steps 0-512 87,165 -> 87,516 +0.40%, P steps 512-2048 60,349 -> 61,517 +1.94%, box 888,516 -> 909,073 +2.31%
+[19:12:36] PORT_DONE best1
+[19:17:00] BOX4c done
+[19:18] BEST1 = v2.4a + k4c + fl + mb2 + hd + fe + em + gs + ds (engines/pk_best1): EXACT; vs mb2+hd P +2.27% (48,173), E +3.18%
+  (32,220), early +0.40/+1.94%, box +2.31%. BOX x4 interleaved: k4cfl 868.5K (sd 1.9K), mb2+hd 894.9K (+3.04%), best1 908.6K
+  (+4.61% vs k4cfl, best1 > mb2hd in 4/4 pairs). vs landed production: P 31.2K -> 48.2K (+54%), box 608K -> 909K (+49%).
+BEST1_DONE
+[19:21:40] PREDICT ds2 (search early exit for explicit searches too; replaces ds; on best1): +0.3..+0.6% (dosearch0 still 3.8K instr/step on best1, 6.3 explicit calls/step)
+[19:21:40] port best2 start
+[19:24:27] ORACLE: K4_ORACLE=0 SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 MB_ORACLE=0 SL_ORACLE=0 DW_ORACLE=0 obs=7a111519e889cf75
+[19:25:08] PGO 146212b7
+[19:25:51] EXACT: gates rc=0 passes=5 corpus [HASHES lines_pk_best2 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+SUMMARY best2: P mature 48,189 -> 48,499 +0.64%, E mature 32,204 -> 32,239 +0.11%, P steps 0-512 88,631 -> 88,409 -0.25%, P steps 512-2048 61,461 -> 62,073 +1.00%, box 915,218 -> 920,586 +0.59%
+[19:38:09] PORT_DONE best2
+BEST2_DONE
+CENSUS3_DONE
+[19:39:16] best2 (ds2 replaces ds): EXACT; P +0.64%, E +0.11%, early -0.25/+1.00%, box +0.59%. KEPT: NEW BEST engines/pk_best2 (P 48.5K, box ~920K). Perf server restarted 19:37 (user).
+window windows 6092841
+window plain 5768224
+window bad_special 28137
+window bad_pile 183830
+window bad_trap 108894
+window bad_gas 0
+window origin_special_gas 7482
+window temple 0
+window sokoban 0
+window hero_adjacent 57
+window trap_only 105194
+window pile_only 180051
+window special_only 28058
+CENSUS3B_DONE
+PROF_BEST2_DONE
+[19:51:38] PRESCREEN nd vs best2: 311,816 -> 309,437 instr/step (-0.76%)
+[19:51:38] port best3 start
+[19:54:22] ORACLE: K4_ORACLE=0 SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 MB_ORACLE=0 SL_ORACLE=0 DW_ORACLE=0 obs=7a111519e889cf75
+[19:55:04] PGO 578e7c29
+[19:55:52] EXACT: gates rc=0 passes=5 corpus [HASHES lines_pk_best3 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+SUMMARY best3: P mature 48,356 -> 48,662 +0.63%, E mature 32,216 -> 32,356 +0.44%, P steps 0-512 89,514 -> 89,684 +0.19%, P steps 512-2048 61,946 -> 62,094 +0.24%, box 917,287 -> 918,111 +0.09%
+[20:08:07] PORT_DONE best3
+ND_DONE
+[20:08:08] best3 kept by rule (P>0, E>-0.2, box>0): xt goes on best3
+[20:08:08] PREDICT xt (window kernel takes boulder/garlic/trap windows; 6.1 fallback mfndpos calls/step at 943 instr, ~88% convertible): instr -1.2..-1.8%, P +0.8..+1.5%
+[20:08:24] best3 (best2 + ns2 dark-room sense bit + dc hero distances once): EXACT; P +0.63% (3/3 pairs), E +0.44%, early +0.19/+0.24%, box +0.09% (2 reps, rep noise +-1%). KEPT: NEW BEST engines/pk_best3 (P 48.7K, E 32.4K, box ~918K this run).
+[20:11:01] VCSK census (best2, 128 games):
+VCSK policy A events 2683855 K1=835676 K2=930922 K4=1060656 K8=1230057 K16=1424935 K32=1573784 K64=1671744
+VCSK policy B events 2683855 K1=836029 K2=931645 K4=1061947 K8=1232215 K16=1428676 K32=1579819 K64=1681223
+VCSK opacity bumps 191397 (no-op 17968)
+VCS hits 835676 misses 1848179
+  obs=7a111519e889cf75
+VCSK_DONE
+[20:14:10] PRESCREEN xt vs nd: 309,437 -> 304,009 instr/step (-1.75%)
+[20:14:10] port best4 start
+[20:16:56] ORACLE: XT_ORACLE=0 K4_ORACLE=0 SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 MB_ORACLE=0 SL_ORACLE=0 DW_ORACLE=0 obs=7a111519e889cf75
+[20:17:38] PGO 0922efcb
+[20:17:40] VCS2 oracle (best3 + vcs2, 128 games): VCS2_ORACLE=0 VCS_ORACLE=0 K4_ORACLE=0 obs=7a111519e889cf75 VCS hits 835676 misses 1848179
+VCS2_ORACLE_DONE
+[20:18:22] EXACT: gates rc=0 passes=5 corpus [HASHES lines_pk_best4 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+SUMMARY best4: P mature 48,325 -> 49,562 +2.56%, E mature 32,377 -> 32,921 +1.68%, P steps 0-512 89,575 -> 90,221 +0.72%, P steps 512-2048 62,120 -> 62,871 +1.21%, box 919,187 -> 929,340 +1.10%
+[20:30:31] PORT_DONE best4
+XT_DONE
+[20:30:38] best4 kept by rule: vcs2 goes on best4
+[20:30:50] best4 (best3 + xt: window kernel takes boulder/garlic/trap windows): EXACT (XT_ORACLE 0); P +2.56% (3/3 pairs; ~+2.0% without the slow first base run), E +1.68% (2/2), early +0.72/+1.21%, box +1.10% (2 reps). Predicted P +0.8..+1.5 (instr -1.75% at the top of -1.2..-1.8): mispredict share underestimated. KEPT: NEW BEST engines/pk_best4 (P 49.6K, E 32.9K, box ~929K).
+[20:31:29] pkprof base (box harness,  sps=52662.62):
+  symbol                                           dso               cycles%   misp%
+  m_move_fast                                      libnethack.so       26.24   25.33
+  nethack_pack_obs                                 replay_pkpbase       7.42   10.08
+  isaac64_update.lto_priv.0                        libnethack.so        5.07    0.23
+  movemon                                          libnethack.so        4.70    4.55
+  moveloop                                         libnethack.so        4.50    3.40
+  dochug                                           libnethack.so        3.45    2.56
+  dochug_fast.lto_priv.0                           libnethack.so        3.39    4.68
+  vision_recalc                                    libnethack.so        3.28    5.09
+  nethack_rl::NetHackRL::fill_obs(nle_observation* libnethack.so        3.13    2.23
+  m_move                                           libnethack.so        2.41    2.35
+  mcalcdistress                                    libnethack.so        2.26    1.74
+  newsym                                           libnethack.so        2.16    2.81
+  nethack_rl::NetHackRL::update_blstats()          libnethack.so        1.94    0.82
+  mfndpos_masked.lto_priv.0                        libnethack.so        1.84    1.74
+  right_side                                       libnethack.so        1.83    3.10
+  left_side                                        libnethack.so        1.69    3.43
+  flush_screen                                     libnethack.so        1.29    1.36
+  nle_weight                                       libnethack.so        1.21    1.51
+  nh_timeout                                       libnethack.so        0.98    1.05
+  select_rwep                                      libnethack.so        0.74    0.74
+  can_carry                                        libnethack.so        0.59    0.54
+  find_offensive                                   libnethack.so        0.58    0.49
+  dosearch0                                        libnethack.so        0.54    0.51
+  __strchr_avx2                                    libc.so.6            0.48    0.13
+[20:31:29] PREDICT vt = vcs2 + tm (vcs2: 15 bitmap could-see entries, census K16 view_from runs -32%, ~-1.4K instr/step; tm: nh_timeout prop loop skipped when no TIMEOUT bits, 7.3 calls/step x ~340 instr): instr -1.0..-1.5%, P +0.6..+1.3%
+[20:34:48] is DROPPED before timing: inv_strs is unbound in training (nethack_invstr_sink is a never-set static pointer = NULL), so the string copy and doname never run; fill_obs cost is the inv_state/true-glyph loops and glyph rows. LEDGER v1 (box harness, best4): ledger/ledger_best4.txt.
+[20:37:21] PRESCREEN vt vs xt: 304,009 -> 300,613 instr/step (-1.12%)
+[20:37:21] port best5 start
+[20:39:39] s2a packer sweep (R1 ray rows once, CH cant-hold search gates, DR SSE2 typed-plane row update, PA+PC) on the box header: EXACT (64 games x 12,288 steps, per-step mask hash + obs hash equal, ZT off and on). PREDICT box harness P +1.0..+2.0% (packer 7.4% of cycles: rays ~1.8K instr/step halved, row scan ~2.4K -> ~0.6K, strstr 0.46% mostly gated).
+[20:40:07] ORACLE: VCS2_ORACLE=0 XT_ORACLE=0 K4_ORACLE=0 SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 MB_ORACLE=0 SL_ORACLE=0 DW_ORACLE=0 obs=7a111519e889cf75
+[20:40:49] PGO fc16b64c
+[20:41:36] EXACT: gates rc=0 passes=5 corpus [HASHES lines_pk_best5 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+SUMMARY best5: P mature 49,731 -> 50,461 +1.47%, E mature 32,869 -> 33,312 +1.35%, P steps 0-512 90,367 -> 92,340 +2.18%, P steps 512-2048 62,935 -> 64,155 +1.94%, box 930,177 -> 938,733 +0.92%
+[20:53:33] PORT_DONE best5
+VCS2_CHAIN_DONE
+[20:53:52] best5 kept by rule: best5 (best4 + vt = vcs2 + tm): EXACT (VCS2_ORACLE 0); P +1.47% (3/3), E +1.35% (2/2), early +2.18/+1.94%, box +0.92% (938.7K, 2/2 pairs). Predicted P +0.6..1.3 (instr -1.12%). KEPT: NEW BEST engines/pk_best5 (P 50.5K, E 33.3K, box ~939K).
+BOX4 (4 interleaved reps): best2 915,297 (sd 11,901, +0.00% vs best2), best3 906,824 (sd 4,498, -0.93% vs best2), best4 922,764 (sd 4,541, +0.82% vs best2), best5 930,250 (sd 6,117, +1.63% vs best2)
+BOX4D_DONE
+[20:59:50] packer A/B s2a start (engine /puffertank/experiments/nethack-engine-lines-20261014/engines/pk_best4/build)
+[21:08:41] BOX4 best2..best5 +1.63% vs per-core ~+4%: scheduler ruled out (workers ~100% busy, barriers 1-2 ms of 4.5 s, each env stepped up to 128 ticks in a row); suspect step window (box 8192-10240 vs P 4096-20480). WINCHECK queued after KSHAPE.
+SUMMARY packer s2a: P mature 52,727 -> 53,753 +1.95%, E mature 34,601 -> 35,300 +2.02%, box x4 939,104 -> 938,634 -0.05%
+PACKER_AB_DONE s2a
+[21:12:29] KSHAPE census (best5, 128 games x 20,480 steps; per fast turn = one dochug_fast call): 
+KSHAPE_DONE
+[21:15:22] packer s2a A/B: P +1.95% (3/3), E +2.02% (2/2), box x4 -0.05% (audit reps 927.6-956.6K: box spread ~3%, cannot resolve 2%). KSHAPE run 1 failed to load (KS_RUN used before its definition: implicit function); fixed, rerun queued after WINCHECK.
+WINCHECK (P-core, box step window 8192-10240, 3 reps): sched6 best2 47,118 -> best5 48,893 +3.77%, pkA best2 49,849 -> best5 51,926 +4.17%
+WINCHECK_DONE
+[21:20:27] KSHAPE census (best5, 128 games x 20,480 steps; per fast turn = one dochug_fast call): obs=7a111519e889cf75
+  KSHAPE turns 234637738
+  KSHAPE marginal flee           0.80%
+  KSHAPE marginal inrange        5.69%
+  KSHAPE marginal muse           3.13%
+  KSHAPE marginal cast           0.03%
+  KSHAPE marginal hidestay       2.64%
+  KSHAPE marginal appr!=1       31.10%
+  KSHAPE marginal track          0.11%
+  KSHAPE marginal lineup         1.84%
+  KSHAPE marginal search        37.67%
+  KSHAPE marginal target         9.83%
+  KSHAPE marginal fallback       0.67%
+  KSHAPE marginal door          13.84%
+  KSHAPE marginal nomove        17.72%
+  KSHAPE marginal dest_special   4.40%
+  KSHAPE marginal dest_obj       4.69%
+  KSHAPE marginal hider          4.34%
+  KSHAPE marginal near_tail      5.78%
+  KSHAPE marginal xt             5.30%
+  KSHAPE shape0 allowed 00000 inside  24.83%
+  KSHAPE shape1 allowed 00100 inside  28.37%
+  KSHAPE shape2 allowed 00300 inside  32.09%
+  KSHAPE shape3 allowed 21360 inside  70.14%
+  KSHAPE shape4 allowed 2db60 inside  85.60%
+  KSHAPE top  1  24.83% (none)
+  KSHAPE top  2  12.12% appr!=1+search
+  KSHAPE top  3  10.44% nomove
+  KSHAPE top  4   6.52% appr!=1
+  KSHAPE top  5   3.72% search+target
+  KSHAPE top  6   3.54% search
+  KSHAPE top  7   2.74% door
+  KSHAPE top  8   2.42% hidestay
+  KSHAPE top  9   2.27% search+nomove
+  KSHAPE top 10   1.78% appr!=1+search+door
+  KSHAPE top 11   1.64% dest_obj
+  KSHAPE top 12   1.44% search+hider
+  KSHAPE top 13   1.32% search+target+hider
+  KSHAPE top 14   1.30% door+dest_special
+  KSHAPE top 15   1.23% appr!=1+door
+  KSHAPE top 16   1.20% appr!=1+search+door+dest_special
+  KSHAPE top 17   0.92% xt
+  KSHAPE top 18   0.81% appr!=1+nomove
+  KSHAPE top 19   0.80% appr!=1+search+xt
+  KSHAPE top 20   0.76% search+target+nomove
+  KSHAPE top 21   0.75% appr!=1+search+dest_obj
+  KSHAPE top 22   0.72% appr!=1+search+target
+  KSHAPE top 23   0.71% inrange+muse+near_tail
+  KSHAPE top 24   0.70% nomove+xt
+  KSHAPE top 25   0.69% inrange+near_tail
+  KSHAPE top 26   0.65% appr!=1+search+nomove
+  KSHAPE top 27   0.61% search+target+door
+  KSHAPE top 28   0.49% appr!=1+door+dest_special
+  KSHAPE top 29   0.46% appr!=1+dest_obj
+  KSHAPE top 30   0.43% door+nomove
+  KSHAPE top 31   0.42% inrange+muse+lineup+near_tail
+  KSHAPE top 32   0.39% search+door
+  KSHAPE top 33   0.39% appr!=1+xt
+  KSHAPE top 34   0.30% search+target+xt
+  KSHAPE top 35   0.26% inrange+nomove+near_tail
+  KSHAPE top 36   0.26% flee+appr!=1
+  KSHAPE top 37   0.25% search+target+door+dest_special
+  KSHAPE top 38   0.24% search+target+door+hider
+  KSHAPE top 39   0.21% fallback
+  KSHAPE top 40   0.21% near_tail
+KSHAPE2_DONE
+[21:20:37] BOXDIAG start
+[21:21:44] BOXDIAG start
+[21:22:29] BOXDIAG start
+BOXDIAG (box runs, measured window 8192 steps ~18 s, 3 alternated reps per engine):
+  best2: sps 913,532 (reps 915,637, 913,630, 911,328), P MHz 3,978 (warm-up 3,982), E MHz 3,888, temp mean 90.6 max 100 C, IPC P 2.88 E 2.20, L2 miss/kinstr P 0.034 E 0.069, LLC miss/kinstr P 0.106 E 0.106
+  best5: sps 944,565 (reps 944,669, 954,156, 934,871), P MHz 3,944 (warm-up 3,902), E MHz 3,911, temp mean 91.8 max 100 C, IPC P 2.88 E 2.19, L2 miss/kinstr P 0.036 E 0.072, LLC miss/kinstr P 0.112 E 0.113
+  best5 vs best2: sps +3.40%, P MHz -0.87%, E MHz +0.59%, IPC P -0.00% E -0.64%
+  single-core best5 cpu2: IPC 2.38, L2 miss/kinstr 0.219, LLC miss/kinstr 0.013
+  single-core best5 cpu16: IPC 2.08, L2 miss/kinstr 0.033, LLC miss/kinstr 0.013
+BOXDIAG_DONE
+[21:28:46] BOXDIAG: 18 s measured window (8192 steps, 3 alternated reps): best2 913.5K (sd 0.2%), best5 944.6K (sd 0.8%) = +3.40% (vs +3.8-4.2% single-core same window; old 4.5 s window said +1.6%). Clocks under all-core load: P ~3.95 GHz, E ~3.9 GHz, package mean ~91 C, max 100 C (thermal limit); engine changes move clocks <1%. L2 miss/kinstr box P 0.034 E 0.069 (single-core P 0.219: the A=16 rotation), LLC 0.11 vs 0.013. VERDICT: short window = the box problem; NEW BOX PROTOCOL = 8192 measured steps x >=3 alternated reps.
+BOXL s2a (18 s window): audit 945,168 (sd 10,368, +0.00%), s2a 954,734 (sd 7,851, +1.01%)
+BOXL_DONE s2a
+[21:33:49] s2a long-window box (4 alternated reps, 18 s): audit 945.2K -> s2a 954.7K +1.01% (pairs -0.2/+2.0/+1.1/+1.2). KEPT as the box packer (headers_audit + s2a). ENV-SIDE BOX = best5 engine + s2a packer ~955K.
+[22:46:15] LIVE EXACTNESS: 150-epoch live digest vs landed (31e2e3deae720ef4): divergence A (epoch 31) = v2.4a item fo (find_offensive cheap exits); divergence B (epoch 105 of the base trajectory) = today's fe (fleeing monsters on the fast path). Exact: v2.3f, mb_base, elig, win, sc, mi, k4..hd, em+gs. All best1..best5 numbers include fo+fe: provisional until the clean stack is verified. Overnight plan: clean stack -> live gate x3 seeds -> measure -> permanent live gate + live recorder -> kernel v2 corpus/bench -> 1B gdb seed.
+[22:49:07] c6 = kernel tree minus fo + k4c fl mb2 hd em gs ds2 ns2 dc xt vcs2 tm (no fe): port + live digest x3 seeds
+[22:49:07] port c6 start
+[22:52:06] ORACLE: VCS2_ORACLE=0 XT_ORACLE=0 K4_ORACLE=0 SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 MB_ORACLE=0 SL_ORACLE=0 DW_ORACLE=0 obs=7a111519e889cf75
+[22:52:47] PGO 1cf8ea89
+[22:53:33] EXACT: gates rc=0 passes=5 corpus [HASHES lines_pk_c6 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+[22:59:57] PLAN (user 23:05): no 1B run; overnight focus = speed, main project = optimal whole-turn monster kernel (OVERNIGHT.md stage 3)
+SUMMARY c6: P mature 50,467 -> 49,787 -1.35%, E mature 33,283 -> 32,812 -1.41%, P steps 0-512 92,727 -> 92,418 -0.33%, P steps 512-2048 63,914 -> 63,810 -0.16%, box 953,930 -> 943,809 -1.06%
+[23:07:30] PORT_DONE c6
+[23:15:01] gold c6 callgrind profile done (kernel floor analysis input)
+LIVE c6 vs landed (150 epochs): seed 901: 150 epochs, first diff none; seed 902: 150 epochs, first diff none; seed 903: 150 epochs, first diff none
+C6_DONE
+[23:16:34] PREDICT c7 = c6 + fo2 (fo with the current form): live-exact if the stale form was fo's bug; P +0.8..+1.2% (fo measured +1.09)
+[23:16:34] port c7 start
+[23:19:18] ORACLE: VCS2_ORACLE=0 XT_ORACLE=0 K4_ORACLE=0 SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 MB_ORACLE=0 SL_ORACLE=0 DW_ORACLE=0 obs=7a111519e889cf75
+[23:20:00] PGO 3703617a
+[23:20:48] EXACT: gates rc=0 passes=5 corpus [HASHES lines_pk_c7 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+[23:23:54] PREDICT k2 (spw for 9 pre-move species tests; search box any-object column prefilter): instr -0.4..-0.8%, P +0.3..+0.8%
+[23:25:18] PREDICT k3 (dochug wrapper + out-of-line dochug_slow): instr -0.2..-0.5%, P +0.2..+0.6% (prologue + smaller hot frame)
+[23:25:53] LIVE GATE: LIVE_OK 901:ok/150 902:ok/150 903:ok/150
+[23:27:09] PREDICT k4 (door/bars and destination-object blocks out of line: smaller m_move_fast hot body): instr ~0, P +0.2..+0.8% (front end; uncertain)
+SUMMARY c7: P mature 49,749 -> 49,877 +0.26%, E mature 32,856 -> 32,854 -0.01%, P steps 0-512 92,451 -> 92,607 +0.17%, P steps 512-2048 63,742 -> 63,972 +0.36%, box 941,551 -> 942,070 +0.06%
+[23:39:55] PORT_DONE c7
+[23:39:55] C7_DECIDED: measuring pk_c7
+[23:40:13] PREDICT k1 (set_apparxy found_you stores x2, caster bit first; on pk_c7): instr -0.8..-1.2%, P +0.5..+1.0%
+[23:40:13] port k1 start
+[23:43:01] ORACLE: VCS2_ORACLE=0 XT_ORACLE=0 K4_ORACLE=0 SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 MB_ORACLE=0 SL_ORACLE=0 DW_ORACLE=0 obs=7a111519e889cf75
+[23:43:42] PGO e9513aef
+[23:44:29] EXACT: gates rc=0 passes=5 corpus [HASHES lines_pk_k1 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+[23:49:35] LIVE GATE: LIVE_OK 901:ok/150 902:ok/150 903:ok/150
+[23:58:18] loop: c7 kept as base (fo2 live-exact, P +0.26% only: fo's earlier +1.09% did not reproduce on this stack); k1 timing; k2-k4 queued
+SUMMARY k1: P mature 49,919 -> 49,909 -0.02%, E mature 32,798 -> 32,965 +0.51%, P steps 0-512 92,381 -> 92,434 +0.06%, P steps 512-2048 63,944 -> 63,695 -0.39%, box 944,953 -> 946,308 +0.14%
+[00:03:35] PORT_DONE k1
+KROUND_DONE k1
+[00:03:54] k1 not kept
+[00:03:54] round k2 on pk_c7: k2
+[00:03:54] port k2 start
+[00:06:47] ORACLE: OBJCOL_ORACLE=0 VCS2_ORACLE=0 XT_ORACLE=0 K4_ORACLE=0 SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 MB_ORACLE=0 SL_ORACLE=0 DW_ORACLE=0 obs=7a111519e889cf75
+[00:07:29] PGO dbf7bfc6
+[00:08:13] EXACT: gates rc=0 passes=5 corpus [HASHES lines_pk_k2 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+[00:13:19] LIVE GATE: LIVE_OK 901:ok/150 902:ok/150 903:ok/150
+SUMMARY k2: P mature 49,945 -> 49,445 -1.00%, E mature 32,889 -> 32,547 -1.04%, P steps 0-512 92,496 -> 92,238 -0.28%, P steps 512-2048 64,064 -> 63,530 -0.83%, box 943,005 -> 934,499 -0.90%
+[00:27:23] PORT_DONE k2
+[00:27:23] k2 not kept (best stays pk_c7)
+KROUND_DONE k2
+[00:27:23] round k3 on pk_c7: k3
+[00:27:23] port k3 start
+[00:30:01] loop: k1 neutral (P -0.02, E +0.51, box +0.14: not kept); k2 REGRESSED (P -1.00, E -1.04, box -0.90: data-dependent column loop beat by the fixed-trip SSE scan); k3, k4 next. Next new round: vision update loop (vision 6.9% cyc, 11.7% misp).
+[00:30:10] ORACLE: OBJCOL_ORACLE=0 VCS2_ORACLE=0 XT_ORACLE=0 K4_ORACLE=0 SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 MB_ORACLE=0 SL_ORACLE=0 DW_ORACLE=0 obs=7a111519e889cf75
+[00:30:52] PGO 684b1755
+[00:31:38] EXACT: gates rc=0 passes=5 corpus [HASHES lines_pk_k3 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+[00:36:44] LIVE GATE: LIVE_OK 901:ok/150 902:ok/150 903:ok/150
+SUMMARY k3: P mature 49,930 -> 49,831 -0.20%, E mature 32,861 -> 32,904 +0.13%, P steps 0-512 92,677 -> 92,502 -0.19%, P steps 512-2048 63,810 -> 63,882 +0.11%, box 945,951 -> 940,503 -0.58%
+[00:50:45] PORT_DONE k3
+[00:50:45] k3 not kept (best stays pk_c7)
+KROUND_DONE k3
+[00:50:45] round k4 on pk_c7: k4
+[00:50:45] port k4 start
+[00:53:30] ORACLE: OBJCOL_ORACLE=0 VCS2_ORACLE=0 XT_ORACLE=0 K4_ORACLE=0 SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 MB_ORACLE=0 SL_ORACLE=0 DW_ORACLE=0 obs=7a111519e889cf75
+[00:54:11] PGO 9fc47624
+[00:54:57] EXACT: gates rc=0 passes=5 corpus [HASHES lines_pk_k4 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+[01:00:05] LIVE GATE: LIVE_OK 901:ok/150 902:ok/150 903:ok/150
+[01:02:35] loop: k3 neutral (P -0.20, E +0.13, box -0.58: not kept). k1-k3 all within noise: the fast turn is at a local optimum for small exact edits; waiting on k4 (code shape) and the front-end profile to pick the next lever.
+SUMMARY k4: P mature 49,883 -> 49,734 -0.30%, E mature 32,836 -> 32,957 +0.37%, P steps 0-512 92,602 -> 91,187 -1.53%, P steps 512-2048 63,927 -> 63,792 -0.21%, box 945,726 -> 939,092 -0.70%
+[01:14:06] PORT_DONE k4
+[01:14:06] k4 not kept (best stays pk_c7)
+KROUND_DONE k4
+ROUNDS_DONE
+[01:14:22] step: /puffertank/experiments/nethack-s1-kernel-20261016/port/festat.sh
+FESTAT pk_c7 (P-core, 30 s window, sps 49,777): cycles/step 112,787, instr/step 267,727, IPC 2.37
+  frontend_retired.dsb_miss             6,684.6/step    24.968/kinstr    5.93% of cycles
+  frontend_retired.l1i_miss               910.0/step     3.399/kinstr    0.81% of cycles
+  frontend_retired.itlb_miss                3.1/step     0.012/kinstr    0.00% of cycles
+  frontend_retired.stlb_miss                0.5/step     0.002/kinstr    0.00% of cycles
+  itlb_misses.walk_completed                1.2/step     0.004/kinstr    0.00% of cycles
+  itlb_misses.walk_active                  69.4/step     0.259/kinstr    0.06% of cycles
+  icache_data.stalls                    4,458.7/step    16.654/kinstr    3.95% of cycles
+  icache_tag.stalls                       223.9/step     0.836/kinstr    0.20% of cycles
+  idq_uops_not_delivered.core         219,737.6/step   820.753/kinstr  194.82% of cycles
+  idq.dsb_uops                        197,840.0/step   738.963/kinstr  175.41% of cycles
+  idq.mite_uops                       149,605.9/step   558.801/kinstr  132.64% of cycles
+  decode.lcp                            2,762.9/step    10.320/kinstr    2.45% of cycles
+[01:24:58] loop: k4 neutral (P -0.30, E +0.37, box -0.70: not kept). FESTAT pk_c7: iTLB negligible (no huge-page lever); front end 32% of slots, DSB delivers 57% of uops, icache data stalls 3.95% cyc, LCP decode stalls 2.45% cyc. -mtune does not remove 16-bit immediate compares (raptorlake adds movw imm16 stores). Next: locate LCP/DSB sources (ferec).
+[01:25:14] step: /puffertank/experiments/nethack-s1-kernel-20261016/port/ferec.sh
+FEREC cpu_core/frontend_retired.dsb_miss/u: top symbols
+    15.20%  m_move_fast
+    13.73%  nethack_pack_obs
+     5.95%  movemon
+     4.87%  moveloop
+     3.71%  nethack_rl::NetHackRL::update_blstats()
+     3.63%  m_move
+     3.47%  flush_screen
+     3.27%  nethack_rl::NetHackRL::fill_obs(nle_observation*)
+     2.72%  dochug
+     2.58%  mcalcdistress
+     2.31%  vision_recalc
+     2.22%  mfndpos_masked.lto_priv.0
+FEREC cpu_core/icache_data.stalls/u: top symbols
+    16.15%  m_move_fast
+     6.78%  nethack_pack_obs
+     5.63%  moveloop
+     4.55%  movemon
+     3.51%  m_move
+     3.50%  dochug
+     2.90%  dochug_fast.lto_priv.0
+     2.20%  newsym
+     2.04%  nethack_rl::NetHackRL::fill_obs(nle_observation*)
+     1.74%  mfndpos_masked.lto_priv.0
+     1.65%  nethack_rl::NetHackRL::update_blstats()
+     1.55%  left_side
+FEREC cpu_core/decode.lcp/u: top symbols
+    32.64%  m_move_fast
+    12.95%  nethack_rl::NetHackRL::fill_obs(nle_observation*)
+     9.49%  m_move
+     6.76%  nle_weight
+     6.22%  dosearch0
+     3.62%  newsym
+     2.99%  find_misc
+     1.42%  can_carry
+     1.37%  nethack_rl::NetHackRL::update_inventory_method()
+     1.19%  nethack_pack_obs
+     1.17%  dochug
+     1.16%  nh_newsym_moved
+[01:31:15] FEREC: LCP stalls m_move_fast 33% (about 60 cmpw imm16 on 16-bit otyp, search loops), fill_obs 13% (true-glyph arithmetic narrowed to 16 bits), m_move 9%, nle_weight 7%, dosearch0 6%; DSB misses m_move_fast 15%, packer 14%. PREDICT k5 (otyp in a 32-bit register in the search loops, class bit sets for index(), fill_obs true glyph full width): P +0.5..+1.0% (LCP ~0.5% cyc + strchr calls)
+[01:31:36] round k5 on pk_c7: k5
+[01:31:36] port k5 start
+[01:34:20] ORACLE: OBJCOL_ORACLE=0 VCS2_ORACLE=0 XT_ORACLE=0 K4_ORACLE=0 SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 MB_ORACLE=0 SL_ORACLE=0 DW_ORACLE=0 obs=7a111519e889cf75
+[01:35:02] PGO 35290463
+[01:35:50] EXACT: gates rc=0 passes=5 corpus [HASHES lines_pk_k5 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+[01:40:55] LIVE GATE: LIVE_OK 901:ok/150 902:ok/150 903:ok/150
+SUMMARY k5: P mature 49,950 -> 50,056 +0.21%, E mature 32,901 -> 32,973 +0.22%, P steps 0-512 92,499 -> 92,239 -0.28%, P steps 512-2048 63,933 -> 63,940 +0.01%, box 948,095 -> 945,255 -0.30%
+[01:54:54] PORT_DONE k5
+[01:54:54] k5 not kept (best stays pk_c7)
+KROUND_DONE k5
+[01:54:54] step: echo MEASURE_C6_DONE >> /puffertank/experiments/nethack-s1-kernel-20261016/port/LOG.txt; until grep -q DIV_DONE /puffertank/experiments/nethack-s1-kernel-20261016/port/LOG.txt; do sleep 15; done
+MEASURE_C6_DONE
+[01:56:55] live corpus recorded: . 4096; .. 4096; 
+RECORD_DONE
+[01:57:01] live corpus:  frames per buffer (NUM_ATNS ); replaying 0 steps x 512 games
+  replay fastnle_ade:  1 errors
+  replay pk_best5:  1 errors
+  replay mb_fo:  1 errors
+  replay pk_k4cflmb2hdfe:  1 errors
+  replay pk_c6:  1 errors
+REPLAY_CHECK_DONE
+[01:57:15] live corpus divergence mb_fo vs landed: 0 -1  (count, first game, first 10)
+[01:57:15] live corpus divergence pk_k4cflmb2hdfe vs landed: 0 -1  (count, first game, first 10)
+DIV_DONE
+[02:04:16] decision: k5 neutral (P +0.2, box -0.3) -> not kept; micro-edit/LCP rounds K1-K5 all neutral -> stop micro-edits, go to the kernel-v2 floor+trace plan (stage 3a/b)
+[02:04:16] live corpus empty: PUF_ACTION_RECORD lives in the per-buffer collector, not the PUF_SCHED path -> rerun later without PUF_SCHED as filler
+[02:08:07] side probe (machine free): phase batching = step a cohort of 16 games then pack all 16 (engine/packer code stop evicting each other; front end 32% slots undelivered). Harness-only, exact by construction (packer queries set their own ctx). experiments/nethack-phase-batch-20261017/quick.sh: C1A16 vs C16A1 PB0 vs PB1, P-core x3. Predict 0..+3% if the packer/engine icache interference is real.
+[02:14:11] PB probe (phase batching, harness only, exact after capturing per-game dirty rows): C16A1 PB0 49,663 -> PB1 50,030 (+0.74%, 3/3 reps +0.63..+0.86); C1A16 49,383. Small; trainer needs a batched sched_env_step (pufferl.cu) -> handoff candidate, not pursued tonight.
+[02:14:35] compiler lever: clang-18 non-PGO build of pk_c7 source reproduces the 8-game hash 948bc4a0d1ab2b7b; queued port/clang_round.sh c7cl (clang IR PGO + ThinLTO, gates, P x3/E x2/box x3 vs gcc pk_c7) after the gold c7 profile
+[02:19:48] gold c7 full profile done (cycles per phase for the kernel floor)
+[02:19:55] clang round c7cl start (source pk_c7, flags -march=x86-64-v3 -fno-stack-protector -fcf-protection=none -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -fno-stack-clash-protection -Wno-error=implicit-function-declaration -Wno-error=int-conversion -Wno-error=incompatible-function-pointer-types -Wno-error=implicit-int )
+[02:20:01] CLANG PGO BUILD FAILED (tail in /puffertank/experiments/nethack-s1-kernel-20261016/port/pgo_c7cl.out)
+[02:21:46] clang PGO build FAILED its profile workload: plain clang diverges on the Sept score corpus (TRACE event 15, env 32/26) while gcc passes -> clang is not exact (eval order / UB site to hunt). Speed probe first (port/clang_probe.sh: clang PGO trained on the replay corpus, P x3/E x2/box x2 vs gcc pk_c7); hunt the divergence only if clang is >= +3% faster.
+[02:23:55] CLANG PGO (replay workload) f9d30705: speed probe vs gcc pk_c7
+SUMMARY clang probe c7cl (not exact): P mature 49,900 -> 50,014 +0.23%, E mature 32,856 -> 32,263 -1.80% | obs hashes gcc ['7a111519', 'e847e19f'] clang ['7a111519']
+CLANG_DONE c7cl
+[02:37:00] clang probe: P 49,900 -> 50,014 (+0.23%), E 32,856 -> 32,263 (-1.8%), 128-game hash equal (7a111519) but box runs with the clang lib produced no result; clang = parity -> DROPPED (no exactness hunt).
+[02:40:21] PREDICT bt (k4 track draws branch-free: ordered hit pairs, conditional ISAAC64 index steps, exact divisibility test; CG shadow BT_ORACLE): track-loop mispredicts -40..-50/step (1631 32.8, 1646 4.5, 1649 ~10), +~3K instr/step -> P +0.3..+0.7%
+[02:40:25] round bt on pk_c7: bt
+[02:40:25] port bt start
+[02:42:36] PREDICT bl (money_cnt(invent) from the cached inventory walk: ~15 full walks/step gone in update_blstats/botl; fountain coin-loss invalidation added; CG BL_ORACLE): instr -0.4%, misp -10..-15/step -> P +0.3..+0.6%
+[02:43:15] ORACLE: BT_ORACLE=0 BL_ORACLE=0 UF_ORACLE=0 OBJCOL_ORACLE=0 VCS2_ORACLE=0 XT_ORACLE=0 K4_ORACLE=0 SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 MB_ORACLE=0 SL_ORACLE=0 DW_ORACLE=0 obs=7a111519e889cf75
+[02:43:56] PGO cc78e685
+[02:44:45] EXACT: gates rc=0 passes=5 corpus [HASHES lines_pk_bt 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+[02:49:53] LIVE GATE: LIVE_OK 901:ok/150 902:ok/150 903:ok/150
+[02:54:49] bt timing: P 49,856 -> 49,060 (-1.6%, 2 reps so far): branch-free track draws LOSE (always-run sort + 4 table-driven steps cost more than the ~45 mispredicts they target; same lesson as k4b). bl next.
+[02:56:13] morning chain armed (06:00: ROUNDS_STOP, then measure_best.sh BEST_ENGINE)
+SUMMARY bt: P mature 49,856 -> 49,061 -1.59%, E mature 32,665 -> 32,862 +0.60%, P steps 0-512 92,506 -> 91,537 -1.05%, P steps 512-2048 63,694 -> 62,717 -1.53%, box 944,088 -> 937,178 -0.73%
+[03:03:58] PORT_DONE bt
+[03:03:58] bt not kept (best stays pk_c7)
+KROUND_DONE bt
+[03:03:58] round bl on pk_c7: bl
+[03:03:58] port bl start
+[03:05:30] context: our sched_v22 trainer h512/2048 agents: landed 420.6K vs c7 417.7K SPS (GPU-bound, engine-neutral); PufferLib 5.0 trainer 2048 agents (V50GRID re-parsed): h512 bundled 252.5K -> best5 290.5K (+15%), h64 252.7K -> 339.9K (+34%): the 5.0 env pool, not the engine, caps training there.
+[03:06:43] ORACLE: BT_ORACLE=0 BL_ORACLE=0 UF_ORACLE=0 OBJCOL_ORACLE=0 VCS2_ORACLE=0 XT_ORACLE=0 K4_ORACLE=0 SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 MB_ORACLE=0 SL_ORACLE=0 DW_ORACLE=0 obs=7a111519e889cf75
+[03:07:25] PGO f0960d0e
+[03:08:09] EXACT: gates rc=0 passes=5 corpus [HASHES lines_pk_bl 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+[03:13:14] LIVE GATE: LIVE_OK 901:ok/150 902:ok/150 903:ok/150
+SUMMARY bl: P mature 49,884 -> 50,479 +1.19%, E mature 32,863 -> 33,171 +0.94%, P steps 0-512 91,297 -> 93,255 +2.14%, P steps 512-2048 63,832 -> 64,148 +0.49%, box 948,095 -> 951,886 +0.40%
+[03:27:10] PORT_DONE bl
+[03:27:10] bl KEPT: best = pk_bl
+KROUND_DONE bl
+[03:27:10] step: /puffertank/experiments/nethack-phase-batch-20261017/pb_box.sh
+[03:29:06] PREDICT ob (eager hot lazy slots: objects/obj_descr/muse/gbuf/artilist allocated at nh_ctx_new, accessors plain loads; o_init.c:15 lazy test = 0.30% of step mispredicts on cold inlined copies): misp -3..-8/step, instr -0.3..-0.8% -> P +0.2..+0.6%
+BOX PB (24 workers, 18 s, pk_c7): C1 PB0 946,703 (+0.00%) ['e847e19f'], C16 PB0 788,148 (-16.75%) ['e847e19f'], C16 PB1 794,400 (-16.09%) ['e847e19f']
+[03:32:56] step: /puffertank/experiments/nethack-s1-kernel-20261016/livecorpus/record2.sh
+[03:33:10] PB on the box: C1 946.7K vs C16 PB0 788.1K (-16.8%: cohort granularity kills box balance) vs C16 PB1 794.4K (+0.8% over C16). PB needs cohort batching -> DROPPED (no handoff).
+[03:33:40] PREDICT m1 (isok/on_level branch-free, tm pre-scan in 4 OR chains): misp -5..-8/step, tm chain ~-350 cyc/step -> P +0.2..+0.5%
+[03:35:38] live corpus (no PUF_SCHED): buf0.bin 196608000; buf1.bin 196608000; buf2.bin 196608000; buf3.bin 196608000;  DONE rec901b_landed rc 0 sps 247265 wall 162
+[03:47:29] live corpus replay (19200 frames/buffer, 19200 steps x 512 games): landed obs=1ba755d9d04abd63 c7 obs=1ba755d9d04abd63
+[03:47:29] round ob on pk_bl: ob
+[03:47:29] port ob start
+[03:47:33] CG BUILD FAILED
+[03:47:33] ob not kept (best stays pk_bl)
+KROUND_DONE ob
+[03:47:33] round m1 on pk_bl: m1
+[03:47:33] port m1 start
+[03:50:18] ORACLE: BT_ORACLE=0 BL_ORACLE=0 UF_ORACLE=0 OBJCOL_ORACLE=0 VCS2_ORACLE=0 XT_ORACLE=0 K4_ORACLE=0 SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 MB_ORACLE=0 SL_ORACLE=0 DW_ORACLE=0 obs=7a111519e889cf75
+[03:51:00] PGO ba5aba83
+[03:51:47] EXACT: gates rc=0 passes=5 corpus [HASHES lines_pk_m1 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+[03:56:54] LIVE GATE: LIVE_OK 901:ok/150 902:ok/150 903:ok/150
+[04:01:34] ob CG build failed at link: lev_comp links nh_ctx_gen.c without o_init/muse (NLE_LEVEL_COMPILER/NLE_OBJECTS_GLOBAL) -> init guarded, requeued as ob2 before the final profile. Live corpus works without PUF_SCHED: 19200 frames/buffer, landed = c7 replay hash 1ba755d9 (new replay gate source).
+SUMMARY m1: P mature 50,509 -> 50,309 -0.40%, E mature 33,180 -> 33,385 +0.62%, P steps 0-512 93,221 -> 92,940 -0.30%, P steps 512-2048 64,274 -> 63,830 -0.69%, box 955,099 -> 955,999 +0.09%
+[04:10:45] PORT_DONE m1
+[04:10:45] m1 not kept (best stays pk_bl)
+KROUND_DONE m1
+[04:10:45] round ob2 on pk_bl: ob
+[04:10:45] port ob2 start
+[04:13:31] ORACLE: BT_ORACLE=0 BL_ORACLE=0 UF_ORACLE=0 OBJCOL_ORACLE=0 VCS2_ORACLE=0 XT_ORACLE=0 K4_ORACLE=0 SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 MB_ORACLE=0 SL_ORACLE=0 DW_ORACLE=0 obs=7a111519e889cf75
+[04:14:12] PGO b9f08f86
+[04:15:08] EXACT: gates rc=0 passes=5 corpus [HASHES lines_pk_ob2 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+[04:16:14] m1 not kept: P -0.40, E +0.62, box +0.09 (noise). Pattern tonight: branch-free rewrites (bt, m1) gain on E-cores and lose on P-cores; box flat. ob2 (eager lazy tables) passed oracles/gates/corpus/hash, live gate running.
+[04:20:15] LIVE GATE: LIVE_OK 901:ok/150 902:ok/150 903:ok/150
+SUMMARY ob2: P mature 50,509 -> 50,700 +0.38%, E mature 33,046 -> 33,577 +1.61%, P steps 0-512 93,345 -> 93,663 +0.34%, P steps 512-2048 64,135 -> 64,468 +0.52%, box 953,500 -> 962,188 +0.91%
+[04:34:05] PORT_DONE ob2
+[04:34:05] ob2 KEPT: best = pk_ob2
+KROUND_DONE ob2
+[04:34:05] step: /puffertank/experiments/nethack-s1-kernel-20261016/gold/prof_best.sh
+[04:37:15] ob2 KEPT (exact, live-exact): P +0.38%, E +1.61%, box +0.91% (962.2K). Best = pk_ob2 (c7 + bl + ob). Next: final gold profile -> look for remaining lazy-slot / per-access checks on hot paths for 1-2 last rounds before 06:00.
+[04:39:55] gold profile of pk_ob2 done (gold/final/score.txt)
+[04:39:55] step: /puffertank/experiments/nethack-s1-kernel-20261016/livecorpus/replay_best.sh
+[04:49:58] final gold profile (pk_ob2): monster subsystem 56.4% of step cycles, update_blstats 1.8% -> 0.6%, o_init lazy misses gone. PREDICT lg (leprechaun findgold(invent) -> bl gold cache; steal.c:83 0.73% misp / 0.36% cyc): P +0.1..+0.4%
+[04:50:31] live corpus replay pk_ob2: obs=1ba755d9d04abd63 (landed obs=1ba755d9d04abd63) SAME
+[04:50:31] round lg on pk_ob2: lg
+[04:50:31] port lg start
+[04:50:51] PREDICT nw (nle_weight per-item body as selects; nle.c:725-731 ~1.1% of step misp, cold once-per-step branches): misp -8..-12/step -> P +0.1..+0.3%
+[04:53:17] ORACLE: BT_ORACLE=0 BL_ORACLE=0 UF_ORACLE=0 OBJCOL_ORACLE=0 VCS2_ORACLE=0 XT_ORACLE=0 K4_ORACLE=0 SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 MB_ORACLE=0 SL_ORACLE=0 DW_ORACLE=0 obs=7a111519e889cf75
+[04:53:59] PGO de2ad9a5
+[04:54:42] EXACT: gates rc=0 passes=5 corpus [HASHES lines_pk_lg 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+[04:59:47] LIVE GATE: LIVE_OK 901:ok/150 902:ok/150 903:ok/150
+SUMMARY lg: P mature 50,722 -> 50,944 +0.44%, E mature 33,520 -> 33,625 +0.31%, P steps 0-512 93,435 -> 93,771 +0.36%, P steps 512-2048 64,230 -> 64,757 +0.82%, box 960,700 -> 958,812 -0.20%
+[05:13:33] PORT_DONE lg
+[05:13:33] lg KEPT: best = pk_lg
+KROUND_DONE lg
+[05:13:33] round nw on pk_lg: nw
+[05:13:33] port nw start
+[05:16:08] lg KEPT (exact, live-exact): P +0.44%, E +0.31%, early +0.36/+0.82%, box -0.20% (noise band). Best = pk_lg. nw running; queue ends there; 06:00 morning chain measures BEST.
+[05:16:20] ORACLE: BT_ORACLE=0 BL_ORACLE=0 UF_ORACLE=0 OBJCOL_ORACLE=0 VCS2_ORACLE=0 XT_ORACLE=0 K4_ORACLE=0 SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 MB_ORACLE=0 SL_ORACLE=0 DW_ORACLE=0 obs=7a111519e889cf75
+[05:17:01] PGO c14f8e08
+[05:17:49] EXACT: gates rc=0 passes=5 corpus [HASHES lines_pk_nw 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+[05:22:58] LIVE GATE: LIVE_OK 901:ok/150 902:ok/150 903:ok/150
+SUMMARY nw: P mature 50,944 -> 50,161 -1.54%, E mature 33,635 -> 33,319 -0.94%, P steps 0-512 93,526 -> 92,709 -0.87%, P steps 512-2048 64,565 -> 63,865 -1.09%, box 962,262 -> 957,852 -0.46%
+[05:36:46] PORT_DONE nw
+[05:36:46] nw not kept (best stays pk_lg)
+KROUND_DONE nw
+[05:36:46] step: /puffertank/experiments/nethack-s1-kernel-20261016/livecorpus/replay_best.sh
+[05:41:13] nw not kept: P -1.54, E -0.94, box -0.46 (always-computed public type per item costs more than the cold branches). Night's lesson confirmed: branch-free rewrites (bt, m1, nw) lose on P-cores; caches of repeated pure walks/tests (bl, ob, lg) win. FINAL BEST = pk_lg (c7 + bl + ob + lg).
+[05:47:21] live corpus replay pk_lg: obs=1ba755d9d04abd63 (landed obs=1ba755d9d04abd63) SAME
+[06:00:13] morning chain: ROUNDS_STOP queued; waiting for rounds2 to finish
+ROUNDS2_DONE
+[06:00:38] morning chain: measuring pk_lg
+MEASURE_GO
+[06:12:15] measure start: engine pk_lg
+[06:12:17] morning chain launch failed (measure_best.sh not executable); relaunched as bash measure_best.sh pk_lg
+ENGINE pk_lg vs landed: P 31,232 -> 50,828 (+62.7%), E 21,678 -> 33,582 (+54.9%), box 18s 606,394 -> 966,689 (+59.4%)
+[06:31:14] ENGINE pk_lg vs landed: P +62.7%, E +54.9%, box 606K -> 967K (+59.4%), hashes equal; report updated, trainer grid running
+PUFFERLIB 5.0 trainer (cand = pk_lg) 5.1M params, 2048 agents: bundled 252.6K SPS hash ['960f23a060564782'], landed 291.5K SPS hash ['960f23a060564782'], cand 291.1K SPS hash ['960f23a060564782']
+PUFFERLIB 5.0 trainer (cand = pk_lg) 1.1M params, 2048 agents: bundled 254.1K SPS hash ['a3f6fa4c73f8e19f'], landed 331.9K SPS hash ['a3f6fa4c73f8e19f'], cand 338.6K SPS hash ['a3f6fa4c73f8e19f']
+MEASURE_C6_DONE
+[06:58:18] TRAINER (PufferLib 5.0, 2048 agents): 5.1M bundled 252.6K / landed 291.5K / pk_lg 291.1K; 1.1M 254.1K / 331.9K / 338.6K; checkpoint hashes identical. MORNING_REPORT.md final. Overnight loop complete.
+[07:00:02] PREDICT fs (flush_screen walks per-row changed bitmasks inside the bbox; FS_ORACLE): flush_screen self 0.97% instr -> ~-0.5% instr, misp -3/step -> P +0.2..+0.5%. Run directly (rounds2 exited after the morning stop).
+[07:00:02] port fs start
+[07:03:39] ORACLE: BT_ORACLE=0 BL_ORACLE=0 UF_ORACLE=0 OBJCOL_ORACLE=0 VCS2_ORACLE=0 XT_ORACLE=0 K4_ORACLE=0 SEARCH_ORACLE=0 ONSCARY_ORACLE=0 VCS_ORACLE=0 SEL_ORACLE=0 OBJCAT_TAB_MISMATCH=0 MOVERS_ORACLE=0 DMONSFREE_ORACLE=0 OBJCAT_MISMATCH=0 MT2_ELIG_MISMATCH=0 MT2_MNUM_MISMATCH=0 BADCOL_ORACLE=0 MCM_ORACLE=0 MB_ORACLE=0 SL_ORACLE=0 DW_ORACLE=0 obs=7a111519e889cf75
+[07:04:20] PGO 783a210c
+[07:05:02] EXACT: gates rc=0 passes=5 corpus [HASHES lines_pk_fs 16777216 0] 8-game obs=948bc4a0d1ab2b7b
+[07:10:07] LIVE GATE: LIVE_OK 901:ok/150 902:ok/150 903:ok/150
+SUMMARY fs: P mature 50,937 -> 50,555 -0.75%, E mature 33,668 -> 33,465 -0.60%, P steps 0-512 93,723 -> 93,132 -0.63%, P steps 512-2048 64,759 -> 64,043 -1.11%, box 964,982 -> 956,585 -0.87%
+[07:23:53] PORT_DONE fs
+[07:25:14] fs not kept: exact (FS_ORACLE 0, gates, live gate) but P -0.75, E -0.60, box -0.87 (bitmask bookkeeping in show_glyph costs more than the flush scan it saves). Best stays pk_lg. Loop closed 07:25; MORNING_REPORT.md final.
+[08:17:55] FULL STACK vs ORIGINAL (2048 agents): 5.1M upstream+bundled 252.6K -> ours+pk_lg 415.5K (1.64x); 1.1M 254.1K -> 494.0K (1.94x); upstream+pk_lg 291.4K / 339.1K
+[08:35:53] AGENTS GRID (ours+pk_lg): 5.1M 2048 415.5K / 4096 380.3K / 8192 fails (train cudagraph instantiate); 1.1M 494.0K / 462.1K / ~240K then fails. More agents saturates the GPU; 2048 is best.
+[09:09:07] MB SWEEP done: no gain from bigger minibatches (2048/5.1M flat 405-424K, 2048/1.1M 494K at mb4096 falling to 446K at 65536; 4096 worse; 8192 mostly fails). Forward per row 1.7-2.25 us (hidden-independent part dominates) caps inference ~590K rows/s.
+[09:20:31] nsys 1.1M sync: forward 63 kernels ~180 us GPU, ~313 us wall; training 116.5K kernels/epoch (78% Muon NS GEMMs). PUF_MUON_FUSED_SMALL=64: 493.4K vs 494.0K (null). Critical path = rollout forward round trip (kernel count).
+[10:33:48] CONTIGUOUS STAGING (sched_v23cs, PUF_SCHED_ZERO_COPY=3): exact (150/150 hashes); 1.1M 494K -> 599K (w300, 2 reps), 5.1M 415.5K -> 428.6K. Patch handoff/sched_contiguous_staging.patch.
+[11:01:38] DELTA (sched_v24dl, mode 4): exact (150/150, verify 0 bad), 344 B/row vs 5568, rt ~390 us; best 603K at window 600 = ties staging 599K -> GPU-bound now (100%). Hot caps 24/32/auto null. Patch handoff/sched_staging_and_delta.patch.
+[12:18:52] sched_v27 release-based staging: exact 5/5; mode 3 ~593K, mode 4 ~590K; rollout CPU-bound (steps 29.6 us vs harness 23.8, util ~75% vs 97%).
+[12:36:17] sched_v28 decomposition (mode 3 w300 async 566K): per worker per ~460 ms rollout: step 364 ms, stage 50 ms (31 of it spin on the global infer-ring lock; sync only ~4), idle 33-48 ms (15-32 in the tail >= 90% games done). Borrowed steps cost more: P 25.4 own vs 29.3 borrowed, E 32.5 vs 41.7 us; 55% of steps are borrowed (hot cap 12 < rt 473 us / step ~30 us). P cores whose SMT sibling hosts a slot thread (w0-3) ~28.5 us vs 26.5 (w4-7).
+[12:36:17] sched_v29 lock-free staging push (PUF_SCHED_LF=1: fetch-add reservation, workers never take the ring lock; slot threads lock only to claim): queued A/B x3 + trace. Queued v30 (LF + LPF) and v31 build (streaming-store staging PUF_SCHED_STAGE_NT, LPF keys inline in the ready rings).
+[12:53:42] WHY STEPS ARE SLOWER IN THE TRAINER (causal, box harness replay_pkA, same engine pk_lg, 2048 games x 24 workers, only SCHED_FWD_US = mock forward latency varied; latency is a timestamp, no thread): fwd 0 us 944K SPS (busy 978K steps/busy-s) | 300 us 751K (772K) | 600 us 605K (631K) | 1000 us 469K (519K); workers >= 93% busy throughout. Round trip alone reproduces the trainer's ~600K at the trainer's rt (~480-640 us): each core must keep rt/step games in flight, their state falls out of L2/L3, every step gets colder. The per-step gap is latency, not trainer overhead.
+[12:53:42] v29 LF exact 4/4 (150/150): LF 598.4K mean vs 590.8K (+1.3%), lockwait 3.0 -> 0.7 ms. v30 LPF (on LF): idle 51 -> 14 ms (tail 33 -> 3) but borrowed steps P 29.6 -> 44.0, E 41.6 -> 63.5 us (LPF picks the stalest = coldest game; default back-pop picks the most recently returned = warmest): 537K vs 599K, rejected. v32 queued: deadline-guarded LIFO borrow (PUF_SCHED_LAG_K) + streaming-store staging (PUF_SCHED_STAGE_NT).
+[13:17:17] v32 (12 runs exact): base LF 598.3K | lag guard K=1.5 606.9K (+1.4%, tail 33 -> 17 ms) | streaming-store staging NT 622.9K (+4.1%: stage 19 -> 8.6 ms, steps 6-9% cheaper) | both 623.7K. K=3 worse (587K, too many critical pops). BW under load (harness, 1 MB H2D probe on cpu 15): idle 23.2 GB/s, fwd0 966K SPS 23.0 GB/s, fwd600 605K SPS 14.0 GB/s -> cold steps load DRAM (fewer steps, 40% less DMA bandwidth). nsys async forward anatomy (prof_cs3w300): H2D 210 us for ~1 MB (5 GB/s vs 23 raw), h2d->kernel 55, 63 kernels 318 us (sync 181), D2H 12, blocking-sync wake 46. v33 grid queued: FWD_POLL (event + tpause) and SLOT_WAIT=tpause on top of LF+NT+LAG.
+[13:33:40] v33 (12 exact): base (LF+NT+LAG) 623.6K | FWD_POLL 625.0K | SLOT_WAIT=tpause 623.6K | both 625.2K (+0.3%); poll trims fwd 83 -> 79 ms/game (~31 us per round trip). Idle now ~54 ms/worker (13%), tail 27-37. v34 = mode 5 (lock-free delta records in fixed mapped slots, GPU reads them over PCIe; no obs memcpy) queued: verify run + m3 vs m5 w300/w150 x3 + traces.
+[14:01:41] v34 mode 5 (lock-free delta, mapped slots): exact (verify 0 bad, 150/150) but 563K vs 625K: rollout faster (steps -6%, done at 378 ms) yet epoch 463 ms (apply kernel PCIe reads cost GPU time). REGIME: best stack rollout done ~390 ms, epoch 411-413 ms = training-bound under contention. v35: priority off 598K (keep priority); proof hash costs 1.7% (no-proof 636.3K); num_buffers 8/16 (forward R 256/128) 655-657K epoch 392-395 ms but trajectory differs from epoch 0 (deterministic: nb8 r1 == r2; nb8 != nb16). v36: NH_NO_SPLITK at nb 4/8/16 to see if the R dependence is forward split-K only. Handoff patch handoff/sched_rollout_v34.patch (dry-run applies to source/).
+[14:06:46] v36: NH_NO_SPLITK does not make nb4/8/16 agree (150/150 diffs each) -> forward-batch R dependence is not only slot split-K; smaller R stays non-exact. nsys forward kernels (async, 325 us/fwd): cuBLASLt Kernel2 x13 64 us, entity_fused x4 27, sample_logits 19, msg_pool 14.5, cutlass bf16 14, inv_table x2 13, mingru_gate x4 12, lab_tok x2 12, splitKreduce 12 ... Re-testing the 10-14 latency program's exact flags (NH_FRONT_FUSED padded-row cutoff, PUF_SCHED_FOLD, PUF_SCHED_TABLES), parked then because the rollout was not GPU-bound; v37 queued.
+[14:21:47] v37 (exact 150/150): base 626.4K vs FOLD+FRONT_FUSED+TABLES 660.3K (+5.4%, 3 reps; epoch 411 -> 389 ms); front alone 647.5K, fold alone 628.6K. A8K probe (stack + gpu3 flags, no proof hash): 2048/mb4096 671.7K (epoch 390 ms) | 8192/mb32768 OOM at train cudagraph instantiate (23.3 GB, nb16 and nb4) | 8192/mb16384/nb16 608.1K: train ~1.22 s per 1M samples (hidden), epoch 1.72 s rollout-bound, us_per_step 37.0 vs 29.6 at 2048 (rt 382 vs 537 us) -> more agents make CPU steps dearer (confounded by game age: 7.5K vs 19K steps/game).
+[14:36:42] BOTTLENECK AT 672K (1.1M, 2048, full stack, no proof): async epoch 389.6 ms; training under contention ~388 ms/epoch (alone 310 ms in sync); rollout done at 376 ms (per worker: step 320, idle 49 of which tail 34 (13.5 = waiting for training), stage 8, other 12; own P 21.9 / E 28.8 us, borrowed P 25.8 / E 36.3, 55% borrowed; round trip 532 us async vs 311 sync). nsys (older async profile): inference ~79K kernels/epoch, training ~93K kernels/epoch (cuBLASLt Kernel2 42% + splitKreduce 11% of training kernel time), ~5 us/kernel under contention; some kernel running 89% of wall.
+[14:53:59] MUON ANATOMY (sched_v35 PUF_MUON_LIST + morning sync nsys prof_w64sync, training code unchanged since): 36 matrices through Muon, 29 in the encoder (9 lookup tables: glyph 5977x32, kind 14x32, sub 944x32, locc 9x8, msg 1024x256, identity 13x16/5x8/2x8/3x8; 20 small linear layers across the branches), 4 minGRU 192x64, 3 decoder/value (80x64, 208x64, 16x16). Per training phase (sync, median of 3): wall 326 ms, kernels running 320; Muon lanes 210 ms / 104.7K kernels (~1.6K per optimizer step, ~45 per matrix per step, 64 steps/epoch); forward+backward+other 148 ms / 11.8K kernels. Muon = 90% of training kernels, ~2/3 of training time.
+[15:04:14] GROUPED MUON (sched_v36/37, PUF_MUON_GROUPED=1; =2 shadow check): all 36 matrices in one launch per NS stage (gram/poly/update x5 + load + store = 17 launches per optimizer step vs ~1600), WMMA 32x32 tiles, no split-K/atomics. Shadow check 150 epochs: reference trajectory exact (150/150), grouped vs per-matrix median 0.9% / worst 12-15% max-element (1024x256). Epoch-60 dump vs float64 NS: reference median 1.01% / max 4.54%, grouped 1.01% / 4.54%, bf16 emulation the same -> equally accurate; 20/36 matrices bit-identical. Timing grid mg_grid.sh queued (ref vs grouped async x2, sync, determinism x2).
+[15:33:04] GROUPED MUON FIX: v37 grouped 424K (sync train 309 = ref 311; async inference launches waited up to 175 ms: training and inference overlap 22% vs 73%). v38 split-K gram (256-row chunks + fixed-order reduce): sync train 282 ms (-9%), async still 445K. nsys: muon span per optimizer step 605 -> 242 us (sync), but inference blocked behind training graph; cause = the 4 Muon lane streams forked/joined with no work in grouped mode (false dependency). PUF_MUON_LANES=1 + grouped: 706.8K vs ref 672.7K (+5.1%), epoch 372 ms. Confirmation grid mg4 queued (x3 interleaved, sync, determinism, trace).
+[15:44:22] GROUPED MUON CONFIRMED (sched_v38, PUF_MUON_GROUPED=1 PUF_MUON_LANES=1 on the full stack, no proof hash): 706.6/708.5/702.9K vs ref 673.5/673.0/673.0K = +4.9% (epoch 372.8 vs 389.1 ms); deterministic (2 runs, 0/150 diffs; differs from bit-exact reference from epoch 1 by design); training alone (sync) 278 vs 311 ms. Trace: rollout-bound now (last game 379.9 = segment end): per worker step 325, idle 34 (tail 18.5), stage 8.5, other 12; borrowed steps still P 26.9 / E 37.1 vs own 22.1 / 29.0.
+[15:56:06] PERSISTENT-KERNEL TOY (persist_toy/toy_persist*.cu, standalone): pinned-memory mailbox ping-pong floor 4.5 us (384 B) / 7.8 us (5.6 KB row). Policy-sized compute (16-row micro-batch, 12 dependent 256x256 WMMA layers, ~25 MFLOP) on 1 SM: ~87 us (~43% of an SM's fp32-acc tensor peak; ILP tweak null) -> under load (24 workers, 25 us steps) round trip ~155 us = ~1.75x compute. Full-GPU background FMA load (355 W): p50 156.1 vs 153.9 us (+1.4%) = isolation holds. LANDMINE: lazy module loading blocks every new kernel launch while a persistent kernel runs (bg kernel: 1 launch in 8 s) -> CUDA_MODULE_LOADING=EAGER required.
+[16:28:33] SPLIT TOY (persist_toy/toy_split.cu): one 16-row micro-batch split over G SMs (column-split layers, K split across warps, L2 barrier per layer ~0.35 us): 12-layer ping-pong p50 G=1 112 / 2 81 / 4 57 / 8 45 / 16 38 us; sync-only floor 20.5 us. Load (24 workers, 25 us steps, bg FMA load): 3 pipes x G8 hot2 485K req/s p50 75.6 us; 2 x G8 80.9 us with or without bg (isolation holds); 1 x G16 saturates (16 rows/batch cap: 305K, p99 1.6 ms) -> need ~3-4 pipes x 8 SMs (24-32 SMs) for ~900K rows/s. Next: hog_grid.sh = training alone with N SMs reserved (PUF_SM_HOG, sched_v39).
+[16:47:01] SM RESERVATION (sched_v39 PUF_SM_HOG=N, idle persistent block with 99 KB smem + 1024 threads per SM, sync, grouped Muon stack, EAGER): training per epoch N=0 277 ms N=16 278 ms N=32 277 ms N=48 278 ms N=64 278 ms 
+[17:15:23] PINFER P1 DONE: pi_forward (src/pinfer.cuh, sched_v46) matches the graph forward on live data at bf16 rounding (concat 2e-2/15, enc/gru/state/value 6e-2/13, dec 0.25/30, ~1.4% of rows sample a different action from rounding). Bug found on the way was in the TEST (shared snapshot buffer raced across slots), not the kernel. Determinism check of the refactor next, then P2 persistent loop.
+[17:24:06] PINFER P2 RUNS (sched_v47/48, PUF_PINFER=1): end to end, workers warm (23.6 us/step vs 29.5) but GPU-throughput bound: 172K SPS, idle 80%. Per 30-row micro-batch ~690 us: pre 89 (2-byte PCIe reads), front 93, GEMM phases ~420 (naive tile GEMM), assemble+sample 23, post 27. Plan: vector host loads, G 16, fused per-row entity stage, faster pipeline GEMM.
+[17:29:00] PINFER v49 (fused per-row entity stage, chunked GEMM staging, 16B host loads, one fence per batch): shadow test still rounding-level (1.1% action rows flip); G16: 254K SPS (epoch 1.03 s), per 30-row batch ~520 us: pre 68 (GPU PCIe reads outstanding-limited), front+entities 118 (~23 + ~35 us/row), loc/terr/bl GEMM 85, P2 35, proj 54, GRU 53, dec 12, final 24, post 11. Next: per-agent delta slots (344 B vs 4.8 KB), GEMM prefetch + K-split, entity stage tightening.
+[17:41:26] PINFER v51/v52: broadcast host scalars (pre 64 -> 18 us). Configs (async, delta): p4g16 0.74 s, p4g32 0.682, p6g16 0.634; sync p6g16: rollout 358 + train 275 = 0.634 = async -> NO OVERLAP (217 regs x 256 thr fill the SM register file; training cannot co-reside). __launch_bounds__(256,2) (128 regs, small spills): p6g16 0.518 s = 506K (best so far, baseline 706K); (256,3) 80 regs 0.570. Async steps 27-35 us vs 25 sync (suspect mailbox scan snoop traffic). Next: ready/finished queues instead of scans, leaner kernel, per-batch latency.
+[18:40:00] GREEN CONTEXT FEASIBILITY (scratchpad persist/gc_test,gc2,gc3,gc4,dl_min2): 4090 + driver 595.91 + CUDA 13.0: SM split 32/96 works, kernels confined (smid), partitions concurrent; NOT exclusive (primary-context streams still use all 128 SMs) so training needs its own green ctx; cuBLAS/cuBLASLt + cuModuleLoadData kernels run and confine on green streams; graph confinement follows the CAPTURE stream (primary-captured graph launched on a green stream escapes to 128 SMs). Device graph launch works (fire-and-forget 2 us, tail 3 us) only from a kernel that itself runs in a graph; cuBLAS default workspace inserts memalloc/memfree nodes (block device launch), explicit workspace is fine. Host graph launch 2.9 us.
+[18:40:00] TRAINER GREEN GRID (sched_v55g/v56g = v53 + PUF_GREEN_SM=N slot streams in N-SM green ctx, PUF_GREEN_TRAIN=1 train_stream+g_dw_stream on the rest; GR.txt, GT.txt): baseline 711.9/705.8/704.1K. inference-only green (training unconfined): 32 SMs 624.8/623.1K, 16 441K, 48 687K. FULL partition: 24 550K, 32 671.0/669.5K, 48 695.5K. 32 + window 150 544K, window 100 485K, delta (ZERO_COPY=5) 597K. Live digest normal vs green-32 and green-32+train: 0 diffs of 150 (exact). Forward latency (slot wall): no training (sync) 222 us @128 SMs; shared 474-478; partition 48 477, 32 611, 24 1013 -> the forward is SM-TIME bound, not contention bound; shorter windows add per-forward cost. Device-launch blocker in the real slot graph = ONE node: D2D memcpy 2,448,384 B (512 rows x 4782 obs) at node 1; without it the 40-node graph instantiates for device launch.
+[19:00:00] CORRECTION (GS.txt, sync-mode control, sched_v56g): forward ALONE (no training running) 128 SMs 226 us (178 rows), 48 SMs 279 us (169), 32 SMs 353 us (169); rollout 450/457/471 ms. With training on the OTHER SMs (async full partition): 48 -> 477 us, 32 -> 611 us (209-219 rows; linear row scaling bounds alone-at-209 rows <= 361/437). So training slows the forward ~1.3-1.7x through a resource green contexts do NOT split (kernel dispatch front end, L2/DRAM bandwidth, or power/clock), not through SMs. Earlier "forward is SM-time bound, not contention" was WRONG.
+[19:05:00] CLOCKS RULED OUT (CK.txt): SM clock 2730 MHz flat, mem 10251, power 192-289 W of 450, zero throttle reasons/counters in shared, t32 and sync_g32.
+[19:10:00] FORWARD ANATOMY (nsys node trace, epochs 60-62, TR.txt; fwd_attr.py/copy_attr.py in scratchpad attr/): per forward median, launch->first kernel / kernel span (busy+gaps): sync128 194 / 137 (131+6); shared async 232 / 242 (221+19); sync32 185 / 255 (247+8); t32 async 216 / 394 (329+62). Training adds kernel gaps (dispatch) and slows small kernels (memory), but HALF the round trip is before the first kernel = input copies: 2 x ~250 KB H2D per forward at 5.4-6.6 GB/s (41 us each, 45-71 us wait for the copy engine), small copies wait 170-200 us. PCIe gen4 x16 OK. Standalone (h2d_bench.cu): 250 KB pinned copy 17 us (14.7 GB/s) clean or streaming-store-written, 29.5 us if CPU-dirty; concurrent copies serialize (4 x 250 KB = 51 us). nsys inflates absolutes (sync128 untraced forward_us 226 vs traced 331).
+[19:12:00] INPUT-COPY PRICE (sched_v57g PUF_SCHED_DUP_H2D=1: staging obs/mask copied a second time into scratch; exact 0/150; DP.txt): ref 708.3/707.0K, dup 508.6/506.6K (-28%); forward_us 477 -> 1172-1184 (copy-engine queue explodes: all slots' H2D serialize on one engine at ~5.5 GB/s under CPU load). Input transfer is on the critical path. 10-14 PUF_SCHED_STREAM (per-slot early pops) shrank batches and lost; new design keeps batching.
+[19:15:00] PREFETCH built (sched_v58p, PUF_SCHED_PREFETCH=N [PUF_SCHED_PREFETCH_US=50]): waiting slot threads (window wait + forward poll) copy ready LF-ring rows [max(pf_seq, head), frontier) into a device ring mirror on one copy stream when >= N rows or oldest >= 50 us (trylock); popper copies only rows without a done stamp, records an event, waits on it, then pf_ring_copy gathers ring -> slot region on the slot stream. Batches/bytes unchanged. Prediction +10-20%, keep if exact and >= +5%. Grid PF.txt.
+[19:45:00] PREFETCH RESULT (sched_v58p, PF.txt): EXACT (0/150). ref 708.5/703.5K vs pf32 717.6/715.5K (+1.6%), pf64 718.0K, pf16 673.7K (too many small copies). 92.6% of rows streamed before pop; forward_us 473-476 -> 361-364 (-24%). Below the +5% keep bar: rollout now ~= training (dashboard Evaluate 730 vs Train 713), so the round trip stopped binding. Flag stays env-gated.
+[19:50:00] TRAINING ANATOMY (train_attr.py on tr_sync128/tr_shared): one training graph per epoch = 27,922 kernels; alone span 283 ms (busy 277, ~no gaps); shared with inference span 380 ms (busy 346: kernels ~25% slower, + 34 ms gaps). GPU any-kernel busy 94% of the shared window. Top: cuBLASLt CUTLASS small GEMMs ('Kernel2', wmma 32x32/16x16 tiles, 32-256 blocks, 1.5-3.3 us) 22%, nh_relu_bias_bwd 13%, muon_g_gemm 6%. Ceiling now = training chain (277 ms alone -> 946K cap even with free inference); 1M needs training <= ~262 ms while sharing.
+[20:00:00] PARTITION CLOSED (GP.txt, sched_v58p): partition + prefetch t32 687.5K, t40 696.7K vs prefetch alone 714.3K. Green-context partitioning is a bust here: contention is not via SMs, forward needs SM width, training gains only ~5% from isolation.
+[20:02:00] CONTENTION ATTRIBUTION queued: sched_v59i PUF_INTERFERE=spin|dram|l2|storm|storm96 (+PUF_GREEN_SM=32, sync mode so no real training during rollout): synthetic co-runner on the other 96 SMs; compare forward_us vs none (~353 us) and the real-training value (611 us at 32 SMs, async). IF.txt.
+[20:35:00] CONTENTION ATTRIBUTION (sched_v59i, sync mode, inference on 32 SMs, co-runner on the other 96 only during rollout; IF.txt): forward_us none 347 | spin (compute only) 352 | storm (256 tiny kernels/graph, max launch rate) 367 | storm96 (256 x 96-block ~3 us kernels, training-shaped) 360 | dram (saturating copy, 1 GB) 2640 | l2 (random 128 B reads over 256 MB) 3898. => the cross-partition slowdown is MEMORY (DRAM/L2), not dispatch, not SM compute. Next: training's real DRAM bandwidth (nsys gpu-metrics) + graded/L2-resident co-runners.
+[20:50:00] GPU hardware counters unavailable in this container (nsys --gpu-metrics: ERR_NVGPUCTRPERM, host driver restricts profiling to admin; ncu same). Calibrating by experiment instead: sched_v60i adds PUF_INTERFERE=dramN (N SMs of streaming copy) and l2fitM (random reads over M MB, L2-resident). IC grid: sync g32 dram8/dram24/l2fit32/l2fit16, then async prefetch-32 +/- PUF_ACTOR_CACHE_MB (L2 persisting window over actor weights) 8/16/32. IC.txt.
+[21:20:00] CONTENTION = L2 BANDWIDTH (+ DRAM when streams are heavy) (IC.txt, sched_v60i; forward on 32 SMs, sync, co-runner on the other 96): none 347 | dram8 384 | dram24 1392 | dram96 2640 | l2fit16 (random reads, L2-resident, ~no DRAM) 719 | l2fit32 741 | l2 256 MB 3898. Capacity is not it (16 MB = 32 MB). L2 persisting window over actor weights (PUF_ACTOR_CACHE_MB 8/16/32, prefetch config): 716.1/715.3/715.9/711.8K vs 715.0/713.0K = null, forward 355-365 either way. Training's chain moves its intermediates through L2; that request traffic slows inference's memory accesses. Lever = bytes through L2 per sample (fusion keeping intermediates on chip), not kernel count, partitions or cache reservation.
+[21:45:00] TRAINING IS DRAM-BOUND (TM.txt, sched_v61i, sync, training on 96 green SMs, co-runner on the 32 inference SMs during the PPO update only): Train ms/epoch none 302 | spin 303 | l2fit16 331 (+10%) | dram8 379 (+25%) | dram24 643 (2.1x). Training is more DRAM-sensitive than inference (dram8: inference +11%). One update = 247 kernels, 2.48 ms; top: cuBLAS small GEMMs 22%, nh_relu_bias_bwd 13% (pure streaming: read out+grad, write grad, bias colsum; entity layers B*N*64), muon_g_gemm 6%. Lever = bytes moved per update. Next: per-kernel DRAM-sensitivity map (trace with/without dram8).
+[22:05:00] PER-KERNEL DRAM SENSITIVITY of the training graph (ts_none vs ts_dram8 traces, sens_diff.py; graph span 309 -> 384 ms, kernel sum 342 -> 425 ms/epoch): nh_relu_bias_bwd 36.3 -> 57.1 (+20.7, 1.57x) | cuBLAS gemm_relu (entity fwd, 30/update) 52.5 -> 58.6 (1.12x) | ampere 64x64 gemm 12.2 -> 17.7 | nh_min_dv 16.7 -> 22.1 | entity_train_fused 12.9 -> 17.0 | mingru_scan_backward 11.8 -> 15.9; insensitive: muon_g_gemm, ptr3, ppo_loss. Entity MLPs (B x N x 64 tensors, inventory N=55) dominate traffic. NH_PROBE_SKIP_RBB bound was contaminated (garbage grads change the workload); replaced by exact NH_PROBE_DUP_RBB (second in-place pass, scratch sums). Existing exact fusion NH_POOL_BWD=2 (pool_dv_relu_bias) under test. DR.txt.
+[22:30:00] EXACT PROBES (sched_v63d, DR.txt; digests 0/150 for both): relu/bias backward duplicated (NH_PROBE_DUP_RBB=1): sync train 278 -> 301 ms (+23), async prefetch 715.5 -> 686.2K (-4.1%). NH_POOL_BWD=2 (existing fused pool_dv_relu_bias, EXACT): sync train 278 -> 270 ms (-3%), async 715.4K = base (rollout binds: dashboard Train 694 vs Evaluate 730). Rollout and training now co-bound at ~366 ms/epoch: one side alone shows ~nothing. Training kernel time 342 ms/epoch (traced, 96 SMs), 217 ms (63%) in >=512-block kernels; entity-tensor kernels ~130-150 ms. Big lever: fused entity training path (recompute + backward on chip; deterministic, not bit-exact).
+[23:05:00] FUSED ENTITY BACKWARD built (ocean/nethack/ent_bwd_fused.cuh, NH_ENT_BWD_FUSED=1 fused / =2 shadow check; one WMMA kernel per entity stream, R=32 row tiles, 33 KB smem, per-block fp32 partials + fixed-order reduce; replaces pool bwd + relu/bias + 2 wgrad + 2 dX GEMMs + flushes for inventory/monster/item/spell). Standalone vs float64 reference (scratchpad ebf/ebf_test.cu, B=4096, N=55): dW2 1.7e-3, dW1 1.7e-3, db2 1.8e-3, db1 1.5e-3, dx 2.4e-5 rel L2, no errors. First trainer check (v64e): dW and dx match (2e-3; mon/item dx identical) but bias rel L2 0.5-2.4 vs the unfused path, suspected fixed-point (2^-24) noise in the reference bias sums; run then aborted in epoch 1 (check plumbing inside the captured training graph: cross-stream wait + lazy symbol lookup). v65e: check made capture-safe (init outside capture, NH_GRAD_PIPELINE=0 required), reports |ref| for biases. EC grid running.
+[23:55:00] FUSED BACKWARD v1 in trainer (sched_v65e, EC.txt): capture-safe check 150 epochs clean; dW 2.5e-3, dx <=3e-5 rel; bias mismatch explained: reference fixed-point bias sums have ~1e-6..1e-5 absolute noise, early-training bias grads are 1e-6..1e-5 (ratio -> 2.5e-3 once grads reach ~5e-3 by epoch 148); fused (fp32) matches float64 standalone. Deterministic (2 runs 0/150 diffs), diverges from unfused at epoch 1 (not bit-exact, as agreed). SPS fused 745.8/743.7K vs base 721.1/720.4K (+3.3%) BUT confounded: trajectories differ (mean_turn ep149 2347 vs 2506). Trajectory-free: forward_us 341 vs 368 (-7%), sync train 261 vs 269 ms (-3%). Trace: fused kernel 51.4 ms/epoch + reduce 3.9 replaced ~84 ms; kernel sum 313.6 -> 284.2, span 276 -> 265. Kernel optimization standalone (inventory M=225K, cold): v1 284 us -> vector loads/per-row pooling/prefetch 181 -> occupancy-sized grid 173 -> padded smem (no bank conflicts) + prefetched pooling inputs 114.7 us (629 GB/s), accuracy unchanged. v66e grid running (ED.txt).
+[01:10:00] FROZEN MATURE A/B (fz/fw grids, sched_v66e; mature 1.1M ckpt fz_mature 183.5M steps, PUF_PERF_START_WEIGHTS + PUF_PERF_FREEZE=1; identical games in every arm: mean_turn 8736/8714 at ep75/149): base 542.2/544.6K | +prefetch 561.1/549.2K (+2.2%) | +pool2 557.8/556.8K (+2.6%) | +fused entity bwd 566.6/569.6K (+4.5%) | +window 200 578.0/577.2K (+6.3%) | window 250 568.0/570.7K. forward_us base 356, pf 285, pool 293, fused 265. Mature regime is rollout-bound (dashboard Evaluate ~900-940 vs Train 590-700). Young-regime learning-run numbers (+7.6%, 778K at w200) include game-age drift. Next: score-champion replay corpus (cohort_d8 + fixed/s3004 1B ckpt, PUF_ACTION_RECORD, 120 epochs) + PUF_REPLAY_SKIP fast-forward (sched_v67r).
+[01:55:00] SCORE-CHAMPION REPLAY BENCH (champcorpus/: cohort_d8 + fixed/s3004 1B ckpt (score 10.9K), frozen, PUF_ACTION_RECORD 4x128 games x 61,440 frames; replay in sched_v67r with PUF_ACTION_REPLAY + PUF_REPLAY_SKIP=20480 (CPU fast-forward 69 s) + PUF_PERF_FREEZE; faithful: mean_turn 18650 at measure start vs champion 18523 at the same frame, 64% of games >10K turns; identical in all arms; CR.txt): base 549.3/548.2K | fused w300 575.9/577.0K (+5.0%) | full (fused + window 200) 595.3/598.1K (+8.7%). forward_us 375 / 276 / 294. Mature epoch 435 ms rollout-bound: 1M needs ~1.5x cheaper average step (35 -> 23 us).
+[00:05:00] OVERNIGHT PHASE 1 (gap/GAP.txt, replay_sched6 + pk_lg, one core, 128 games): P-core core 4: comprehensive A16 49.2K steps/s (20.3 us) | champion corpus frames 20480+ A16 49.5K (20.2 us) | A96 45.7K (21.9 us); E-core core 24: comp 32.5K (30.7) | champion A16 32.6K (30.7) | A96 29.9K (33.4). SMT pair (core 4 + sibling 5 both stepping): 30.3K each (33.0 us; core total 60.6K). => corpus maturity is not the in-trainer gap; rotation 16->96 +8-9%; trainer own steps P 30.5 / E 39.9 us = +39% / +20% over bench A96; P-cores lose more because each P-core worker shares its core with an inference slot thread (busy sibling = 1.63x per-thread slowdown). Next: phase 2 sweep + quieter slot threads (blocking forward wait, cv window wait).
+[00:20:00] OVERNIGHT PHASE 2 interim (OV.txt; champion replay h512, 2048 agents, mb 4096, best stack, skip 10240): base 606.3/600.8/603.8/601.6K; flat: hot cap 6/8/16 (600.3/603.4/602.0), lag 1.0 598.5, pweight 1.5 602.5, window 150 604.3; 3 slots 608.9 (P own step cost unchanged 27.4 us -> likely noise); hurt: 28 unpinned workers 573.9, 32 workers 456.7. h512 anatomy per worker (1.68 s epoch): step 91.8%, idle 4.8% (tail 62 ms), stage+other 3.4%; step cost P own 26.6-27.7 / borrowed 32-35 us (38% of P steps borrowed), E own 35.8-36.7 / borrowed 47.6-51 us (23%); borrowed penalty ~8% of step time.
+[00:35:00] OVERNIGHT PHASE 2 DONE: 5 baselines 606.3/600.8/603.8/601.6/602.3K (mean 603.0K, +-0.3%). Nothing clears +1%: 3 slots 608.9, lag 2.0 608.2 (both re-tested in 2c), pweight 1.0 603.4 / 1.5 602.5, hot cap 6/8/16 flat, window 150 604.3 / 250 597.0; 28 unpinned workers -5%, 32 workers -24%. Scheduler knobs are exhausted at this regime: the rollout is set by step cost (engine + cold/borrowed + SMT). Phase 2b (quiet slot threads) running.
+[00:55:00] OVERNIGHT PHASE 2b (quiet slot threads): base 602.3K | blocking forward wait (PUF_SCHED_FWD_POLL=0) 595.7K (-1.1%: wake latency joins the round trip) | cv window wait 559.9K (-7%: late wakeups, prefetch streaming starved). Slot-thread SMT interference is not a real cost; tpause polling stays. Stopped early.
+[00:48:24] OVERNIGHT PHASE 2c interim (sched_v68p, pinning for 17..23 workers): base 603.3/604.8K | glibc huge-page tunable 603.1K (flat; usage probe pending on the repeat) | slot threads on a dedicated P-core: 23 workers + 2 slots 599.0K, 22 workers + 4 slots 578.4K, 23 workers + 4 slots on 2 threads 524.7K (losing P-core workers costs more than the slots) | 2 slots on 1,3 with 24 workers 613.1K (+1.6%): P own step 26.3 vs 27.8 us (fewer P-cores with a busy sibling), forwards 8125 vs 8651/epoch, forward 285 vs 294 us. Phase 2d (slot count 1/2 confirmation) queued after phase 3.
+[01:11:22] OVERNIGHT PHASE 2c DONE (sched_v68p): baselines 603.3/604.8/605.4/602.2/605.5K (mean 604.2K). Small real wins: 3 slots 608.5 (repeat of 608.9; +0.7%), lag 2.0 611.5 (repeat of 608.2; +0.9%), 2 slots 613.1 (one run; P own step 26.3 vs 27.8 us). Nulls/negatives: glibc huge pages 603.1/607.5 (3.0 GB AnonHugePages confirmed -> TLB on malloc heaps is not a cost), borrow delay 10/30/80 us -2.1/-5.1/-8.7% (idle costs more than cold borrowed steps), slot threads on dedicated P-cores -0.9 to -13%. Phase 3 (perf) running, then 2d (slots x lag combos).
+[01:14:45] OVERNIGHT PHASE 3 COUNTERS (host perf stat on box harness replay_sched6, pk_lg, 2048 champion games x 24 workers, frames 10240+): mock rt 0 us 945.4K SPS vs rt 450 us 548.5K SPS. Per 1K instructions rt0 -> rt450: P-core IPC 2.86 -> 1.73 (cycles 350 -> 578, +65%), L2 miss 0.034 -> 0.881 (26x), L3 miss 0.010 -> 0.204 (20x), LLC miss (incl. prefetch) 0.117 -> 2.34, dTLB walks 0.020 -> 0.191 (10x); E-core IPC 2.19 -> 1.37 (+60% cycles), L2 miss 0.053 -> 1.349, LLC 0.113 -> 1.323, dTLB 0.016 -> 0.164. ~257K instructions/step -> at rt450 ~600 lines (~38 KB) per step come from DRAM, ~50 demand L3 misses on the critical path: ~11 us/step on a P-core = the bench-vs-trainer gap. ROOT CAUSE of the in-trainer step penalty = the game's working set is evicted while it waits for its action. Levers: prefetch the next game's working set during the current step; shrink the per-step working set; shorter round trip. Sampled profile (rec_rt450/rec_rt0) next.
+[01:17:20] OVERNIGHT PHASE 3 SAMPLED PROFILE (host perf record, decoded locally; overnight/agg.py, rec_rt0/rec_rt450.json): cycles/step rt0 -> rt450: P 40.1K -> 69.8K (+74%), E 65.3K -> 113.3K (+73%). Increase spread over the game's working set: monster movement (m_move_fast/m_move/movemon/mcalcdistress/mfndpos) ~24-28% of the increase, observation pipeline (fill_obs + pack_obs + update_inventory) ~14-17%, harness worker loop 8-14% (partly idle spin), display/vision (newsym, vision_recalc) ~5-6%, RNG refill/rhack/readchar long tail. Demand L3 misses at rt450: m_move_fast 18.6%, fill_obs 9.5%, update_inventory 8.2%, isaac64_update 6.9%. Phase 4: engine nle_prefetch(ctx) for a game's obs buffers + level map + display/vision arrays + RNG state, called by the worker for its next game while stepping the current one (exact by construction).
+[01:21:07] PHASE 4a prepared: engines/pf1 (copy of pk_lg source + nle_prefetch in src/nle.c), trainer source_cs hook (env_sched.h prefetch callback before each step for the worker's next own ready game; nethack.h weak nle_prefetch; pufferl.cu PUF_SCHED_PREFETCH_GAME). Queued after phase 2d: PGO build, exact-hash gates on both corpora, trainer build sched_v69pf, interleaved on/off bench.
+[01:29:40] SIBLING HYGIENE: per-P-core step cost (SCHED_PCORES) 25-27 us on cores with a quiet sibling vs 31-36 us where the sibling is busy; top -H: the 2 slot threads run at 100% CPU (tpause polling) on cpus 1,3 and the main thread (~46%) floats (seen on cpu 9 = worker 4's sibling). 2-slot runs are bimodal (602.3 / 613.1 / 613.1K) consistent with main-thread placement. Added PUF_MAIN_CPU (pin after the fast-forward) to source_cs; phase 2e queued after 4a: main pinned to 15, both slots on cpu 1, slots 1,1 + main 3 or 1, tpause 20 us.
+[01:45:17] OVERNIGHT PHASE 2d DONE: baselines 603.3/602.8/601.5/606.0/599.6K (mean 602.6K). 2 slots 602.3/613.1/614.9K (+ c_sl2 613.1; bimodal, likely main-thread placement); 1 slot 602.7/601.4K; 2 slots + window 150 612.3, + window 250 602.0; 2 slots + lag 2.0 618.4/616.2K = 617.3K (+2.4%, CONFIRMED, exact: scheduling only); 1 slot + lag 2.0 602.5. NEW BEST CONFIG: best stack + PUF_SCHED_SLOTS=2 PUF_SCHED_LAG_K=2.0 -> ~617K on the champion bench.
+[02:01:24] PHASE 4a DONE (sched_v69pf + engine pf1 = pk_lg + nle_prefetch; gates SAME on comp eb8b0ad16460389b and champ 2b81b3ae77721749 at unchanged single-core speed 49.2K/49.5K): prefetch OFF 609.7/604.5/603.0K, ON 593.4/593.2/592.3K (-2.0%); pk_lg OFF 604.6K (engine rebuild neutral). Full-set prefetch (~70 KB, ~1,100 lines at step start) makes own steps slower (P 27.2 -> 33.9 us): the burst competes with the current step's own cold misses. Phase 4b (subsets) queued after 2e.
+[02:04:51] Main-thread placement: sched_setup already pins the main thread to cpu 9 (worker 4's sibling) under PUF_CPU_AFFINITY; my earlier PUF_MAIN_CPU pin ran before the worker/slot threads were created, they inherited the 1-cpu mask and ep_pin_cpu asserted (e_main15 FAILED; the other PUF_MAIN_CPU arms of 2e fail the same way). Fixed: PUF_MAIN_CPU now replaces the hard-coded 9 (source_cs, build sched_v70m after 2e); phase 2f re-tests main/slot placement on 2 slots + lag 2.0, then 4b. e_base_a per-P-core us/step: busy-sibling cores 34.5-43.5 vs quiet cores ~28.4.
+[02:13:34] PHASE 2e DONE (sched_v69pf, 4-slot base): base 604.6/608.2/602.4K; both slots on cpu 1 531.8K (-12%: slot threads time-sharing a hw thread add latency, every core's steps get colder); 2 slots + tpause 20 us 610.4K (no better than 2 slots); PUF_MAIN_CPU arms failed (pin inherited before thread creation; fixed in v70m). Per-P-core us/step consistently: cores whose sibling hosts a slot thread or the main thread (w0,w1,w2,w4) 31-39 us vs w5-w7 25-26 us.
+[02:29:11] PHASE 2f DONE (sched_v70m, 2 slots + lag 2.0): default main cpu 9: 618.3/619.9/617.9K (mean 618.7K, confirms the best config); main cpu 1: 622.3/618.2; cpu 3: 617.7/616.9; cpu 15: 615.7. Placement only moves which P-core worker is slowed (w4 28 us when the main thread leaves cpu 9, w7 29.6 us when it lands on 15); total throughput unchanged. Keep default. Phase 4b (prefetch subsets, pf2) started.
+[02:48:35] PHASE 4b DONE (engine pf2 = pf1 + NLE_PREFETCH_MASK/HINT, gates SAME on both corpora; sched_v70m, 2 slots + lag 2.0): OFF 618.4/616.2/613.8K (mean 616.1K) | obs only 619.7 | rng 613.6 | level locations 613.8 | obs+rng 614.7 | all at L3 607.8 | u/flags/context 619.5. No subset clears +1%; bigger sets lose. Next-game software prefetch at step start CLOSED: the cold cost sits in data that prefetch cannot reach cheaply (monster chains, scattered allocations) and the burst competes with the current cold step. Phase 2g (agents per worker) starting.
+[02:55:16] PHASE 2g interim (agents per worker, best config): 2048 618.9K | 1536 612.7K | 1024 606.1K. Fewer games per worker does NOT warm steps (1024: P own 25.4 / E own 37.8 us vs 2048: 26.5 / 36.0; borrowed costlier): a game's state is evicted during the round trip whatever the rotation size (shared L3, other workers). Keep 2048. Phase 2h (learner-only green context) queued after 2g.
+[03:00:32] PHASE 2g DONE: 2048 agents 618.9/616.7K (617.8) | 1536 612.7/614.1 (613.4) | 1024 606.1/601.8 (604.0) | 1280 614.3 (younger games, mean_turn 11.8K: replay copies map unevenly, not comparable). Fewer games per worker does not warm steps; keep 2048.
+[03:23:35] PHASE 2h DONE (sched_v71g, learner-only green context, inference on all 128 SMs, 2 slots + lag 2.0): base 619.8/616.9/618.9K (mean 618.5K) | learner on 96 SMs 631.1K (+2.0%, forward 289 -> 261 us, borrowed steps cheaper) | 64 SMs 593.1/592.8K and 48 SMs 517.8/517.5K and 32 SMs 410.8K = training-bound (worker idle_tail 157-1010 ms). Training-bound arms show the floor of step cost with a quiet GPU and idle CPU: P own 25.0 / E own 34.0 us vs 26.5-28.2 / 36.0-38.6 at base (-8%; confounded by idle cores running cooler). Per game per epoch at base: ring 59 ms, forward 168 ms, ready-queue 844 ms, step 19 ms; rt_ewma 276 us, hot set 12. Phase 2i (learner 80-112 SMs, 3x 96) running; 2j (round-trip price via PUF_SCHED_DELAY_US, sched_v72d) + 2k (green on live young runs + LIVE_PROOF exactness) queued.
+[03:37:49] PHASE 2i DONE (sched_v71g, learner-only green context, 2 slots + lag 2.0): base 616.7/615.7/617.7K (2h+2i six baselines mean 617.6K) | learner on 96 SMs 628.3/627.7/626.1K (+2h 631.1; four-run mean 628.3K = +1.7%) | 104 628.1 | 112 625.1 | 88 625.7 | 80 619.1. Forward 287-288 us -> 255-257 us at 96 (237 at 80, 274 at 112). Plateau 88-112 SMs; 80 starts to starve training. ADOPTED (pending 2k exactness + young-regime check): PUF_GREEN_SM=32 PUF_GREEN_INFER=0 PUF_GREEN_TRAIN=1. Mechanism: confining the learner cuts its L2/DRAM pressure on the forward (-31 us), steps get slightly warmer (borrowed P 33 -> 30 us).
+[03:43:44] TLB PRICE in the trainer (host perf stat, sched_v72d night config, P-cores): dTLB load walk active 2.2% of user cycles + store walks 0.6% (0.20 walks/kinstr, all 4 KB pages). Per-game nh_ctx (183 KB, mmap per episode) is on 4 KB pages (last night's glibc huge-page test only covered malloc), but the whole TLB bound is <= ~3% of P-core cycles -> huge-page ctx pool NOT built (predicted gain < 1-2%). Also: ring wait per step ~104-114 us with 4 or 2 slots = window/2 (200 us window), so phase 2l (window 200/100/50/1 and 3 slots on the night config) inserted before the final bench.
+[03:53:48] PHASE 2j DONE (sched_v72d, PUF_SCHED_DELAY_US holds returned actions back; exact): base 614.7/616.6/612.5K (mean 614.6K) | +50 us 593.1K (-3.5%) | +100 us 575.1/576.4K (-6.3%) | +200 us 550.7K (-10.4%) | +300 us 522.5K (-15.0%). Epoch +62/+115/+198/+301 ms = ~1.0-1.2 ms per us of round trip. MECHANISM: own-step costs flat (P own 27.3-28.1 us at base/+50/+100); the loss is borrowing + idle: with the hot cap fixed at 12 and a true round trip ~440 us (ring 113 + forward 327 per step) vs ~31 us steps (~14 games needed in flight), workers run out of own ready games and borrow (P-core borrowed share 37% base -> 44% at +100 -> 52% at +300; borrowed steps cost +20-35%) or idle (+35-75 ms/worker). So a shorter round trip pays ~6-7% per 100 us under the current scheduler, mostly through fewer cross-core borrows. Phase 2l (window + slots + hot cap 16/20 on the night config) queued after 2k.
+[03:58:46] PHASE 2k DONE (sched_v72d, live from-scratch h512 seed 901, 37 epochs, mean_turn 2048 = young, best stack + 2 slots + lag 2.0): base 710.2/709.5K vs learner on 96 SMs 684.7/686.1K = -3.4% (young regime is training-heavy, confinement slows training). EXACT: LIVE_PROOF obs hashes 0/37 diffs for base repeat and both green runs. => learner confinement is regime-dependent: +1.7% mature (champion replay), -3.4% young. Exact either way, so it can be switched per phase; adaptive switching (two training graphs, pick per epoch by which side was critical) is a possible follow-up.
+[04:19:49] PHASE 2l DONE (sched_v72d, night config = best stack + 2 slots + lag 2.0 + learner on 96 SMs): window 200 us 625.6/626.5/626.3K (mean 626.1K) | 100 us 612.4/614.6K (-2.0%) | 50 us 597.8K (-4.5%) | ~0 (1 us) 586.1K (-6.4%) | 3 slots w200 620.4K | 3 slots w50 555.1K (-11%) | hot cap 16 627.6K, 20 623.6K (flat). Shorter windows cut little ring wait (55 -> 49 ms/game at 100; UP to 70 at 50 because 2 slots saturate) while adding 35-40% more forwards, and own steps get costlier (P 25.5 -> 27.9 us). Ring wait is set by slot throughput, not the window. Night config unchanged. 2m (sched_v73b: NH_FWD_BRANCH + NH_FRONT_THREADS) building.
+[04:29:15] p2m.sh was not executable (lost 10 min idle after the v73b build); launched by hand.
+[04:51:55] PHASE 2m DONE (sched_v73b). NH_FWD_BRANCH=1 (inference encoder branches loc | terr+spell | inventory | monster | item forked onto 4 side streams of the slot stream, same kernels): EXACT (LIVE_PROOF 0/37 vs k_base_1), forward 247-261 -> 205-211 us on the mature bench, SPS 637.0/641.5K vs base 629.6/626.1/625.4K (mean 639.3 vs 627.0K = +2.0%; predicted +2.5-3% -> KEPT). Young live: 712.9K vs 709.9K (+0.4%; training-heavy). NH_FRONT_THREADS=1024 (front kernel 1024-thread blocks): exact (0/37) but forward unchanged (257-258 us) and SPS 623.5/621.8K (-0.8%); with branch 630.9/628.0/626.9K (below branch alone) -> REJECTED. Young live both: 693.1K, exact.
+[05:08:22] PHASE 2n DONE (sched_v73b, 2 slots + lag 2.0 + NH_FWD_BRANCH=1, learner SM count): all 128 SMs 638.8/637.5K (638.2K) | 112 643.6/639.6K (641.6K, +0.5%) | 104 641.8/638.7K (640.3K) | 96 641.3/636.0K (638.7K). With the shorter forward, learner confinement is within noise to +0.5% (was +1.7%) and still costs -3.4% on young runs -> DROPPED from the default. NIGHT CONFIG now = best stack + 2 slots + lag 2.0 + NH_FWD_BRANCH=1 (~638K mature, ~713K young; exact). Learner on 112 SMs stays a mature-only option (+0.5%).
+[05:22:16] PHASE 2p (sched_v74d, base = 2 slots + lag 2.0 + NH_FWD_BRANCH=1, all SMs): NH_DEC_BRANCH=1 (decoder q GEMM+rownorm / k GEMM on side streams) + NH_PRE_BRANCH=1 (sched_pre_kernel overlaps the encoder, joined before the projection) + NH_SAMPLER_PAR=1 (sampler: row staged in smem by the warp, cumsum exps in parallel, same op order): EXACT together (LIVE_PROOF 0/37 vs k_base_1; young live 709.7K), forward 236 -> 213 us (predicted -23 us), mature SPS 643.5/642.4/646.6K vs 636.1/636.8/636.8K = 644.2 vs 636.6K (+1.2%; predicted +1.3%) -> KEPT. Night config = 2 slots + lag 2.0 + NH_FWD_BRANCH + NH_DEC_BRANCH + NH_PRE_BRANCH + NH_SAMPLER_PAR. Single-flag arms running.
+[05:25:51] PHASE 2p singles: NH_SAMPLER_PAR alone 639.9K (+0.5%), NH_DEC_BRANCH+NH_PRE_BRANCH alone 638.7K (+0.3%, forward 224 us) vs branch-only 636.6K; combined 644.2K (+1.2%). v75p built (front-kernel stage profiler, NH_FRONT_PROF); 2r running. Queued: build v76s -> 2s (NH_FRONT_SPREAD: front stage loops start at different threads + message pool with 8 gathers in flight; exact by construction) -> 2q (env) -> final bench.
+[05:28:43] PHASE 2r DONE (sched_v75p): nh_front_kernel stage shares of block cycles (stamps + __syncthreads between stages, 256 threads): msgpool 14.2%, labtok 13.9%, terrain 12.7%, inv decode 12.3%, inv gather 9.9%, doorstep+identity 9.0% (single-thread serial), decode 6.2%, bl 5.5%, spkey 5.3%, pass 5.1%, locgather 3.3%, idrows+crop 1.5%, msgids 1.0%. In the real kernel stage-1 loops all start at thread 0, so threads 0-54 carry inv+labtok+bl+msgids+spkey+doorstep+identity in sequence (~53% of the serialized time) -> NH_FRONT_SPREAD targets that chain + the msg pool. Sanity: v75p night config 646.9K (prof off; profiled run 648.0K).
+[05:46:24] PHASE 2s DONE (sched_v76s): NH_FRONT_SPREAD=1 (front stage loops start at different threads, identity off thread 0, message pool 8 gathers in flight): EXACT at 1024 and 256 threads (LIVE_PROOF 0/37 each). Serialized stage cycles 70.6G -> 42.1G (-40%; msg pool -58%), but the real kernel already overlapped its stages: forward 214 -> 208 us only. Mature SPS: base 646.9/644.3/643.9K (645.0K) | spread 1024 646.6/646.9K (+0.3%) | spread 256 649.8/645.4K (+0.4%); young: 1024 -1.0%, 256 -0.2%. Predicted ~+0.7%; measured gain inside the noise -> NOT ADOPTED (kept in source as an opt-in). Starting 2q (env-only prefetch thresholds + window 150) on the night config.
+[06:03:20] PHASE 2q DONE (sched_v74d, night config): base 644.1/639.7/644.3K (642.7K) | prefetch 16 rows / 25 us 646.9/645.5K (646.2K, +0.5%; streamed 89% -> 94%, forward 220 -> 212 us) | 8 rows / 15 us 642.1/645.2K (+0.15%) | window 150 us 631.9/639.1K (-1.1%). ADOPTED prefetch 16/25 (scheduling only, exact). Night config += PUF_SCHED_PREFETCH=16 PUF_SCHED_PREFETCH_US=25. 2t (zero-copy inputs/actions) next.
+[06:19:32] PHASE 2t DONE (sched_v77z, night config incl. prefetch 16/25): PUF_SCHED_ZC_SMALL + ZC_POP + ZC_ACT exact together (LIVE_PROOF 0/37) but forward 211 -> 232 us (a kernel reading pinned host memory pays a PCIe round trip per read: slower than the copy engine it bypasses); SPS base 646.6/644.3/646.1K (645.7K) vs all three 644.5/644.0/644.4K (644.3K, -0.2%); ZC_SMALL alone 645.7K, ZC_ACT alone 646.4K (both flat). REJECTED (left in source as opt-ins). Final paired bench (p5) starting: exact base | start-of-night stack | night config.
+[06:34:55] PHASE 5 DONE (final paired bench, sched_v77z, champion replay, frozen 1.1M, 2048 agents x h512, mb 4096, interleaved): exact base (no BEST) 550.9/550.4K (550.7K) | start-of-night stack (prefetch 32 + fused pooling + fused entity backward + window 200; 4 slots) 606.8/606.3/601.0K (604.7K) | NIGHT CONFIG (stack + 2 slots + lag 2.0 + NH_FWD_BRANCH + NH_DEC_BRANCH + NH_PRE_BRANCH + NH_SAMPLER_PAR + prefetch 16/25us) 647.0/642.8/643.5K (644.4K) = +6.6% over start of night, +17.0% over exact base. All night changes exact (LIVE_PROOF 0/37 each); young live ~710K, no regression. Handoff patch: handoff/sched_overnight_20261018.patch (full source_cs vs source diff, dry-run applies). Next: 2u (early action return).
+[06:47:30] PHASE 2u DONE (sched_v78e): PUF_SCHED_EARLY_ACT (action D2H + external event inside the slot graph before the post kernel; slot streams synced at segment end): exact (LIVE_PROOF 0/37) but SPS 647.3/646.9/645.9K (646.7K) vs base 649.3/649.9/644.4K (647.9K) = -0.2% -> REJECTED (opt-in left in source). 2v (knobs + round-trip price at the new operating point) running.
+[07:04:15] PHASE 2v DONE (sched_v78e, night config): base 646.2/644.0/645.5K (645.2K) | hot cap 10 645.0K, cap 8 648.0K (+0.4%, 1 run, noise) | lag 1.5 640.5K, lag 2.5 646.9K (+0.3%, noise) -> no knob change. Round-trip price at the new operating point (forward ~215 us, rt_ewma ~311 us, borrow 22.7%): +50 us 623.7K (-3.3%), +100 us 612.8K (-5.0%); was -3.5/-6.3% at the old point -> a shorter forward is still worth ~5-7% per 100 us. 2w (cluster borrowing, adaptive cap) running.
+[07:14:39] LANDMINE (bench harness): ovlib.sh inserted per-arm env at PUF_SCHED_ZERO_COPY, but the w64.sh template sets PUF_SCHED_HOT_CAP=12 PUF_SCHED_PWEIGHT=1.25 AFTER that point, so every hot-cap arm tonight (2 cap 8/16, 2l cap 16/20, 2v cap 8/10, 2w adaptive) and the phase-2 pweight 1.5 arm silently ran the defaults (cap_mean=12.0 in their logs). Their 'flat' results are baseline repeats, not evidence. Fixed in ovlib.sh (template pair removed, defaults moved into C ahead of the overrides; verified on a generated script). Proper re-test queued as 2y after 2x. Other overrides (slots, lag, window, prefetch, green, NH_*) were effective (they precede or follow correctly).
+[07:17:16] PHASE 2w DONE (sched_v78e, night config): base 647.3/646.7/644.2K (646.1K) | PUF_SCHED_CLUSTER=1 (same-L2-cluster borrow preference) 651.4/648.0K (649.7K, +0.6%; borrow 22.0/21.4% -> 17.5/21.6%) | adaptive-cap arms (643.0-647.9K) invalid: template HOT_CAP=12 won (see landmine). Cluster repeats + effective cap/pweight arms in 2y after the 2x certificate.
+[07:25:39] PHASE 2x DONE (sched_v78e, 150-epoch live from-scratch h512 runs, 157M steps, seed 901): night config vs base stack (BEST + 2 slots + lag 2.0): LIVE_PROOF 0/150 epoch diffs = EXACT over the whole run (episodes ending/restarting, mean turn rising to 8.9K). SPS base vs night: epochs 10-49 707.3 vs 710.8K (+0.5%), 50-99 698.2 vs 703.1K (+0.7%), 100-148 673.7 vs 688.9K (+2.3%): the forward-latency gains grow as games mature (champion-replay mature bench: +6.6% vs start of night incl. slots/lag).
+[07:44:06] PHASE 2y DONE (sched_v78e, night config, overrides now effective): base 644.3/638.9/642.5K (641.9K) | CLUSTER 649.5/648.6K (2w+2y four runs 649.4K vs bases 644.0K: +0.8%) | hot cap 8 635.7K (borrow 42%) | cap 16 649.5K (+1.2%, borrow 9.8%, own steps slightly colder) | pweight 1.0 632.8K (-1.4%), 1.5 644.8K (+0.5%, noise) | adaptive cap (HOT_CAP=0) 608.2K (-5.3%). The hot cap was never really tested before tonight (env-order landmine). 2z: cap 16/20/24 + cap16+cluster with repeats.
+[08:02:43] PHASE 2z DONE (sched_v78e, night config): base 646.4/645.4/644.2K (645.3K) | hot cap 16 652.8/650.5K (+ 2y 649.5: 650.9K, +0.9-1.4% vs bases) | cap 16 + cluster 647.0/650.8K (648.9K: no stacking) | cap 20 636.2/634.4K (-1.6%) | cap 24 607.8K (-5.8%). Curve: cap 8 too few games in flight (borrow 42%), 16 best (borrow ~10%), 20+ too many (own games go cold). ADOPTED PUF_SCHED_HOT_CAP=16 (scheduling only, exact). Final bench 5b (start of night | night | night + cap 16) running.
+[08:20:22] PHASE 5b DONE (final paired bench, sched_v78e, champion replay, frozen 1.1M, 2048 x h512, mb 4096, interleaved): start of night 603.3/604.6/606.5K (604.8K) | night config 644.4/643.8K (644.1K) | FINAL = night + PUF_SCHED_HOT_CAP=16: 650.5/649.5/653.1/646.3K (649.9K) = +7.5% over start of night, +18.0% over exact base (550.7K). Phase 6 (live certificate of the final config) running.
+[08:20:56] PHASE 6 DONE: complete final config (night + PUF_SCHED_HOT_CAP=16) live from scratch, LIVE_PROOF 0/37 vs k_base_1 = EXACT. Overnight loop CLOSED (all phases done; MORNING.md final).
+[08:48:30] PHASE 7/7b DONE (ceiling of forward / round-trip work, final config, replay bench takes corpus actions so the forward can be mocked): real forward 649.8/646.1K (648.0K, forward 219 us) | mock near-zero forward (1 tiny kernel; forward_us still 94 = copies+launch+D2H+poll) hot set 16: 687.5/684.8K (686.2K, +5.9%) | +hot set 12 692.5K, 10 691.4K, 8 677.6K | +window 100 698.7K, 50 692.2K | window 50 + hot set 10 706.2K (+9.0%). Long mock kernels (30k-110k iters) occupy every SM and slow training -> invalid as latency emulators. => The whole GPU side of the forward (kernels) is worth <= ~6-7%, and with the scheduler re-tuned (shorter window, smaller hot set) the round-trip lever tops out near +9% over today. Step-cost price (phase 8) next.
+[08:58:33] PHASE 8 DONE (sched_v79s = v78e + PUF_SCHED_STEP_SPIN_US busy-wait counted as step time; final config): base 648.7/647.5K (648.1K) | +2 us/step 634.5K (-2.1%) | +4 us 613.2K (-5.4%) | +8 us 568.6K (-12.3%). ~1.0-1.5% SPS per us of average step (avg step ~32 us over P+E workers), i.e. a 10% cheaper step is worth ~+3.5-5%, and unlike the round trip this lever is not capped until training (~25% headroom: training alone ~1.18 s of the 1.62 s epoch) becomes the wall. Plumbing trace (phase 9) running.
+[12:33:38] FIX 1 (engine pk_inv = pk_lg + inventory_ vector skipped when inv_strs unbound): EXACT (replay gates comp eb8b0ad16460389b + champ 2b81b3ae77721749 SAME; live proof 0/37). Single core flat (49.0/49.4K vs 49.3/49.6K). Box rt450 552.7K vs 551.9K (+0.15%), rt0 932 vs 943K. Trainer (final config, mature bench): 653.6/652.6/656.1K (654.1K) vs 649.6/648.5/650.1K (649.4K) = +0.7%, consistent. Predicted +4-5% from L3-miss shares -> below half: NOT KEPT by the rule (available as an exact +0.7% patch). Why: the miss-count map (7.3% of L3 misses in the vector destruction) overstated cost; contiguous streaming misses overlap. Cycle map (memmap_cycles_rt450.txt): cold step +62K cycles (89K -> 151K, +70%): monster movement ~36% (m_move_fast 23%), fill_obs inventory-state walk ~11%, display/vision ~8%, tty/cmd ~5%, RNG 2.5%, inventory vector 1.4%.
+2026-10-18 invpf (inventory hint + prefetch before the context switch, pk_invpf): exact (3 replay gates SAME, live proof 0/37).
+  box +0.85% (pf1 559.1K vs inv 554.4K, 3 reps); trainer h512/2048 mature: inv 652.9/650.2/651.1 (mean 651.4K), pf1 656.1/646.8/648.9 (mean 650.6K) = -0.1%, null.
+  Not kept. Overlapping the inventory misses is worth <1%; an array mirror of the lists would buy the same overlap, so it will not pay either. Remaining inventory lever = less work (cache inv_state on a change signal).

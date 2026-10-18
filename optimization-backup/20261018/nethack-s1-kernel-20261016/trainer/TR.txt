@@ -1,0 +1,65 @@
+[t32] inference streams 4 forwards 2771 kernels/forward 39
+[t32] per forward (median us): span   393.8 kernel-busy   328.7 gaps    61.8 launch->first-kernel   216.4
+[t32]   Kernel2                                          n  36023 median     4.1 us  share  20.3%
+[t32]   nh_front_kernel                                  n   2771 median    54.1 us  share  15.9%
+[t32]   entity_fused                                     n  11084 median     7.6 us  share  12.8%
+[t32]   ampere_bf16_s16816gemm_bf16_64x64_ldg8_f2f_stage n   5542 median    15.1 us  share   9.4%
+[t32]   sched_post_kernel                                n   2771 median    27.1 us  share   8.0%
+[t32]   nh_ptr3_cos_kernel                               n   2771 median    21.8 us  share   6.5%
+[t32]   sample_logits_heads                              n   2771 median    20.4 us  share   5.9%
+[t32]   splitKreduce_kernel                              n   8313 median     4.5 us  share   4.6%
+[t32]   mingru_gate                                      n  11084 median     2.0 us  share   3.2%
+[t32]   nh_concat_kernel                                 n   2771 median     8.9 us  share   2.8%
+[t32]   nh_min_sgate_kernel                              n   5542 median     3.3 us  share   2.1%
+[t32]   nh_dec_assemble_kernel                           n   2771 median     6.4 us  share   2.1%
+[t32]   cast                                             n   2771 median     6.0 us  share   1.9%
+[t32]   sched_pre_kernel                                 n   2771 median     5.6 us  share   1.8%
+[sync32] inference streams 4 forwards 2420 kernels/forward 39
+[sync32] per forward (median us): span   255.0 kernel-busy   246.7 gaps     8.3 launch->first-kernel   184.7
+[sync32]   nh_front_kernel                                  n   2420 median    47.0 us  share  18.7%
+[sync32]   Kernel2                                          n  31460 median     2.6 us  share  17.2%
+[sync32]   entity_fused                                     n   9680 median     5.9 us  share  14.9%
+[sync32]   ampere_bf16_s16816gemm_bf16_64x64_ldg8_f2f_stage n   4840 median    12.1 us  share   9.8%
+[sync32]   sched_post_kernel                                n   2420 median    22.9 us  share   9.2%
+[sync32]   nh_ptr3_cos_kernel                               n   2420 median    20.8 us  share   8.4%
+[sync32]   sample_logits_heads                              n   2420 median     9.1 us  share   3.8%
+[sync32]   splitKreduce_kernel                              n   7260 median     3.3 us  share   3.4%
+[sync32]   nh_concat_kernel                                 n   2420 median     7.6 us  share   3.1%
+[sync32]   mingru_gate                                      n   9680 median     1.4 us  share   2.3%
+[sync32]   nh_dec_assemble_kernel                           n   2420 median     5.0 us  share   2.0%
+[sync32]   sched_pre_kernel                                 n   2420 median     4.9 us  share   2.0%
+[sync32]   nh_min_sgate_kernel                              n   4840 median     3.1 us  share   1.7%
+[sync32]   cast                                             n   2420 median     4.0 us  share   1.6%
+[shared] inference streams 4 forwards 2573 kernels/forward 39
+[shared] per forward (median us): span   242.5 kernel-busy   221.3 gaps    18.6 launch->first-kernel   232.2
+[shared]   Kernel2                                          n  33449 median     3.8 us  share  27.5%
+[shared]   nh_front_kernel                                  n   2573 median    32.6 us  share  13.5%
+[shared]   entity_fused                                     n  10292 median     5.5 us  share  11.8%
+[shared]   sample_logits_heads                              n   2573 median    16.7 us  share   7.7%
+[shared]   ampere_bf16_s16816gemm_bf16_64x64_ldg8_f2f_stage n   5146 median     6.5 us  share   6.1%
+[shared]   mingru_gate                                      n  10292 median     2.0 us  share   5.7%
+[shared]   splitKreduce_kernel                              n   7719 median     2.9 us  share   5.2%
+[shared]   sched_post_kernel                                n   2573 median     8.7 us  share   4.1%
+[shared]   nh_min_sgate_kernel                              n   5146 median     3.4 us  share   3.7%
+[shared]   nh_ptr3_cos_kernel                               n   2573 median     7.1 us  share   3.3%
+[shared]   sched_pre_kernel                                 n   2573 median     4.4 us  share   2.7%
+[shared]   nh_concat_kernel                                 n   2573 median     4.0 us  share   2.1%
+[shared]   nh_dec_assemble_kernel                           n   2573 median     3.2 us  share   1.9%
+[shared]   cast                                             n   2573 median     3.1 us  share   1.6%
+[sync128] inference streams 4 forwards 2290 kernels/forward 39
+[sync128] per forward (median us): span   137.4 kernel-busy   131.5 gaps     6.0 launch->first-kernel   193.7
+[sync128]   Kernel2                                          n  29770 median     2.2 us  share  22.6%
+[sync128]   nh_front_kernel                                  n   2290 median    27.2 us  share  20.5%
+[sync128]   entity_fused                                     n   9160 median     3.1 us  share  12.2%
+[sync128]   ampere_bf16_s16816gemm_bf16_64x64_ldg8_f2f_stage n   4580 median     4.3 us  share   6.6%
+[sync128]   sample_logits_heads                              n   2290 median     7.6 us  share   5.8%
+[sync128]   sched_post_kernel                                n   2290 median     6.8 us  share   5.2%
+[sync128]   nh_ptr3_cos_kernel                               n   2290 median     6.3 us  share   4.8%
+[sync128]   mingru_gate                                      n   9160 median     1.2 us  share   3.8%
+[sync128]   splitKreduce_kernel                              n   6870 median     1.6 us  share   3.7%
+[sync128]   nh_min_sgate_kernel                              n   4580 median     3.1 us  share   3.2%
+[sync128]   sched_pre_kernel                                 n   2290 median     3.8 us  share   2.9%
+[sync128]   nh_concat_kernel                                 n   2290 median     3.2 us  share   2.4%
+[sync128]   nh_dec_assemble_kernel                           n   2290 median     2.5 us  share   1.9%
+[sync128]   cast                                             n   2290 median     2.2 us  share   1.6%
+TR_DONE

@@ -1,0 +1,28 @@
+m5verify: SPS 474.9K hashes 150/150 first diff none
+   bytes_per_row=0 full_row=5568 verify_bad_rows=0
+m3_r1: SPS 625.5K hashes 150/150 first diff none
+m5w300_r1: SPS 563.3K hashes 150/150 first diff none
+   bytes_per_row=0 full_row=5568 verify_bad_rows=0
+m5w150_r1: SPS 481.4K hashes 150/150 first diff none
+   bytes_per_row=0 full_row=5568 verify_bad_rows=0
+m3_r2: SPS 624.7K hashes 150/150 first diff none
+m5w300_r2: SPS 562.8K hashes 150/150 first diff none
+   bytes_per_row=0 full_row=5568 verify_bad_rows=0
+m5w150_r2: SPS 480.5K hashes 150/150 first diff none
+   bytes_per_row=0 full_row=5568 verify_bad_rows=0
+m3_r3: SPS 624.5K hashes 150/150 first diff none
+m5w300_r3: SPS 563.0K hashes 150/150 first diff none
+   bytes_per_row=0 full_row=5568 verify_bad_rows=0
+m5w150_r3: SPS 481.6K hashes 150/150 first diff none
+   bytes_per_row=0 full_row=5568 verify_bad_rows=0
+m5w300_trace: SPS 563.2K hashes 150/150 first diff none
+   dur_ms=462.6 per_worker_ms: step=317.0 stage=14.9 idle=115.4 other=15.2 | P step=316.0 idle=119.6 | E step=317.6 idle=113.4
+   P own 21.7 us (40019) borrowed 25.5 us (65263) | E own 29.2 us (76231) borrowed 35.4 us (80631) | per_worker_ms lockwait=0.7 idle_tail=100.5 crit=0
+   dur_ms=462.6 per_game_ms: ring=21.5 fwd=70.5 ready=149.1 step=3.7 tail_idle=217.8 | finish_ms first=105.3 p10=116.2 median=231.2 p90=351.9 last=377.7
+   bytes_per_row=0 full_row=5568 verify_bad_rows=0
+m5w150_trace: SPS 480.9K hashes 150/150 first diff none
+   dur_ms=540.9 per_worker_ms: step=312.4 stage=14.4 idle=192.9 other=21.1 | P step=311.4 idle=199.1 | E step=312.9 idle=189.9
+   P own 21.8 us (39590) borrowed 24.9 us (65358) | E own 28.8 us (77019) borrowed 34.8 us (80177) | per_worker_ms lockwait=0.7 idle_tail=181.0 crit=0
+   dur_ms=540.9 per_game_ms: ring=13.0 fwd=79.0 ready=142.8 step=3.7 tail_idle=302.4 | finish_ms first=105.1 p10=111.9 median=224.9 p90=343.1 last=377.6
+   bytes_per_row=0 full_row=5568 verify_bad_rows=0
+V34_DONE

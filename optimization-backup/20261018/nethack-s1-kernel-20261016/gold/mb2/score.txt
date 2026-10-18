@@ -1,0 +1,145 @@
+== mb2: fast moves in the callgrind window 3782548, 115.4 per step
+phase                                instr/fast move  cycles %  misp/step  dsb/step  l1i/step
+elig                                            96.6      2.28       11.4         -         -
+dispatch                                       226.5      4.47       57.5         -         -
+entry                                          188.6      4.93       52.0         -         -
+search                                         238.6      6.05       53.7         -         -
+window+selection                               236.5      8.66      130.5         -         -
+execution                                       36.7      0.79       12.0         -         -
+post-move                                      199.2      5.50       66.5         -         -
+slow path                                      156.7      6.95       93.9         -         -
+movemon                                        173.2      4.34       47.1         -         -
+upkeep (mcalcdistress, mcalcmove)              236.6      6.47       53.7         -         -
+RNG refill                                     102.2      4.45        2.1         -         -
+monster subsystem total                       1891.4     54.89      580.6
+  whole step cycles: 120392 per step
+  whole step misp: 1229 per step
+top lines by mispredicts per step (instr per fast move, cycles %):
+   1190 entry             misp   11.4  instr   23.7  cyc  0.65%  if ((!should_see) & ((uwep && uwep->oartifact == ART_EXCALIBUR) | ((spw & SPW_HASEYES) != 
+   1525 window+selection  misp   10.5  instr    3.8  cyc  0.42%  for (c = cand; c; c &= c - 1) { int bt = __builtin_ctz(c), r = rn2(++k); best = r ? best :
+   1577 window+selection  misp    8.0  instr    9.4  cyc  0.91%  if (rn2(4 * (cnt - jh))) { v &= ~bb; break; }
+   1467 window+selection  misp    7.2  instr    3.1  cyc  0.22%  dm = NH_TILE(omx - 1 + b / 3, omy - 1 + b % 3).rmflags;
+   1824 execution         misp    7.1  instr   10.5  cyc  0.25%  remove_monster(omx, omy);
+   1186 entry             misp    6.7  instr    2.2  cyc  0.43%  if ((lepgold = findgold(mtmp->minvent))
+   1963 post-move         misp    6.7  instr   50.3  cyc  1.14%  nh_newsym_moved_far(mtmp->mx, mtmp->my);
+   2670 slow path         misp    6.3  instr    4.4  cyc  0.34%  otmp = nh_fobj_next(&cursor, otmp, lmx, oomx, lmy, oomy)) {
+   1583 window+selection  misp    6.1  instr    2.7  cyc  0.17%  __m128i Y = _mm_add_epi16(_mm_set1_epi16((short) (omy - 1 - gy)), _mm_load_si128((const __
+   1216 entry             misp    5.9  instr    4.5  cyc  0.41%  load100 = curr_mon_load(mtmp) * 100;
+   1574 window+selection  misp    5.5  instr    1.3  cyc  0.13%  while (hits) {
+   1438 window+selection  misp    5.5  instr   22.9  cyc  0.33%  unsigned long long bd = nh_move_neighbours2(nh_move_pair(&cols[0], 1), nh_move_pair(&cols[
+   1533 window+selection  misp    5.3  instr    5.5  cyc  0.27%  D = _mm_sub_epi8(_mm_cvtsi64_si128((long long) mt), _mm_set1_epi16((short) ((((omy - 1) & 
+   2148 dispatch          misp    5.0  instr   11.0  cyc  0.21%  if (dist2(mtmp->mx, mtmp->my, mtmp->mux, mtmp->muy) > (BOLT_LIM * BOLT_LIM)) {
+   1486 window+selection  misp    5.0  instr    2.5  cyc  0.22%  if (odm || (isdoor && (NH_TILE(omx - 1 + b / 3, omy - 1 + b % 3).rmflags & ~D_BROKEN)) || 
+   1836 post-move         misp    4.8  instr    5.6  cyc  0.26%  boolean canseeit = cansee(mtmp->mx, mtmp->my);
+    987 elig              misp    4.4  instr   17.1  cyc  0.28%  int ddx = abs(m->mx - u.ux), ddy = abs(m->my - u.uy); /* v2.3d: all terms pure, combined w
+   1448 window+selection  misp    4.2  instr    7.5  cyc  0.28%  plain = !bad && !((((cols[1].special & ~(cols[1].door & dmask)) | cols[1].gas) >> omy) & 1
+   1637 window+selection  misp    4.0  instr    0.6  cyc  0.15%  can_unlock = (can_open && monhaskey(mtmp, TRUE));
+   1611 window+selection  misp    3.8  instr    4.6  cyc  0.41%  nix = (xchar) (omx - 1 + best / 3);
+   1055 search            misp    3.4  instr    5.5  cyc  0.19%  int rno = NH_TILE(x, y).roomno;
+   1851 post-move         misp    3.2  instr    6.6  cyc  0.17%  if (!unlock_known && IS_DOOR(TYP_AT(mtmp->mx, mtmp->my))) { can_unlock = (can_open && monh
+   1658 window+selection  misp    3.2  instr    1.0  cyc  0.08%  cbit[chi] = 3 * (poss[chi].x - omx + 1) + (poss[chi].y - omy + 1);
+   2177 dispatch          misp    3.2  instr    6.1  cyc  0.17%  ? nh_find_offensive_none() : find_offensive(mtmp)))) /* fo */
+   2311 search            misp    3.0  instr   11.3  cyc  0.51%  if (!(nh_objcat(o) & mm)) continue;
+   1220 entry             misp    3.0  instr    2.0  cyc  0.10%  likeobjs = ((spw & SPW_LIKEOBJS) && load100 < 75 * ml);
+   1672 window+selection  misp    2.9  instr    4.2  cyc  0.15%  unsigned int pb = nh_move_position_bit(omx, omy, mtmp->mtrack[j].x, mtmp->mtrack[j].y) & (
+   1337 search            misp    2.9  instr    1.8  cyc  0.09%  } else for (mt2_i = 0; mt2_i < mt2_n; mt2_i++) {
+   1746 window+selection  misp    2.7  instr    0.6  cyc  0.08%  if (rn2(4 * (cnt - j)))
+   1854 post-move         misp    2.7  instr    0.4  cyc  0.04%  && !SPWQ(ptr, SPW_PASSWALL, passes_walls(ptr)) /* doesn't need to open doors */
+   2211 dispatch          misp    2.7  instr    8.0  cyc  0.14%  }
+   1482 window+selection  misp    2.7  instr    0.5  cyc  0.06%  int odm = origin_door ? (NH_TILE(omx, omy).rmflags & ~D_BROKEN) : 0;
+   1586 window+selection  misp    2.5  instr    1.9  cyc  0.10%  unsigned int lm = (v & 0xFU) | ((v >> 1) & 0xF0U);
+   1493 window+selection  misp    2.5  instr   11.3  cyc  0.19%  unsigned int worm_n = (((O >> 1) & 0x41U) | ((O << 1) & 0x104U)) & (((O >> 3) & 0x5U) | ((
+   2043 dispatch          misp    2.5  instr    5.0  cyc  0.07%  if (head_engr) /* wipe_engr_at() is a no-op without an engraving on the level */
+   2493 slow path         misp    2.5  instr    2.4  cyc  0.26%  ((can_open && monhaskey(mtmp, TRUE)) || mtmp->iswiz || SPWQ(ptr, SPW_RIDER, is_rider(ptr))
+   1241 search            misp    2.3  instr    3.7  cyc  0.10%  minr = 1;
+   1047 entry             misp    2.3  instr   14.9  cyc  0.80%  int dx = m->mux - m->mx, dy = m->muy - m->my, ax = abs(dx), ay = abs(dy);
+   2819 slow path         misp    2.3  instr    4.7  cyc  0.18%  should_displace(mtmp, poss, info, cnt, gx, gy);
+   2835 slow path         misp    2.3  instr    0.9  cyc  0.06%  hits |= (unsigned int) ((j < jcnt) & (nx == mtrk[j].x) & (ny == mtrk[j].y)) << j;
+top lines by instructions per fast move (self, or a callee called from the line):
+   1963 post-move            50.3                               nh_newsym_moved_far(mtmp->mx, mtmp->my);
+   1841 post-move            45.3                               nh_newsym_moved_far(omx, omy); /* update the old position */
+   1190 entry                23.7                               if ((!should_see) & ((uwep && uwep->oartifact == ART_EXCALIBUR) | ((spw & SPW_HA
+   1438 window+selection     22.9                               unsigned long long bd = nh_move_neighbours2(nh_move_pair(&cols[0], 1), nh_move_p
+   1456 window+selection     19.8                               unsigned long long nw = nh_move_neighbours2(nh_move_pair(&cols[0], 0), nh_move_p
+   2299 search               18.5                               cols |= (unsigned int) (b != 0) << (x - lx);
+   1449 window+selection     18.0                               && distmin(omx, omy, mtmp->mux, mtmp->muy) > 1; /* k4: distmin to the hero > 1 s
+    987 elig                 17.1                               int ddx = abs(m->mx - u.ux), ddy = abs(m->my - u.uy); /* v2.3d: all terms pure, 
+   3252 dispatch             15.6                               if (mx == u.ux && my == u.uy)
+   1047 entry                14.9                               int dx = m->mux - m->mx, dy = m->muy - m->my, ax = abs(dx), ay = abs(dy);
+   1236 search               14.1                               if (distmin(mtmp->mux, mtmp->muy, omx, omy) < SQSRCHRADIUS
+    988 elig                 14.0                               return mt2_status_ok(m) & (m != u.ustuck) & !(nh_spw[m->mnum] & SPW_MT2_NOFAST) 
+   2297 search               13.3                               unsigned int b = (~(unsigned int) _mm_movemask_epi8(_mm_cmpeq_epi8(v, z))) & rma
+    420 elig                 12.2                               {
+   2128 dispatch             12.0                               if (dist2(mtmp->mx, mtmp->my, u.ux, u.uy) <= 49
+   1492 window+selection     11.3                               unsigned int squeeze_n = (((R >> 1) & 0x41U) | ((R << 1) & 0x104U)) & (((R >> 3)
+   1493 window+selection     11.3                               unsigned int worm_n = (((O >> 1) & 0x41U) | ((O << 1) & 0x104U)) & (((O >> 3) & 
+   2295 search               11.3                               for (x = lx; x <= hx; x++) { /* v2.3a: cells whose category byte meets mm, one c
+   2311 search               11.3                               if (!(nh_objcat(o) & mm)) continue;
+   2046 dispatch             11.0                               if (dist2(mtmp->mx, mtmp->my, mtmp->mux, mtmp->muy) > (BOLT_LIM * BOLT_LIM)) { /
+    989 elig                 11.0                               & ((ddx > ddy ? ddx : ddy) > 1);
+   2148 dispatch             11.0                               if (dist2(mtmp->mx, mtmp->my, mtmp->mux, mtmp->muy) > (BOLT_LIM * BOLT_LIM)) {
+   1824 execution            10.5                               remove_monster(omx, omy);
+   1048 entry                10.2                               return ((dx | dy) != 0) & ((dx == 0) | (dy == 0) | (ax == ay)) & ((ax > ay ? ax 
+   2175 dispatch             10.2                               if (!nearby && (SPWQ(mdat, SPW_RANGED, ranged_attk(mdat))
+   1199 entry                10.2                               if ((!mtmp->mpeaceful || !rn2(10)) && !Is_rogue_level(&u.uz)) { /* the draw prec
+   1149 entry                10.0                               int omx = mtmp->mx, omy = mtmp->my;
+   1577 window+selection      9.4                               if (rn2(4 * (cnt - jh))) { v &= ~bb; break; }
+   3247 dispatch              9.3                               if (mtmp->mtame || mtmp == u.ustuck)
+   2032 post-move             9.0                               }
+   2020 post-move             8.8                               if (SPWQ(ptr, SPW_HIDESUNDER, hides_under(ptr)) || ptr->mlet == S_EEL) {
+   2038 dispatch              8.0                               {
+   2211 dispatch              8.0                               }
+   1134 entry                 8.0                               {
+   1240 search                7.6                               if (!mtmp->mpeaceful && SPWQ(ptr, SPW_MERC, is_mercenary(ptr)))
+   1448 window+selection      7.5                               plain = !bad && !((((cols[1].special & ~(cols[1].door & dmask)) | cols[1].gas) >
+    436 elig                  7.3                               if (nh_mt2_fast && mt2_eligible(mtmp))
+   2053 dispatch              7.3                               if (dist2(mtmp->mx, mtmp->my, mtmp->mux, mtmp->muy) <= 36) {
+   1842 post-move             7.3                               if (NH_SUMMARY(mtmp->mx, mtmp->my).move_trap_present) { /* mintrap() without a t
+   1826 execution             7.2                               NH_SET_MON(nix, niy, mtmp);
+PRECISE (PEBS) branch misses: 1239 per step; by phase: window+selection 149.4, slow path 111.0, entry 63.8, search 55.8, movemon 55.4, dispatch 52.1, upkeep (mcalcdistress, mcalcmove) 48.8, post-move 41.5, elig 19.6, RNG refill 2.3, execution 0.8
+top mispredicting branches (innermost source line of the branch itself):
+    31.7  window+selection  monmove.c:1559               while (th) {
+    16.2  slow path         mon.c:2105                   
+    15.6  window+selection  monmove.c:1522               if (cand && !k4a) { /* the original reservoir: one draw per candidate, in candidate order 
+    14.6  elig              monmove.c:436                if (nh_mt2_fast && mt2_eligible(mtmp))
+    13.8  upkeep (mcalcdistress, mcalcmove) mon.c:788                    
+    13.3  entry             monmove.c:1184               if (((spw & SPW_LEPRECHAUN) != 0) & (appr == 1)) { /* mb */
+    12.9  window+selection  monmove.c:1525               for (c = cand; c; c &= c - 1) { int bt = __builtin_ctz(c), r = rn2(++k); best = r ? best :
+    12.5  movemon           monmove.c:156                boolean already_saw_mon = ((occupation != 0) & (distu(x, y) <= (BOLT_LIM + 1) * (BOLT_LIM 
+    11.9  movemon           mon.c:1012                   
+    11.9  window+selection  monmove.c:1460               if (cand & door_n) {
+    11.7  None              nle.c:725                    
+    11.3  movemon           mon.c:901                    
+    10.8  window+selection  monmove.c:1527               if (cnt > 1) { /* track entries j < min(MTSZ, cnt - 1); on-track candidates draw in candid
+    10.2  dispatch          monmove.c:2175               if (!nearby && (SPWQ(mdat, SPW_RANGED, ranged_attk(mdat))
+     9.8  None              vision.c:912                 
+     8.7  None              vision.c:981                 
+     8.7  window+selection  monmove.c:1449               && distmin(omx, omy, mtmp->mux, mtmp->muy) > 1; /* k4: distmin to the hero > 1 since eligi
+     8.7  window+selection  monmove.c:1581               if (v & (v - 1)) { /* first minimum (approach) or last maximum (flee) of dist2 over the re
+     8.5  entry             monmove.c:1214               if ((spw & (SPW_LIKEGOLD | SPW_LIKEGEMS | SPW_LIKEOBJS | SPW_LIKEMAGIC | SPW_THROWSROCKS))
+     8.3  entry             mon.c:1347                   
+     8.1  movemon           mon.c:886                    
+     8.1  slow path         mon.c:2076                   
+     7.9  None              vision.c:898                 
+     7.7  search            monmove.c:2295               for (x = lx; x <= hx; x++) { /* v2.3a: cells whose category byte meets mm, one compare per
+     7.3  None              vision.c:913                 
+     7.3  entry             steal.c:83                   
+     6.5  dispatch          monmove.c:2176               || ((mtmp->mpeaceful || (nh_spw[mdat - mons] & (SPW_ANIMAL | SPW_MINDLESS | SPW_NOHANDS)))
+     6.3  search            monmove.c:2301               while (cols) {
+     6.3  None              display.c:1837               
+     6.0  window+selection  monmove.c:1483               while (dbits) {
+     5.8  None              weapon.c:481                 
+     5.4  window+selection  monmove.c:1486               if (odm || (isdoor && (NH_TILE(omx - 1 + b / 3, omy - 1 + b % 3).rmflags & ~D_BROKEN)) || 
+     5.4  window+selection  monmove.c:1741               if (appr != 0 && (trackmask & (1U << cbit[i]))) {
+     5.4  None              timeout.c:552                
+     5.2  post-move         monmove.c:1851               if (!unlock_known && IS_DOOR(TYP_AT(mtmp->mx, mtmp->my))) { can_unlock = (can_open && monh
+     5.0  slow path         mon.c:2094                   
+     5.0  window+selection  monmove.c:1478               if ((cand & 0x145U) & ((0U - (unsigned int) origin_door) | door_n)) { /* v2.3d: one test, 
+     5.0  elig              monmove.c:880                if (!nh_mt2_hero_valid) {
+     5.0  window+selection  monmove.c:1657               for (chi = 0; chi < cnt; chi++)
+     4.8  None              vision.c:2798                
+     4.8  post-move         monmove.c:1965               if (nh_move_obj_at(mtmp->mx, mtmp->my) && mtmp->mcanmove) {
+     4.6  post-move         display.c:1619               
+     4.6  None              vision.c:2800                
+     4.6  entry             monmove.c:1179               || mtmp->mpeaceful
+     4.6  None              display.c:1836               

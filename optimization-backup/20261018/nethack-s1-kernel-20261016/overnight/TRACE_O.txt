@@ -1,0 +1,16 @@
+[night_br] inference streams 2 forwards 16866 kernels/forward 27
+[night_br] per forward (median us): span   161.3 kernel-busy   149.5 gaps    11.4 launch->first-kernel    62.2
+[night_br]   Kernel2                                          n 151794 median     2.6 us  share  21.9%
+[night_br]   nh_front_kernel                                  n  16866 median    30.5 us  share  20.6%
+[night_br]   sample_logits_heads                              n  16866 median    16.4 us  share  12.5%
+[night_br]   entity_fused                                     n  16866 median    10.9 us  share   7.7%
+[night_br]   sched_post_kernel                                n  16866 median     7.5 us  share   5.3%
+[night_br]   ampere_bf16_s16816gemm_bf16_64x64_ldg8_f2f_stage n  16866 median     6.9 us  share   5.3%
+[night_br]   nh_ptr3_cos_kernel                               n  16866 median     6.9 us  share   5.2%
+[night_br]   mingru_gate                                      n  67464 median     1.4 us  share   5.2%
+[night_br]   splitKreduce_kernel                              n  33732 median     3.2 us  share   4.4%
+[night_br]   sched_pre_kernel                                 n  16866 median     4.1 us  share   3.4%
+[night_br]   nh_dec_assemble_kernel                           n  16866 median     3.0 us  share   2.6%
+[night_br]   cast                                             n  16866 median     2.7 us  share   2.4%
+[night_br]   zero_term_state                                  n  16866 median     1.6 us  share   1.4%
+[night_br]   nh_ptr_rownorm_kernel                            n  16866 median     1.4 us  share   1.2%

@@ -1,0 +1,142 @@
+subsystem                   instr/step  instr%  cycles%   misp%
+S1 monster turn                168,561   57.60    46.85   46.78
+packer (harness)                17,490    5.98     8.21   10.59
+obs (engine side)               16,855    5.76     7.38    5.76
+vision                          12,559    4.29     6.89   11.69
+S1 upkeep + moveloop            27,348    9.35     6.76    5.14
+other                            7,881    2.69     6.39    6.45
+RNG                             12,287    4.20     5.24    0.26
+display                         11,325    3.87     4.67    5.50
+hero turn                        5,686    1.94     3.25    3.28
+messages                         3,717    1.27     2.18    2.79
+timeouts / once per turn         5,197    1.78     1.55    1.64
+harness loop                       842    0.29     0.62    0.13
+TOTAL                          292,644
+
+[S1 monster turn]
+     95,042 instr/step   26.24% cyc   25.33% misp  m_move_fast
+     20,021 instr/step    4.70% cyc    4.55% misp  movemon
+     18,777 instr/step    3.39% cyc    4.68% misp  dochug_fast.lto_priv.0
+     13,724 instr/step    3.45% cyc    2.56% misp  dochug
+      4,621 instr/step    2.41% cyc    2.35% misp  m_move
+      3,688 instr/step    1.84% cyc    1.74% misp  mfndpos_masked.lto_priv.0
+      2,343 instr/step    0.59% cyc    0.54% misp  can_carry
+      2,278 instr/step    0.58% cyc    0.49% misp  find_offensive
+      1,507 instr/step    0.74% cyc    0.74% misp  select_rwep
+      1,312 instr/step    0.32% cyc    0.05% misp  monster_nearby
+        821 instr/step    0.35% cyc    0.61% misp  nh_fobj_next
+        701 instr/step    0.37% cyc    0.59% misp  find_misc
+        642 instr/step    0.25% cyc    0.31% misp  mattacku
+        433 instr/step    0.19% cyc    0.18% misp  nh_newsym_moved
+        430 instr/step    0.15% cyc    0.15% misp  onscary
+
+[S1 upkeep + moveloop]
+     18,925 instr/step    4.50% cyc    3.40% misp  moveloop
+      8,423 instr/step    2.26% cyc    1.74% misp  mcalcdistress
+
+[packer (harness)]
+     16,823 instr/step    7.42% cyc   10.08% misp  nethack_pack_obs
+        154 instr/step    0.46% cyc    0.05% misp  puf_step
+        139 instr/step    0.04% cyc    0.08% misp  nethack_reward
+        129 instr/step    0.05% cyc    0.08% misp  nethack_msg_is_prompt
+         82 instr/step    0.04% cyc    0.10% misp  nethack_track_cant_hold
+         71 instr/step    0.06% cyc    0.10% misp  nethack_item_use
+         49 instr/step    0.02% cyc    0.03% misp  nethack_msg_contains
+         45 instr/step    0.08% cyc    0.05% misp  nethack_tile_claim
+
+[obs (engine side)]
+      8,564 instr/step    3.13% cyc    2.23% misp  nethack_rl::NetHackRL::fill_obs(nle_observation*)
+      3,711 instr/step    1.94% cyc    0.82% misp  nethack_rl::NetHackRL::update_blstats()
+      2,834 instr/step    1.21% cyc    1.51% misp  nle_weight
+      1,238 instr/step    0.42% cyc    0.54% misp  nethack_rl::NetHackRL::update_inventory_method()
+        227 instr/step    0.10% cyc    0.05% misp  nethack_rl::NetHackRL::rl_putstr(int, int, char const*)
+         85 instr/step    0.09% cyc    0.08% misp  nle_shop_price
+         71 instr/step    0.05% cyc    0.05% misp  nle_step
+         50 instr/step    0.07% cyc    0.08% misp  nle_peaceful_at
+         39 instr/step    0.03% cyc    0.03% misp  nle_spells
+         36 instr/step    0.04% cyc    0.10% misp  nle_terrain_underfoot
+
+[vision]
+      7,771 instr/step    3.28% cyc    5.09% misp  vision_recalc
+      2,330 instr/step    1.83% cyc    3.10% misp  right_side
+      2,269 instr/step    1.69% cyc    3.43% misp  left_side
+        189 instr/step    0.06% cyc    0.08% misp  do_light_sources
+
+[RNG]
+     11,795 instr/step    5.07% cyc    0.23% misp  isaac64_update.lto_priv.0
+        491 instr/step    0.13% cyc    0.03% misp  isaac64_reseed
+
+[display]
+      4,953 instr/step    2.16% cyc    2.81% misp  newsym
+      3,538 instr/step    1.29% cyc    1.36% misp  flush_screen
+        815 instr/step    0.14% cyc    0.08% misp  status_initialize
+        785 instr/step    0.34% cyc    0.51% misp  mapglyph
+        394 instr/step    0.26% cyc    0.13% misp  show_glyph
+        251 instr/step    0.20% cyc    0.20% misp  back_to_glyph
+        194 instr/step    0.06% cyc    0.03% misp  feel_location
+        145 instr/step    0.06% cyc    0.10% misp  display_monster.lto_priv.0
+        104 instr/step    0.07% cyc    0.05% misp  map_object
+         91 instr/step    0.05% cyc    0.20% misp  docrt
+         54 instr/step    0.02% cyc    0.00% misp  bot
+
+[other]
+        873 instr/step    0.46% cyc    0.54% misp  __strstr_sse2_unaligned
+        706 instr/step    0.48% cyc    0.13% misp  __strchr_avx2
+        620 instr/step    0.16% cyc    0.08% misp  addtopl
+        614 instr/step    0.18% cyc    0.03% misp  pooleffects
+        449 instr/step    0.04% cyc    0.00% misp  set_uasmon
+        263 instr/step    0.16% cyc    0.05% misp  newuhs
+        243 instr/step    0.15% cyc    0.38% misp  __strncpy_avx2
+        213 instr/step    0.07% cyc    0.05% misp  docorner
+        210 instr/step    0.05% cyc    0.00% misp  hideunder
+        199 instr/step    0.11% cyc    0.23% misp  vision_reset
+        180 instr/step    0.21% cyc    0.15% misp  remove_object
+        175 instr/step    0.22% cyc    0.38% misp  m_dowear_type
+        172 instr/step    0.13% cyc    0.05% misp  invault
+        170 instr/step    0.06% cyc    0.03% misp  x_monnam
+        168 instr/step    0.09% cyc    0.03% misp  __strchrnul_avx2
+
+[hero turn]
+      1,729 instr/step    0.54% cyc    0.51% misp  dosearch0
+      1,278 instr/step    0.43% cyc    0.46% misp  encumber_msg
+        615 instr/step    0.32% cyc    0.23% misp  getobj
+        518 instr/step    0.23% cyc    0.18% misp  inv_weight
+        289 instr/step    0.26% cyc    0.28% misp  domove_core.lto_priv.0
+        266 instr/step    0.35% cyc    0.49% misp  rhack
+        187 instr/step    0.08% cyc    0.03% misp  addinv
+        177 instr/step    0.25% cyc    0.33% misp  lookaround
+        111 instr/step    0.20% cyc    0.03% misp  readchar
+         80 instr/step    0.05% cyc    0.00% misp  spoteffects
+         79 instr/step    0.05% cyc    0.05% misp  throwit
+         74 instr/step    0.09% cyc    0.26% misp  hmon_hitmon.lto_priv.0
+         64 instr/step    0.04% cyc    0.03% misp  pickup_object
+         54 instr/step    0.05% cyc    0.05% misp  in_rooms
+         46 instr/step    0.04% cyc    0.03% misp  attack
+
+[timeouts / once per turn]
+      4,060 instr/step    0.98% cyc    1.05% misp  nh_timeout
+        549 instr/step    0.24% cyc    0.20% misp  dosounds
+        323 instr/step    0.18% cyc    0.28% misp  exerchk
+        167 instr/step    0.06% cyc    0.05% misp  wipe_engr_at
+         99 instr/step    0.05% cyc    0.05% misp  exercise
+
+[messages]
+        679 instr/step    0.25% cyc    0.10% misp  update_topl
+        664 instr/step    0.24% cyc    0.44% misp  __printf_buffer
+        530 instr/step    0.24% cyc    0.05% misp  tty_display_nhwindow
+        401 instr/step    0.13% cyc    0.13% misp  __printf_buffer_write
+        310 instr/step    0.30% cyc    0.23% misp  __strlen_avx2
+        290 instr/step    0.30% cyc    0.67% misp  __memset_avx2_unaligned_erms
+        180 instr/step    0.10% cyc    0.13% misp  vpline.lto_priv.0
+        177 instr/step    0.00% cyc    0.00% misp  __memcpy_avx_unaligned_erms
+        135 instr/step    0.18% cyc    0.26% misp  __strcpy_avx2
+         92 instr/step    0.05% cyc    0.03% misp  tty_putstr
+         87 instr/step    0.02% cyc    0.03% misp  tty_clear_nhwindow
+         67 instr/step    0.02% cyc    0.00% misp  __printf_buffer_done
+         54 instr/step    0.03% cyc    0.03% misp  more
+         51 instr/step    0.01% cyc    0.03% misp  sprintf
+
+[harness loop]
+        660 instr/step    0.32% cyc    0.05% misp  worker
+        141 instr/step    0.12% cyc    0.00% misp  jump_fcontext
+         41 instr/step    0.18% cyc    0.08% misp  step_game

@@ -1,0 +1,39 @@
+== inventory prefetch start 13:17:07
+   gate comp_pf obs=eb8b0ad16460389b sps=49257.68 (want obs=eb8b0ad16460389b) SAME
+   gate champ_pf obs=2b81b3ae77721749 sps=49571.96 (want obs=2b81b3ae77721749) SAME
+   gate champ_pf2 obs=2b81b3ae77721749 sps=49524.72 (want obs=2b81b3ae77721749) SAME
+   live proof invpf_live vs k_base_1: 0 diffs of 37 epochs (37 in run)
+   box inv_a  sps=558168.50 busy_sps=601371.69 
+   box pf1_a  sps=562486.85 busy_sps=607997.27 
+   box pf2_a  sps=557836.62 busy_sps=601384.97 
+   box inv_b  sps=552412.47 busy_sps=592454.55 
+   box pf1_b  sps=557388.44 busy_sps=600516.19 
+   box pf2_b  sps=556562.28 busy_sps=599478.87 
+   box inv_c  sps=552721.20 busy_sps=593462.02 
+   box pf1_c  sps=557392.80 busy_sps=601395.33 
+   box pf0_a  sps=550394.50 busy_sps=590459.61 
+ipf_p_inv_a: SPS 649.3K epoch 1603.7 ms dashboard Train 0 ms Evaluate 0 ms 
+   ipf_p_inv_a epoch2h 1606.1 ms -> 652.9K SPS  mean_turn 18256
+      SCHED_STEPCOST seg=36 P own 28.1 us (348658) borrowed 34.2 us (74579) | E own 38.8 us (591281) borrowed 51.4 us (34058) | per_worker_ms lockwait=3.7 idle_tail=49.2 crit=18562
+      SCHED_WORKERS seg=36 dur_ms=1656.1 per_worker_ms: step=1543.1 stage=27.0 idle=58.8 other=27.3 | P step=1542.9 idle=63.6 | E step=1543.1 idle=56.4
+ipf_p_pf1_a: SPS 667.6K epoch 1564.4 ms dashboard Train 0 ms Evaluate 0 ms 
+   ipf_p_pf1_a epoch2h 1598.2 ms -> 656.1K SPS  mean_turn 18256
+      SCHED_STEPCOST seg=36 P own 25.3 us (336043) borrowed 30.9 us (88630) | E own 35.2 us (586718) borrowed 48.5 us (37185) | per_worker_ms lockwait=3.0 idle_tail=75.1 crit=177
+      SCHED_WORKERS seg=36 dur_ms=1549.4 per_worker_ms: step=1404.6 stage=25.3 idle=89.6 other=29.9 | P step=1403.8 idle=96.7 | E step=1405.0 idle=86.0
+ipf_p_inv_b: SPS 661.3K epoch 1573.9 ms dashboard Train 0 ms Evaluate 0 ms 
+   ipf_p_inv_b epoch2h 1612.8 ms -> 650.2K SPS  mean_turn 18256
+      SCHED_STEPCOST seg=36 P own 24.9 us (338815) borrowed 33.3 us (85081) | E own 35.0 us (588371) borrowed 52.2 us (36309) | per_worker_ms lockwait=2.8 idle_tail=85.1 crit=98
+      SCHED_WORKERS seg=36 dur_ms=1561.6 per_worker_ms: step=1407.4 stage=25.4 idle=98.5 other=30.3 | P step=1407.6 idle=105.3 | E step=1407.2 idle=95.1
+ipf_p_pf1_b: SPS 661.8K epoch 1576.9 ms dashboard Train 0 ms Evaluate 0 ms 
+   ipf_p_pf1_b epoch2h 1621.1 ms -> 646.8K SPS  mean_turn 18256
+      SCHED_STEPCOST seg=36 P own 24.8 us (336526) borrowed 33.4 us (86896) | E own 35.1 us (586939) borrowed 51.2 us (38215) | per_worker_ms lockwait=2.9 idle_tail=76.4 crit=66
+      SCHED_WORKERS seg=36 dur_ms=1556.6 per_worker_ms: step=1408.0 stage=25.9 idle=92.5 other=30.2 | P step=1407.4 idle=99.2 | E step=1408.3 idle=89.1
+ipf_p_pf1_c: SPS 663.1K epoch 1574.9 ms dashboard Train 0 ms Evaluate 0 ms 
+   ipf_p_pf1_c epoch2h 1616.0 ms -> 648.9K SPS  mean_turn 18256
+      SCHED_STEPCOST seg=36 P own 24.8 us (334848) borrowed 33.2 us (88888) | E own 35.0 us (586907) borrowed 51.3 us (37933) | per_worker_ms lockwait=3.1 idle_tail=77.4 crit=280
+      SCHED_WORKERS seg=36 dur_ms=1555.6 per_worker_ms: step=1407.0 stage=25.3 idle=93.0 other=30.2 | P step=1406.9 idle=99.8 | E step=1407.1 idle=89.6
+ipf_p_inv_c: SPS 639.8K epoch 1615.1 ms dashboard Train 0 ms Evaluate 0 ms 
+   ipf_p_inv_c epoch2h 1610.4 ms -> 651.1K SPS  mean_turn 18256
+      SCHED_STEPCOST seg=36 P own 28.5 us (351407) borrowed 33.8 us (72117) | E own 39.3 us (590270) borrowed 49.9 us (34782) | per_worker_ms lockwait=3.3 idle_tail=46.5 crit=21390
+      SCHED_WORKERS seg=36 dur_ms=1668.7 per_worker_ms: step=1557.9 stage=27.9 idle=56.4 other=26.5 | P step=1557.8 idle=60.7 | E step=1557.9 idle=54.2
+INVPF_DONE

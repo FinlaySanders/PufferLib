@@ -1,0 +1,16 @@
+Compiling ocean/moba/moba.h -> puffer_moba...
+src/pufferl.cu(827): warning #177-D: variable "original_t" was declared but never referenced
+      int original_t=t;
+          ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+src/pufferl.cu(1310): warning #177-D: variable "envs" was declared but never referenced
+      Env* envs = vec->envs;
+           ^
+
+src/pufferl.cu(3680): warning #177-D: variable "e" was declared but never referenced
+              Env* e = &pufferl->vec->envs[i];
+                   ^
+
+Built: ./puffer_moba

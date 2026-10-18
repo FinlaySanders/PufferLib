@@ -1,0 +1,5 @@
+C wc [mode=3 PUF_SCHED_WINDOW_US=300 PUF_SCHED_STAGE_WC=1] sps_k=510.8 hashes 150/150 epochs, first diff 0 forwards=1645 rows_per_forward=159.4 forward_us=573 rt_us=522 busy_mean=0.381  contiguous staging: 2049 ring rows x 4782 obs bytes (write-combined)
+C fused [mode=3 PUF_SCHED_WINDOW_US=300 PUF_MUON_FUSED_SMALL=64] sps_k=594.8 hashes 150/150 epochs, first diff 1 forwards=1353 rows_per_forward=193.8 forward_us=607 rt_us=530 busy_mean=0.355  contiguous staging: 2049 ring rows x 4782 obs bytes
+C batched [mode=3 PUF_SCHED_WINDOW_US=300 PUF_MUON_BATCHED=1] sps_k=594.6 hashes 150/150 epochs, first diff 1 forwards=1358 rows_per_forward=193.0 forward_us=602 rt_us=563 busy_mean=0.354  contiguous staging: 2049 ring rows x 4782 obs bytes
+C wcfused [mode=3 PUF_SCHED_WINDOW_US=300 PUF_SCHED_STAGE_WC=1 PUF_MUON_FUSED_SMALL=64] sps_k=593.5 hashes 150/150 epochs, first diff 0 forwards=1376 rows_per_forward=190.5 forward_us=582 rt_us=512 busy_mean=0.355  contiguous staging: 2049 ring rows x 4782 obs bytes (write-combined)
+CS5_DONE

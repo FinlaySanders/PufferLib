@@ -1,0 +1,16 @@
+m3w300_async: SPS 566.5K
+   dur_ms=471.6 per_worker_ms: step=363.5 stage=50.5 idle=47.7 other=9.9 | P step=373.1 idle=49.3 | E step=358.7 idle=46.9
+   dur_ms=457.5 per_worker_ms: step=365.3 stage=50.6 idle=32.8 other=8.8 | P step=375.3 idle=33.8 | E step=360.3 idle=32.2
+   P own 25.4 us (40893) borrowed 29.3 us (66421) | E own 32.5 us (78012) borrowed 41.7 us (76818) | per_worker_ms lockwait=31.2 idle_tail=31.9
+   P own 25.5 us (40664) borrowed 30.0 us (65458) | E own 32.1 us (78284) borrowed 41.8 us (77738) | per_worker_ms lockwait=31.2 idle_tail=15.2
+m3w300_sync: SPS 354.0K
+   dur_ms=462.1 per_worker_ms: step=390.8 stage=18.9 idle=43.5 other=9.0 | P step=394.0 idle=45.3 | E step=389.2 idle=42.6
+   dur_ms=448.8 per_worker_ms: step=388.2 stage=17.9 idle=34.5 other=8.3 | P step=391.3 idle=36.2 | E step=386.6 idle=33.7
+   P own 25.0 us (56177) borrowed 33.3 us (52447) | E own 36.5 us (101215) borrowed 48.5 us (52305) | per_worker_ms lockwait=4.7 idle_tail=34.4
+   P own 25.6 us (55873) borrowed 32.8 us (51873) | E own 36.0 us (101420) borrowed 47.9 us (52978) | per_worker_ms lockwait=3.7 idle_tail=24.0
+m4w600_async: SPS 554.8K
+   dur_ms=465.4 per_worker_ms: step=327.8 stage=86.1 idle=42.1 other=9.3 | P step=328.8 idle=43.8 | E step=327.4 idle=41.3
+   dur_ms=464.0 per_worker_ms: step=325.7 stage=87.0 idle=42.0 other=9.4 | P step=326.4 idle=43.8 | E step=325.3 idle=41.0
+   P own 21.8 us (38711) borrowed 26.3 us (67932) | E own 28.8 us (74129) borrowed 38.1 us (81372) | per_worker_ms lockwait=68.9 idle_tail=24.2
+   P own 21.2 us (38464) borrowed 25.9 us (69468) | E own 29.5 us (73817) borrowed 37.6 us (80395) | per_worker_ms lockwait=70.0 idle_tail=23.7
+V28_DONE

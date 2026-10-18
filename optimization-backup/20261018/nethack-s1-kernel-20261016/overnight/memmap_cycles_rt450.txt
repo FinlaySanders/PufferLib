@@ -1,0 +1,85 @@
+cycles per step (engine+env, harness loop excluded): rt0 88,978 -> rt450 151,088 (+62,110, +70%)
+--- by function: extra cycles per step (rt450 - rt0), share of the increase
+    14,194   22.9%  m_move_fast  (rt0 26,019)
+     6,605   10.6%  nethack_rl::NetHackRL::fill_obs(nle_observation*)  (rt0 2,936)
+     2,376    3.8%  newsym  (rt0 2,064)
+     1,942    3.1%  m_move  (rt0 2,674)
+     1,899    3.1%  vision_recalc  (rt0 3,319)
+     1,898    3.1%  movemon  (rt0 5,270)
+     1,829    2.9%  moveloop  (rt0 5,304)
+     1,528    2.5%  isaac64_update.lto_priv.0  (rt0 5,021)
+     1,465    2.4%  mcalcdistress  (rt0 2,494)
+     1,396    2.2%  rhack  (rt0 330)
+     1,128    1.8%  mfndpos_masked.lto_priv.0  (rt0 1,792)
+       946    1.5%  readchar  (rt0 145)
+       875    1.4%  domove_core.lto_priv.0  (rt0 193)
+       872    1.4%  nethack_rl::NetHackRL::update_inventory_method()  (rt0 389)
+       793    1.3%  getobj  (rt0 244)
+       773    1.2%  nle_weight  (rt0 502)
+       740    1.2%  dochug_fast.lto_priv.0  (rt0 3,302)
+       709    1.1%  dochug  (rt0 3,324)
+       656    1.1%  __strcat_avx2  (rt0 150)
+       526    0.8%  nethack_rl::NetHackRL::update_blstats()  (rt0 603)
+       489    0.8%  flush_screen  (rt0 1,354)
+       482    0.8%  can_carry  (rt0 514)
+--- by source line: extra cycles per step
+    2,669   4.3%  winrl.cc:694(nethack_rl::NetHackRL::fill_obs(nle_observation*))
+             | int weptool = (oc == TOOL_CLASS) & (object_defaults[otmp->otyp].oc_skill != P_NONE);
+    1,546   2.5%  winrl.cc:692(nethack_rl::NetHackRL::fill_obs(nle_observation*))
+             | int oc = otmp->oclass;
+    1,355   2.2%  ~monmove.c:1923(m_move_fast)
+             | if (!unlock_known && IS_DOOR(TYP_AT(mtmp->mx, mtmp->my))) { can_unlock = (can_open && monhaskey(mtmp, TRUE)); 
+    1,018   1.6%  ~monmove.c:1235(m_move_fast)
+             | if ((!should_see) & ((uwep && uwep->oartifact == ART_EXCALIBUR) | ((spw & SPW_HASEYES) != 0)) & (nh_track_near
+      893   1.4%  ~display.c:1634(nh_newsym_moved_far) <- monmove.c:2035(m_move_fast)
+             | int drk = !lev->waslit | ((s & NH_SENSE_DARK) != 0); /* ns2 */
+      826   1.3%  ~display.c:1617(nh_newsym_moved_far) <- monmove.c:1913(m_move_fast)
+             | if (!(s & NH_SENSE_VALID) | !!(s & NH_SENSE_SPECIAL) | !!cansee(x, y)) /* v2.3d: one branch */
+      773   1.2%  ~movement_masks.h:59(nh_move_neighbours2) <- monmove.c:1483(m_move_fast)
+             | return ((((left << 1) >> y) & k) | ((((middle << 1) >> y) & k) << 3) | ((((right << 1) >> y) & k) << 6))
+      716   1.2%  mon.c:782(mcalcdistress)
+             | if (DEADMONSTER(mtmp))
+      679   1.1%  display.c:865(newsym)
+             | } else if ((mon = m_at(x, y)) != 0
+      679   1.1%  ~mon.c:1800(nh_objcat) <- monmove.c:2384(mt2_box_objects) <- monmove.c:1307(m_move_fast)
+             | if (!__atomic_load_n(&nh_oc_ready, __ATOMIC_ACQUIRE)) pthread_once(&nh_oc_once, nh_objcat_init);
+      656   1.1%  __strcat_avx2 [libc.so.6]
+             | 
+      576   0.9%  hack.h:663(nh_typ_liquidish) <- mon.c:935(movemon)
+             | return typ == POOL || typ == MOAT || typ == WATER || typ == DRAWBRIDGE_UP || typ == LAVAPOOL || typ == FOUNTAI
+      569   0.9%  winrl.cc:688(nethack_rl::NetHackRL::fill_obs(nle_observation*))
+             | for (otmp = invent; otmp && i < NLE_INVENTORY_SIZE;
+      557   0.9%  invent.c:1464(nh_sortloot_invlet) <- invent.c:1546(getobj)
+             | for (o = *olist; o; o = o->nobj)
+      531   0.9%  ~monmove.c:52(nh_move_obj_at) <- monmove.c:2037(m_move_fast)
+             | boolean present = NH_SUMMARY(x, y).move_obj_present;
+      512   0.8%  ~display.c:1634(nh_newsym_moved_far) <- monmove.c:1913(m_move_fast)
+             | int drk = !lev->waslit | ((s & NH_SENSE_DARK) != 0); /* ns2 */
+      492   0.8%  ~monmove.c:1914(m_move_fast)
+             | if (NH_SUMMARY(mtmp->mx, mtmp->my).move_trap_present) { /* mintrap() without a trap only clears mtrapped (alre
+      481   0.8%  winrl.cc:128(nethack_rl::shuffled_glyph(int)) <- winrl.cc:795(nethack_rl::NetHackRL::update_inventory_method())
+             | if (!objects[obj].oc_name_known) return GLYPH_OBJ_OFF + gem_canon(objects[obj].oc_descr_idx);
+      479   0.8%  vision.c:984(vision_recalc)
+             | && (lev->lit || (next_row[col] & TEMP_LIT))) {
+      477   0.8%  __strlen_avx2 [libc.so.6]
+             | 
+      421   0.7%  ~mon.c:1412(can_carry)
+             | if (objects[otyp].oc_material == SILVER && mon_hates_silver(mtmp)
+      401   0.6%  ~monmove.c:2383(mt2_box_objects) <- monmove.c:1307(m_move_fast)
+             | for (o = level.objs[x][y]; o; o = o->nexthere) {
+      399   0.6%  display.c:855(newsym)
+             | _map_location(x, y, 1); /* map the location */\
+      398   0.6%  ~mon.c:1347(curr_mon_load) <- monmove.c:1261(m_move_fast)
+             | for (obj = mtmp->minvent; obj; obj = obj->nobj) {
+      385   0.6%  ~invent.c:1373(g_at) <- monmove.c:2060(m_move_fast)
+             | obj = obj->nexthere;
+      368   0.6%  ~mon.c:1348(curr_mon_load) <- monmove.c:1261(m_move_fast)
+             | if (obj->otyp != BOULDER || !throws_rocks(mtmp->data))
+      357   0.6%  __printf_buffer [libc.so.6]
+             | 
+      355   0.6%  __printf_buffer_write [libc.so.6]
+             | 
+      355   0.6%  ~monmove.c:2371(mt2_box_objects) <- monmove.c:1307(m_move_fast)
+             | cb[x - lx] = b;
+      353   0.6%  winrl.cc:328(nethack_rl::NetHackRL::maybe_true_glyph(int)) <- winrl.cc:545(nethack_rl::NetHackRL::fill_obs(nle_observati
+             | && objects[glyph_to_obj(glyph)].oc_name_known)

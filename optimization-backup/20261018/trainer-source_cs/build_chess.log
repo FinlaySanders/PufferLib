@@ -1,0 +1,54 @@
+Compiling ocean/chess/chess.h -> puffer_chess...
+./ocean/chess/chess.h(1248): warning #68-D: integer conversion resulted in a change of sign
+          add_move(ml, make_move(to - up - WEST, to));
+                                           ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+./ocean/chess/chess.h(1262): warning #68-D: integer conversion resulted in a change of sign
+              Square from = to - up - WEST;
+                                      ^
+
+./ocean/chess/chess.h(1248): warning #68-D: integer conversion resulted in a change of sign
+          add_move(ml, make_move(to - up - WEST, to));
+                                           ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+./ocean/chess/chess.h(1262): warning #68-D: integer conversion resulted in a change of sign
+              Square from = to - up - WEST;
+                                      ^
+
+src/pufferl.cu(827): warning #177-D: variable "original_t" was declared but never referenced
+      int original_t=t;
+          ^
+
+src/pufferl.cu(1310): warning #177-D: variable "envs" was declared but never referenced
+      Env* envs = vec->envs;
+           ^
+
+src/pufferl.cu(3680): warning #177-D: variable "e" was declared but never referenced
+              Env* e = &pufferl->vec->envs[i];
+                   ^
+
+./ocean/chess/chess.h: In function ‘void puf_render(Chess*)’:
+./ocean/chess/chess.h:3150:29: warning: ‘%d’ directive output may be truncated writing between 1 and 10 bytes into a region of size 7 [-Wformat-truncation=]
+ 3150 |                     snprintf(mult, sizeof(mult), "x%d", wc);
+      |                             ^~~~~
+./ocean/chess/chess.h:3150:29: note: directive argument in the range [2, 2147483647]
+In function ‘int snprintf(char*, size_t, const char*, ...)’,
+    inlined from ‘void puf_render(Chess*)’ at ./ocean/chess/chess.h:3150:9:
+/usr/include/x86_64-linux-gnu/bits/stdio2.h:54:32: note: ‘__builtin___snprintf_chk’ output between 3 and 12 bytes into a destination of size 8
+   54 |   return __builtin___snprintf_chk (__s, __n, __USE_FORTIFY_LEVEL - 1,
+      |        ~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~                                                  
+./ocean/chess/chess.h: In function ‘void puf_render(Chess*)’:
+./ocean/chess/chess.h:3167:29: warning: ‘%d’ directive output may be truncated writing between 1 and 10 bytes into a region of size 7 [-Wformat-truncation=]
+ 3167 |                     snprintf(mult, sizeof(mult), "x%d", bc);
+      |                             ^~~~~
+./ocean/chess/chess.h:3167:29: note: directive argument in the range [2, 2147483647]
+In function ‘int snprintf(char*, size_t, const char*, ...)’,
+    inlined from ‘void puf_render(Chess*)’ at ./ocean/chess/chess.h:3167:9:
+/usr/include/x86_64-linux-gnu/bits/stdio2.h:54:32: note: ‘__builtin___snprintf_chk’ output between 3 and 12 bytes into a destination of size 8
+   54 |   return __builtin___snprintf_chk (__s, __n, __USE_FORTIFY_LEVEL - 1,
+      |        ~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~                                                  
+Built: ./puffer_chess

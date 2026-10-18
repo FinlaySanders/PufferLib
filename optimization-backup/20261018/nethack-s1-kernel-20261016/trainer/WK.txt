@@ -1,0 +1,13 @@
+async_w600 [PUF_SCHED_WINDOW_US=600 ] SPS 581.2K
+   dur_ms=450.2 per_worker_ms: step=323.3 stage=72.8 idle=45.5 other=8.6 | P step=320.9 idle=47.3 | E step=324.6 idle=44.6
+   dur_ms=474.7 per_worker_ms: step=351.7 stage=66.0 idle=47.2 other=9.7 | P step=350.7 idle=49.1 | E step=352.3 idle=46.3
+   dur_ms=451.1 per_worker_ms: step=327.1 stage=67.2 idle=47.9 other=8.8 | P step=325.1 idle=50.1 | E step=328.1 idle=46.9
+async_w300_lpf [PUF_SCHED_WINDOW_US=300 PUF_SCHED_LPF=1 ] SPS 534.5K
+   dur_ms=480.2 per_worker_ms: step=350.6 stage=111.2 idle=11.6 other=6.7 | P step=349.2 idle=12.3 | E step=351.3 idle=11.3
+   dur_ms=490.7 per_worker_ms: step=358.6 stage=112.8 idle=12.6 other=6.8 | P step=357.6 idle=13.3 | E step=359.1 idle=12.2
+   dur_ms=483.0 per_worker_ms: step=353.9 stage=111.5 idle=11.0 other=6.7 | P step=353.0 idle=11.6 | E step=354.3 idle=10.7
+sync_w600 [PUF_SCHED_WINDOW_US=600 --base.async=0] SPS 342.0K
+   dur_ms=473.7 per_worker_ms: step=364.8 stage=44.8 idle=54.7 other=9.4 | P step=362.6 idle=57.2 | E step=365.9 idle=53.5
+   dur_ms=479.8 per_worker_ms: step=365.5 stage=44.9 idle=59.6 other=9.8 | P step=364.0 idle=62.1 | E step=366.3 idle=58.3
+   dur_ms=472.7 per_worker_ms: step=363.2 stage=45.2 idle=54.9 other=9.5 | P step=362.5 idle=56.9 | E step=363.5 idle=53.9
+WK_DONE

@@ -1,0 +1,11 @@
+== async_w600_cv ( PUF_SCHED_WINDOW_US=600 PUF_SCHED_SLOT_WAIT=cv)
+SCHED_GAME seg=148 dur_ms=469.7 per_game_ms: ring=44.2 fwd=71.2 ready=197.5 step=3.9 tail_idle=152.9 | finish_ms first=150.6 p10=163.5 median=321.1 p90=440.3 last=469.6
+SCHED_GAME seg=149 dur_ms=491.8 per_game_ms: ring=46.5 fwd=73.6 ready=215.7 step=3.8 tail_idle=152.2 | finish_ms first=172.8 p10=190.4 median=346.2 p90=461.4 last=491.8
+SPS 537.0
+SCHED_CORES epoch=149 P_us_per_step=24.1 E_us_per_step=34.3 P_steps=108788 E_steps=153356 P_borrows=70312 E_borrows=80149 taken_from_P=61838 taken_from_E=88546
+== async_w600_tp ( PUF_SCHED_WINDOW_US=600 PUF_SCHED_SLOT_WAIT=tpause)
+SCHED_GAME seg=148 dur_ms=422.1 per_game_ms: ring=40.1 fwd=64.8 ready=172.7 step=3.9 tail_idle=140.5 | finish_ms first=129.6 p10=144.2 median=280.2 p90=397.9 last=422.0
+SCHED_GAME seg=149 dur_ms=418.2 per_game_ms: ring=40.4 fwd=64.4 ready=170.8 step=3.9 tail_idle=138.7 | finish_ms first=130.9 p10=143.5 median=280.1 p90=395.9 last=418.2
+SPS 614.3
+SCHED_CORES epoch=149 P_us_per_step=25.0 E_us_per_step=34.1 P_steps=106072 E_steps=156072 P_borrows=68167 E_borrows=82910 taken_from_P=62408 taken_from_E=88593
+TRACE2_DONE

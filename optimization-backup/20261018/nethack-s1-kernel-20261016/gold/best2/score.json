@@ -1,0 +1,4484 @@
+{
+ "tag": "best2",
+ "fast_per_step": 118.65701293945312,
+ "phases": {
+  "elig": {
+   "ins": 93.39442120719015,
+   "cycles": 2.218718591595123,
+   "misp": 13.455843729927569,
+   "dsb": 82.53413554407733,
+   "l1i": 4.5262144842303185
+  },
+  "dispatch": {
+   "ins": 224.12382923202867,
+   "cycles": 4.792542144335914,
+   "misp": 53.823374919710275,
+   "dsb": 161.37340212143604,
+   "l1i": 9.699031037636397
+  },
+  "entry": {
+   "ins": 180.64827361474715,
+   "cycles": 5.042894208191781,
+   "misp": 56.588274316270734,
+   "dsb": 129.7360865939078,
+   "l1i": 6.743135864261494
+  },
+  "search": {
+   "ins": 234.62598616875417,
+   "cycles": 6.377269284313728,
+   "misp": 48.66222937946409,
+   "dsb": 260.2573328432433,
+   "l1i": 13.809572763110868
+  },
+  "window+selection": {
+   "ins": 232.58465857696444,
+   "cycles": 9.228232169642517,
+   "misp": 129.95027163834158,
+   "dsb": 312.3087994118919,
+   "l1i": 20.82982379987626
+  },
+  "execution": {
+   "ins": 35.21519626413878,
+   "cycles": 0.8591700312252247,
+   "misp": 12.165557344866022,
+   "dsb": 14.040502073530783,
+   "l1i": 1.0622748279316052
+  },
+  "post-move": {
+   "ins": 194.92170781345283,
+   "cycles": 5.675129256997988,
+   "misp": 69.85979141976094,
+   "dsb": 156.75481591303776,
+   "l1i": 12.239253452255452
+  },
+  "slow path": {
+   "ins": 129.7019199090159,
+   "cycles": 5.7447123288367,
+   "misp": 78.52314286231704,
+   "dsb": 310.32280734228067,
+   "l1i": 24.709436214930818
+  },
+  "movemon": {
+   "ins": 168.543129347019,
+   "cycles": 4.462739120294552,
+   "misp": 51.795782028899275,
+   "dsb": 272.6351438817507,
+   "l1i": 18.70527414401305
+  },
+  "upkeep (mcalcdistress, mcalcmove)": {
+   "ins": 230.21586033265666,
+   "cycles": 6.916357899399372,
+   "misp": 55.666641184083915,
+   "dsb": 360.8963263242419,
+   "l1i": 20.275593454868467
+  },
+  "RNG refill": {
+   "ins": 99.40664011935745,
+   "cycles": 4.567802696102279,
+   "misp": 2.2119195172483677,
+   "dsb": 44.523171048959455,
+   "l1i": 5.727046898413872
+  }
+ },
+ "sites": {
+  "monmove.c|if (head_engr) /* wipe_engr_at() is a no-op without an engraving on the level */": {
+   "loc": "monmove.c:2043",
+   "ph": "dispatch",
+   "misp": 4.608580412204279
+  },
+  "mon.c|for (i = 0; i < nh_movers_n; i++) {": {
+   "loc": "mon.c:1012",
+   "ph": "movemon",
+   "misp": 10.323220123337585
+  },
+  "monmove.c|if (cand && !k4a) { /* the original reservoir: one draw per candidate, in candidate order */": {
+   "loc": "monmove.c:1522",
+   "ph": "window+selection",
+   "misp": 17.32826234988809
+  },
+  "mon.c|if (mtmp->data->mmove == 0) {": {
+   "loc": "mon.c:788",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 9.5858472573849
+  },
+  "mon.c|nmtmp = ++nh_ai < nh_movers_n ? nh_movers[nh_ai] : (struct monst *) 0;": {
+   "loc": "mon.c:901",
+   "ph": "movemon",
+   "misp": 9.5858472573849
+  },
+  "mon.c|if (mtmp->movement < NORMAL_SPEED)": {
+   "loc": "mon.c:922",
+   "ph": "movemon",
+   "misp": 1.8434321648817116
+  },
+  "vision.c|q4_path(start_row, start_col, row, left, rside1);": {
+   "loc": "vision.c:2620",
+   "ph": "None",
+   "misp": 5.5302964946451345
+  },
+  "display.c|} else if (!lev->waslit || (flags.dark_room && iflags.use_color)) {": {
+   "loc": "display.c:906",
+   "ph": "post-move",
+   "misp": 5.345953278156964
+  },
+  "monmove.c|gotu = notseen ? !rn2(3) : Displaced ? !rn2(4) : FALSE;": {
+   "loc": "monmove.c:3281",
+   "ph": "dispatch",
+   "misp": 0.7373728659526846
+  },
+  "mhitu.c|if (indx > 0 && prev_result[indx - 1] > 0": {
+   "loc": "mhitu.c:299",
+   "ph": "dispatch",
+   "misp": 0.7373728659526846
+  },
+  "nle.c|int typ = (otmp->dknown && objects[otmp->otyp].oc_name_known)": {
+   "loc": "nle.c:725",
+   "ph": "None",
+   "misp": 9.770190473873072
+  },
+  "monmove.c|if (nh_mt2_fast && mt2_eligible(mtmp))": {
+   "loc": "monmove.c:436",
+   "ph": "elig",
+   "misp": 15.300486968518205
+  },
+  "mon.c|if (nx != x && ny != y": {
+   "loc": "mon.c:2105",
+   "ph": "slow path",
+   "misp": 14.37877088607735
+  },
+  "monmove.c|for (i = 0; i < cnt; i++) {": {
+   "loc": "monmove.c:1738",
+   "ph": "window+selection",
+   "misp": 6.820699010062333
+  },
+  "vision.c|if (row1 > row2) {": {
+   "loc": "vision.c:1750",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "mon.c|if (is_hider(mtmp->data)) {": {
+   "loc": "mon.c:949",
+   "ph": "movemon",
+   "misp": 1.290402515417198
+  },
+  "monmove.c|if (!nearby && (SPWQ(mdat, SPW_RANGED, ranged_attk(mdat))": {
+   "loc": "monmove.c:2183",
+   "ph": "dispatch",
+   "misp": 8.664131174944044
+  },
+  "monmove.c|while (th) {": {
+   "loc": "monmove.c:1559",
+   "ph": "window+selection",
+   "misp": 28.020168906202017
+  },
+  "monmove.c|boolean already_saw_mon = ((occupation != 0) & (distu(x, y) <= (BOLT_LIM + 1) * (BOLT_LIM + 1))) ? canspotmon(mtmp) : 0; /* mb: one bit; unread beyond that range */": {
+   "loc": "monmove.c:156",
+   "ph": "movemon",
+   "misp": 14.37877088607735
+  },
+  "monmove.c|if ((spw & SPW_HIDESUNDER) && NH_SUMMARY(omx, omy).move_obj_present && rn2(10))": {
+   "loc": "monmove.c:1160",
+   "ph": "entry",
+   "misp": 7.005042226550504
+  },
+  "hack.h|return x >= 1 && x <= COLNO - 1 && y >= 0 && y <= ROWNO - 1;": {
+   "loc": "hack.h:626",
+   "ph": "slow path",
+   "misp": 1.6590889483935405
+  },
+  "monmove.c|if (((spw & SPW_LEPRECHAUN) != 0) & (appr == 1)) { /* mb */": {
+   "loc": "monmove.c:1184",
+   "ph": "entry",
+   "misp": 9.954533690361242
+  },
+  "monmove.c||| mtmp->mpeaceful": {
+   "loc": "monmove.c:1179",
+   "ph": "entry",
+   "misp": 3.318177896787081
+  },
+  "display.c|if (!(s & NH_SENSE_VALID) | !!(s & NH_SENSE_SPECIAL) | !!cansee(x, y)) /* v2.3d: one branch */": {
+   "loc": "display.c:1612",
+   "ph": "post-move",
+   "misp": 2.580805030834396
+  },
+  "mon.c|for (obj = mtmp->minvent; obj; obj = obj->nobj) {": {
+   "loc": "mon.c:1347",
+   "ph": "entry",
+   "misp": 11.797965855242953
+  },
+  "monmove.c|} else for (mt2_i = 0; mt2_i < mt2_n; mt2_i++) {": {
+   "loc": "monmove.c:1337",
+   "ph": "search",
+   "misp": 1.6590889483935405
+  },
+  "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/build/<artificial>:1306": {
+   "loc": "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/build/<artificial>:1306",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "allmain.c|if ((*occupation)() == 0)": {
+   "loc": "allmain.c:402",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|for (x = lx; x <= hx; x++) { /* v2.3a: cells whose category byte meets mm, one compare per column, no per-cell branch */": {
+   "loc": "monmove.c:2303",
+   "ph": "search",
+   "misp": 10.691906556313928
+  },
+  "detect.c|if (u.ux > 1 && u.ux < COLNO - 2 && u.uy > 0 && u.uy < ROWNO - 1 && (aflag || !Blind)) { /* ds2 */": {
+   "loc": "detect.c:1745",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|if (!mtmp->mpeaceful && SPWQ(ptr, SPW_MERC, is_mercenary(ptr)))": {
+   "loc": "monmove.c:1240",
+   "ph": "search",
+   "misp": 0.7373728659526846
+  },
+  "nle.c|if (otmp->oeaten) base /= 2;": {
+   "loc": "nle.c:731",
+   "ph": "None",
+   "misp": 1.290402515417198
+  },
+  "mon.c|if (NH_SUMMARY(nx, ny).move_pile & 1U) {": {
+   "loc": "mon.c:2187",
+   "ph": "slow path",
+   "misp": 5.5302964946451345
+  },
+  "artifact.c|if ((a->spfx & SPFX_NOGEN) || unique)": {
+   "loc": "artifact.c:178",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "mon.c|&& (simple_rock || (nh_mover_bad_rock(&mover, x, ny) && nh_mover_bad_rock(&mover, nx, y)))": {
+   "loc": "mon.c:2198",
+   "ph": "slow path",
+   "misp": 0.18434321648817115
+  },
+  "display.c|if (lev->horizontal)": {
+   "loc": "display.c:2673",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|for (chi = 0; chi < cnt; chi++)": {
+   "loc": "monmove.c:1657",
+   "ph": "window+selection",
+   "misp": 6.083326144109648
+  },
+  "muse.c|switch (obj->oclass) {": {
+   "loc": "muse.c:2151",
+   "ph": "None",
+   "misp": 2.396461814346225
+  },
+  "monmove.c|if (cand & door_n) {": {
+   "loc": "monmove.c:1460",
+   "ph": "window+selection",
+   "misp": 9.954533690361242
+  },
+  "eat.c|if (moves % 2) { /* odd turns */": {
+   "loc": "eat.c:2825",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 3.502521113275252
+  },
+  "monmove.c|if (mtmp->msleeping && !disturb(mtmp)) {": {
+   "loc": "monmove.c:465",
+   "ph": "None",
+   "misp": 2.7651482473225673
+  },
+  "monmove.c|while (dbits) {": {
+   "loc": "monmove.c:1464",
+   "ph": "window+selection",
+   "misp": 6.26766936059782
+  },
+  "monmove.c|l = k4a > 0 ? l1 : l2;": {
+   "loc": "monmove.c:1594",
+   "ph": "window+selection",
+   "misp": 4.79292362869245
+  },
+  "vision.c|if (!(old_row[col] & IN_SIGHT) || oldseenv != lev->seenv)": {
+   "loc": "vision.c:909",
+   "ph": "None",
+   "misp": 3.8712075462515942
+  },
+  "vision.c|for (col = start; col <= stop; sv += (int) colbump[++col]) {": {
+   "loc": "vision.c:898",
+   "ph": "None",
+   "misp": 9.954533690361242
+  },
+  "timeout.c|for (upp = u.uprops; upp < u.uprops + SIZE(u.uprops); upp++)": {
+   "loc": "timeout.c:552",
+   "ph": "None",
+   "misp": 10.691906556313928
+  },
+  "mhitu.c|if (dmg && u.uac < 0) {": {
+   "loc": "mhitu.c:1710",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|while (cols) {": {
+   "loc": "monmove.c:2309",
+   "ph": "search",
+   "misp": 10.138876906849413
+  },
+  "monmove.c|switch (tmp) { /* for pets, cases 0 and 3 are equivalent */": {
+   "loc": "monmove.c:2165",
+   "ph": "dispatch",
+   "misp": 0.7373728659526846
+  },
+  "weapon.c|for (otmp = mtmp->minvent; otmp; otmp = otmp->nobj) {": {
+   "loc": "weapon.c:481",
+   "ph": "None",
+   "misp": 4.79292362869245
+  },
+  "monmove.c|if (dist2(mtmp->mx, mtmp->my, mtmp->mux, mtmp->muy) > (BOLT_LIM * BOLT_LIM)) { /* fl: out of range, distfleeck() is its draw and three zeros */": {
+   "loc": "monmove.c:2054",
+   "ph": "dispatch",
+   "misp": 3.1338346802989094
+  },
+  "monmove.c|if ((spw & (SPW_LIKEGOLD | SPW_LIKEGEMS | SPW_LIKEOBJS | SPW_LIKEMAGIC | SPW_THROWSROCKS))": {
+   "loc": "monmove.c:1214",
+   "ph": "entry",
+   "misp": 6.267669360597819
+  },
+  "vision.c|q3_path(start_row, start_col, row, left, lside2);": {
+   "loc": "vision.c:2832",
+   "ph": "None",
+   "misp": 4.239893979227936
+  },
+  "display.c|if ((s & ~NH_SENSE_VALID) && (mon = m_at(x, y)) != 0) {": {
+   "loc": "display.c:1614",
+   "ph": "post-move",
+   "misp": 2.7651482473225673
+  },
+  "vision.c||| ((next_row[col] & COULD_SEE)": {
+   "loc": "vision.c:981",
+   "ph": "None",
+   "misp": 8.664131174944044
+  },
+  "display.c||| (see_with_infrared(mon)": {
+   "loc": "display.c:867",
+   "ph": "post-move",
+   "misp": 1.4747457319053692
+  },
+  "cmd.c|} else if (cnt && (key == '\\b' || key == STANDBY_erase_char)) {": {
+   "loc": "cmd.c:5799",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "display.c|if ((drk & flr) | (gb->glyph[y][x] != g))": {
+   "loc": "display.c:1631",
+   "ph": "post-move",
+   "misp": 0.3686864329763423
+  },
+  "mon.c|for (mtmp = nh_arr ? (nh_movers_n ? nh_movers[0] : (struct monst *) 0) : fmon; mtmp;": {
+   "loc": "mon.c:886",
+   "ph": "movemon",
+   "misp": 7.373728659526846
+  },
+  "monmove.c|if (odm || (isdoor && (NH_TILE(omx - 1 + b / 3, omy - 1 + b % 3).rmflags & ~D_BROKEN)) || ((origin_door || isdoor) && rogue))": {
+   "loc": "monmove.c:1486",
+   "ph": "window+selection",
+   "misp": 5.714639711133306
+  },
+  "display.c|for (x = gbuf_start[y]; x <= gbuf_stop[y]; x++)": {
+   "loc": "display.c:1837",
+   "ph": "None",
+   "misp": 4.239893979227936
+  },
+  "monmove.c|&& distmin(omx, omy, mtmp->mux, mtmp->muy) > 1; /* k4: distmin to the hero > 1 since eligibility */": {
+   "loc": "monmove.c:1449",
+   "ph": "window+selection",
+   "misp": 6.267669360597819
+  },
+  "monmove.c|if ((!mtmp->mpeaceful || !rn2(10)) && (!Is_rogue_level(&u.uz))) {": {
+   "loc": "monmove.c:2622",
+   "ph": "slow path",
+   "misp": 0.3686864329763423
+  },
+  "vision.c|if (left == right && right == start_col && start_col > 0": {
+   "loc": "vision.c:2844",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "monmove.c|if ((cand & 0x145U) & ((0U - (unsigned int) origin_door) | door_n)) { /* v2.3d: one test, same as (diag && (origin door || diag door)) */": {
+   "loc": "monmove.c:1478",
+   "ph": "window+selection",
+   "misp": 4.79292362869245
+  },
+  "muse.c|&& mons[(pmidx = monsndx(mdat))].difficulty < 6) {": {
+   "loc": "muse.c:1745",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "display.c|if (gbuf_glyph[y][x] != glyph || iflags.use_background_glyph) {": {
+   "loc": "display.c:1727",
+   "ph": "None",
+   "misp": 2.7651482473225673
+  },
+  "display.c|if (cansee(x, y)) {": {
+   "loc": "display.c:790",
+   "ph": "post-move",
+   "misp": 2.7651482473225673
+  },
+  "display.c|if ((!lev->waslit || (flags.dark_room && iflags.use_color))": {
+   "loc": "display.c:1575",
+   "ph": "None",
+   "misp": 1.8434321648817116
+  },
+  "monmove.c|if (((occupation != 0) & (distu(x, y) <= (BOLT_LIM + 1) * (BOLT_LIM + 1))) && !rd && !Confusion && (!mtmp->mpeaceful || Hallucination) /* mb: one bit, read after dochug() (it can end the occupation or move the hero) */": {
+   "loc": "monmove.c:164",
+   "ph": "movemon",
+   "misp": 3.318177896787081
+  },
+  "monmove.c|if (gx == omx && gy == omy) {": {
+   "loc": "monmove.c:1400",
+   "ph": "search",
+   "misp": 0.9217160824408558
+  },
+  "muse.c|if (isok(xx, yy) && (xx != u.ux || yy != u.uy)": {
+   "loc": "muse.c:1752",
+   "ph": "None",
+   "misp": 1.4747457319053692
+  },
+  "monmove.c|if (Upolyd || nh_lined_geom(mtmp)) { /* v2.0: otherwise lined_up() is FALSE without draws, whatever appr */": {
+   "loc": "monmove.c:1204",
+   "ph": "entry",
+   "misp": 1.6590889483935405
+  },
+  "monmove.c|&& (distmin(mtmp->mx, mtmp->my, mtmp->mux, mtmp->muy)": {
+   "loc": "monmove.c:1206",
+   "ph": "entry",
+   "misp": 0.7373728659526846
+  },
+  "monmove.c|if (!unlock_known && IS_DOOR(TYP_AT(mtmp->mx, mtmp->my))) { can_unlock = (can_open && monhaskey(mtmp, TRUE)); unlock_known = 1; }": {
+   "loc": "monmove.c:1851",
+   "ph": "post-move",
+   "misp": 6.45201257708599
+  },
+  "vision.c|q4_path(start_row, start_col, row, right, rside2);": {
+   "loc": "vision.c:2674",
+   "ph": "None",
+   "misp": 4.055550762739766
+  },
+  "vision.c|while (left <= right_mark) {": {
+   "loc": "vision.c:2572",
+   "ph": "None",
+   "misp": 3.318177896787081
+  },
+  "mon.c|if (IS_ROCK(cell_typ)": {
+   "loc": "mon.c:2083",
+   "ph": "slow path",
+   "misp": 0.3686864329763423
+  },
+  "mapglyph.c|} else if ((offset = (glyph - GLYPH_CMAP_OFF)) >= 0) { /* cmap */": {
+   "loc": "mapglyph.c:119",
+   "ph": "None",
+   "misp": 2.9494914638107383
+  },
+  "monmove.c|for (j = i; j > 0 && list[j - 1]->nh_fidx > t->nh_fidx; j--) list[j] = list[j - 1];": {
+   "loc": "monmove.c:2327",
+   "ph": "search",
+   "misp": 2.027775381369883
+  },
+  "display.c|if (NH_TILE(x, y).glyph != cmap_to_glyph(S_stone))": {
+   "loc": "display.c:1458",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "vision.c|} else if ((next_row[col] & COULD_SEE)": {
+   "loc": "vision.c:912",
+   "ph": "None",
+   "misp": 11.797965855242953
+  },
+  "vision.c|set_max(right);": {
+   "loc": "vision.c:2857",
+   "ph": "None",
+   "misp": 1.290402515417198
+  },
+  "monmove.c|if (cnt > 1) { /* track entries j < min(MTSZ, cnt - 1); on-track candidates draw in candidate order, entries in order */": {
+   "loc": "monmove.c:1527",
+   "ph": "window+selection",
+   "misp": 13.272711587148324
+  },
+  "display.c||| ((s & NH_SENSE_INFRA) && infravisible(mon->data) && couldsee(mon->mx, mon->my))": {
+   "loc": "display.c:1619",
+   "ph": "post-move",
+   "misp": 5.714639711133306
+  },
+  "monmove.c|if ((cand & squeeze_n) && cant_squeeze_thru(mtmp))": {
+   "loc": "monmove.c:1494",
+   "ph": "window+selection",
+   "misp": 1.8434321648817116
+  },
+  "vision.c|if (!is_clear(row, left)) {": {
+   "loc": "vision.c:2578",
+   "ph": "None",
+   "misp": 1.290402515417198
+  },
+  "vault.c|for (ptr = array; *ptr; ptr++)": {
+   "loc": "vault.c:235",
+   "ph": "None",
+   "misp": 1.4747457319053692
+  },
+  "monmove.c||| ((spw & SPW_RANDAPPR) && !rn2(3)))": {
+   "loc": "monmove.c:1180",
+   "ph": "entry",
+   "misp": 3.502521113275252
+  },
+  "monmove.c|if (spw & SPW_PASSBARS)": {
+   "loc": "monmove.c:1642",
+   "ph": "window+selection",
+   "misp": 0.9217160824408558
+  },
+  "attrib.c|if (!(moves % 5)) {": {
+   "loc": "attrib.c:516",
+   "ph": "None",
+   "misp": 0.7373728659526846
+  },
+  "vision.c|sv = &seenv_matrix[dy + 1][start < u.ux ? 0 : (start > u.ux ? 2 : 1)];": {
+   "loc": "vision.c:896",
+   "ph": "None",
+   "misp": 3.1338346802989094
+  },
+  "vision.c|dx = sign(dx);": {
+   "loc": "vision.c:927",
+   "ph": "None",
+   "misp": 1.6590889483935405
+  },
+  "vision.c|for (; right >= left_edge; right--) {": {
+   "loc": "vision.c:2796",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "mhitu.c|for (i = 0; i < NATTK; i++) {": {
+   "loc": "mhitu.c:675",
+   "ph": "dispatch",
+   "misp": 0.5530296494645135
+  },
+  "steal.c|while (chain && chain->otyp != GOLD_PIECE)": {
+   "loc": "steal.c:83",
+   "ph": "entry",
+   "misp": 5.345953278156964
+  },
+  "mon.c|if (!(flag & ALLOW_WALL) && !rockok && !treeok)": {
+   "loc": "mon.c:2060",
+   "ph": "slow path",
+   "misp": 0.5530296494645135
+  },
+  "allmain.c|for (mtmp = fmon; mtmp; mtmp = mtmp->nmon) {": {
+   "loc": "allmain.c:129",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 5.5302964946451345
+  },
+  "mon.c||| (m_at(x, ny) && m_at(nx, y) && worm_cross(x, y, nx, ny)": {
+   "loc": "mon.c:2113",
+   "ph": "slow path",
+   "misp": 2.027775381369883
+  },
+  "monmove.c|if (cursor->mask && cursor->lx == lx && cursor->hx == hx": {
+   "loc": "monmove.c:2402",
+   "ph": "None",
+   "misp": 4.79292362869245
+  },
+  "vision.c|q2_path(start_row, start_col, row, right, lside1);": {
+   "loc": "vision.c:2798",
+   "ph": "None",
+   "misp": 5.161610061668792
+  },
+  "display.c|if (gbuf_changed[y][x]) {": {
+   "loc": "display.c:1838",
+   "ph": "None",
+   "misp": 2.027775381369883
+  },
+  "monmove.c|if (!nh_mt2_hero_valid) {": {
+   "loc": "monmove.c:880",
+   "ph": "elig",
+   "misp": 6.636355793574162
+  },
+  "vision.c|set_min(left);": {
+   "loc": "vision.c:2856",
+   "ph": "None",
+   "misp": 2.212118597858054
+  },
+  "vision.c|dy = sign(dy);": {
+   "loc": "vision.c:887",
+   "ph": "None",
+   "misp": 4.424237195716108
+  },
+  "hacklib.c|return (boolean) (!dy || !dx || dy == dx || dy == -dx);": {
+   "loc": "hacklib.c:659",
+   "ph": "slow path",
+   "misp": 2.7651482473225673
+  },
+  "nle.c|if (otmp->otyp == CORPSE && otmp->corpsenm >= 0) base = mons[otmp->corpsenm].cwt;": {
+   "loc": "nle.c:719",
+   "ph": "None",
+   "misp": 3.8712075462515942
+  },
+  "mon.c|if (iquan > 1) {": {
+   "loc": "mon.c:1427",
+   "ph": "search",
+   "misp": 1.8434321648817116
+  },
+  "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/wintty.c:2580": {
+   "loc": "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/wintty.c:2580",
+   "ph": "None",
+   "misp": 2.580805030834396
+  },
+  "invent.c|if ('a' <= i && i <= 'z')": {
+   "loc": "invent.c:623",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "hacklib.c|if (dx < 0)": {
+   "loc": "hacklib.c:615",
+   "ph": "slow path",
+   "misp": 0.7373728659526846
+  },
+  "mon.c|if (m->fog < 0) m->fog = can_fog(m->mon);": {
+   "loc": "mon.c:1934",
+   "ph": "slow path",
+   "misp": 0.9217160824408558
+  },
+  "muse.c|for (p = u.urooms; *p; p++)": {
+   "loc": "muse.c:96",
+   "ph": "dispatch",
+   "misp": 2.396461814346225
+  },
+  "vision.c|if (next_row[col] & IN_SIGHT) {": {
+   "loc": "vision.c:900",
+   "ph": "None",
+   "misp": 3.686864329763423
+  },
+  "monmove.c|&& !mtmp->mpeaceful)": {
+   "loc": "monmove.c:1237",
+   "ph": "search",
+   "misp": 0.18434321648817115
+  },
+  "display.c|if (Warning) s |= NH_SENSE_WARNING;": {
+   "loc": "display.c:1542",
+   "ph": "movemon",
+   "misp": 0.5530296494645135
+  },
+  "monmove.c|if (nh_fobj_x[i] >= lx && nh_fobj_x[i] <= hx": {
+   "loc": "monmove.c:2438",
+   "ph": "slow path",
+   "misp": 2.9494914638107383
+  },
+  "display.c|if (gbuf_start[y] > x)": {
+   "loc": "display.c:1730",
+   "ph": "None",
+   "misp": 2.580805030834396
+  },
+  "vision.c|if (step < 0) {": {
+   "loc": "vision.c:2797",
+   "ph": "None",
+   "misp": 3.318177896787081
+  },
+  "monmove.c|observeit = canseeit && canspotmon(mtmp);": {
+   "loc": "monmove.c:1858",
+   "ph": "post-move",
+   "misp": 0.7373728659526846
+  },
+  "display.c|if (s && (mon = m_at(x, y)) != 0) {": {
+   "loc": "display.c:1565",
+   "ph": "None",
+   "misp": 0.7373728659526846
+  },
+  "mkobj.c|if (!object_defaults[otmp->otyp].oc_uses_known)": {
+   "loc": "mkobj.c:878",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "mon.c|if (!poisongas_ok && !in_poisongas": {
+   "loc": "mon.c:2101",
+   "ph": "slow path",
+   "misp": 2.9494914638107383
+  },
+  "mon.c|while (candidates) {": {
+   "loc": "mon.c:2076",
+   "ph": "slow path",
+   "misp": 7.558071876015017
+  },
+  "mon.c|if ((mtmp->data->mflags1 & M1_NOHANDS) && !glomper)": {
+   "loc": "mon.c:1439",
+   "ph": "search",
+   "misp": 0.3686864329763423
+  },
+  "monmove.c|if (mx == u.ux && my == u.uy)": {
+   "loc": "monmove.c:3260",
+   "ph": "dispatch",
+   "misp": 6.45201257708599
+  },
+  "mthrowu.c|for (otmp = mtmp->minvent; otmp; otmp = otmp->nobj)": {
+   "loc": "mthrowu.c:1163",
+   "ph": "None",
+   "misp": 4.055550762739766
+  },
+  "monmove.c|if (!(nh_objcat(o) & mm)) continue;": {
+   "loc": "monmove.c:2319",
+   "ph": "search",
+   "misp": 1.106059298929027
+  },
+  "monmove.c|if (minr < SQSRCHRADIUS && appr == -1) {": {
+   "loc": "monmove.c:1417",
+   "ph": "search",
+   "misp": 3.686864329763423
+  },
+  "mon.c|if ((squeeze_n & (1U << bit))": {
+   "loc": "mon.c:2197",
+   "ph": "slow path",
+   "misp": 1.290402515417198
+  },
+  "weapon.c|switch (mon->weapon_check) {": {
+   "loc": "weapon.c:762",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "vision.c|&& (lev->lit || (next_row[col] & TEMP_LIT))) {": {
+   "loc": "vision.c:913",
+   "ph": "None",
+   "misp": 7.005042226550504
+  },
+  "monmove.c|if (v & (v - 1)) { /* first minimum (approach) or last maximum (flee) of dist2 over the remaining bits */": {
+   "loc": "monmove.c:1581",
+   "ph": "window+selection",
+   "misp": 7.558071876015017
+  },
+  "mon.c|if (mtmp->mcan || M_AP_TYPE(mtmp) || cansee(mtmp->mx, mtmp->my) || rn2(3)": {
+   "loc": "mon.c:3888",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "mondata.c|for (a = &ptr->mattk[0]; a < &ptr->mattk[NATTK]; a++)": {
+   "loc": "mondata.c:481",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|for (c = cand; c; c &= c - 1) { int bt = __builtin_ctz(c), r = rn2(++k); best = r ? best : bt; } /* mb: cmov */": {
+   "loc": "monmove.c:1525",
+   "ph": "window+selection",
+   "misp": 11.24493620577844
+  },
+  "display.c|if (gbuf_glyph[y][x] != cmap_to_glyph(S_stone))": {
+   "loc": "display.c:1788",
+   "ph": "None",
+   "misp": 1.4747457319053692
+  },
+  "attrib.c|if (!(moves % 10)) {": {
+   "loc": "attrib.c:466",
+   "ph": "None",
+   "misp": 0.7373728659526846
+  },
+  "hack.c|if (spotterrain != TYP_AT(u.ux0, u.uy0) || !on_level(&u.uz, &u.uz0))": {
+   "loc": "hack.c:2210",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "monmove.c|if (SPWQ(ptr, SPW_UNICORN, is_unicorn(ptr)) && level.lflags.noteleport) {": {
+   "loc": "monmove.c:2820",
+   "ph": "slow path",
+   "misp": 0.9217160824408558
+  },
+  "monmove.c|likegold = ((spw & SPW_LIKEGOLD) && load100 < 95 * ml);": {
+   "loc": "monmove.c:1217",
+   "ph": "entry",
+   "misp": 2.9494914638107383
+  },
+  "monmove.c|if (dist2(mtmp->mx, mtmp->my, u.ux, u.uy) <= 49": {
+   "loc": "monmove.c:2136",
+   "ph": "dispatch",
+   "misp": 0.5530296494645135
+  },
+  "monmove.c|if ((mtoo = m_at(xx, yy)) != 0": {
+   "loc": "monmove.c:1357",
+   "ph": "search",
+   "misp": 2.3964618143462246
+  },
+  "monmove.c|if (nh_move_obj_at(mtmp->mx, mtmp->my) && mtmp->mcanmove) {": {
+   "loc": "monmove.c:1965",
+   "ph": "post-move",
+   "misp": 4.79292362869245
+  },
+  "muse.c|for (yy = y - 1; yy <= y + 1; yy++)": {
+   "loc": "muse.c:1751",
+   "ph": "None",
+   "misp": 0.7373728659526846
+  },
+  "options.c|&& lev->typ == ROOM && lev->seenv && !cansee(x, y))": {
+   "loc": "options.c:656",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "mthrowu.c|if (!otmp)": {
+   "loc": "mthrowu.c:912",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|cand &= (spw & SPW_NODIAG) ? 0x0aaU : 0x1ffU; /* v2.3d: NODIAG = no diagonal candidates; the blocks below then see none */": {
+   "loc": "monmove.c:1477",
+   "ph": "window+selection",
+   "misp": 5.898982927621477
+  },
+  "monmove.c|return (boolean) (ACCESSIBLE(levtyp) && !closed_door(x, y));": {
+   "loc": "monmove.c:3239",
+   "ph": "dispatch",
+   "misp": 2.212118597858054
+  },
+  "monmove.c||| ((mtmp->mpeaceful || (nh_spw[mdat - mons] & (SPW_ANIMAL | SPW_MINDLESS | SPW_NOHANDS)))": {
+   "loc": "monmove.c:2184",
+   "ph": "dispatch",
+   "misp": 4.239893979227936
+  },
+  "nle.c|}": {
+   "loc": "nle.c:1227",
+   "ph": "None",
+   "misp": 3.686864329763423
+  },
+  "monmove.c|can_unlock = (can_open && monhaskey(mtmp, TRUE));": {
+   "loc": "monmove.c:1637",
+   "ph": "window+selection",
+   "misp": 0.3686864329763423
+  },
+  "monmove.c|if (mon->mhp < mon->mhpmax && (moves % 20 == 0 || regenerates(mon->data)))": {
+   "loc": "monmove.c:239",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 0.9217160824408558
+  },
+  "isaac64.c|for(i=0;i<ISAAC64_SZ/2;i++){": {
+   "loc": "isaac64.c:86",
+   "ph": "RNG refill",
+   "misp": 1.6590889483935405
+  },
+  "hack.c|if (IS_ROCK(TYP_AT(x, y)) || TYP_AT(x, y) == ROOM": {
+   "loc": "hack.c:2761",
+   "ph": "None",
+   "misp": 1.106059298929027
+  },
+  "monmove.c|if (rn2(4 * (cnt - jh))) { v &= ~bb; break; }": {
+   "loc": "monmove.c:1577",
+   "ph": "window+selection",
+   "misp": 5.5302964946451345
+  },
+  "mon.c|&& (nodiag": {
+   "loc": "mon.c:2106",
+   "ph": "slow path",
+   "misp": 0.5530296494645135
+  },
+  "display.c|if (x == u.ux && y == u.uy) {": {
+   "loc": "display.c:823",
+   "ph": "post-move",
+   "misp": 2.7651482473225677
+  },
+  "eat.c|switch ((int) (moves % 20)) { /* note: use even cases only */": {
+   "loc": "eat.c:2840",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 4.977266845180622
+  },
+  "monmove.c|if (SPWQ(ptr, SPW_HIDESUNDER, hides_under(ptr)) || ptr->mlet == S_EEL) {": {
+   "loc": "monmove.c:2020",
+   "ph": "post-move",
+   "misp": 3.502521113275252
+  },
+  "monmove.c|for (i = 1; i < n; i++) { /* insertion sort by fobj position */": {
+   "loc": "monmove.c:2325",
+   "ph": "search",
+   "misp": 1.4747457319053692
+  },
+  "attrib.c|if (str <= 18)": {
+   "loc": "attrib.c:1099",
+   "ph": "None",
+   "misp": 1.8434321648817116
+  },
+  "cmd.c|if (extcmd->key)": {
+   "loc": "cmd.c:3729",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "objnam.c|} else if (obj->otyp == CORPSE) {": {
+   "loc": "objnam.c:989",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "monmove.c|if (can_tunnel && needspick(mtmp->data) && !mwelded(mw_tmp)": {
+   "loc": "monmove.c:2232",
+   "ph": "slow path",
+   "misp": 0.5530296494645135
+  },
+  "mhitu.c|boolean youseeit = canseemon(mtmp);": {
+   "loc": "mhitu.c:387",
+   "ph": "dispatch",
+   "misp": 0.5530296494645135
+  },
+  "monmove.c|if (((likegold && otmp->oclass == COIN_CLASS)": {
+   "loc": "monmove.c:1370",
+   "ph": "search",
+   "misp": 2.212118597858054
+  },
+  "monmove.c|if (n == MT2_MAXOBJ) return -1;": {
+   "loc": "monmove.c:2320",
+   "ph": "search",
+   "misp": 0.18434321648817115
+  },
+  "allmain.c|if (youmonst.movement >= NORMAL_SPEED)": {
+   "loc": "allmain.c:113",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 1.6590889483935405
+  },
+  "movement_masks.h|if (x && nonrock) cols[x + 1].nonrock |= bit;": {
+   "loc": "movement_masks.h:17",
+   "ph": "None",
+   "misp": 1.290402515417198
+  },
+  "mon.c|if (curr_mon_load(mtmp) + newload > nh_spw_maxload[mdat - mons]) /* sc: max_mon_load() per species */": {
+   "loc": "mon.c:1462",
+   "ph": "search",
+   "misp": 1.290402515417198
+  },
+  "vision.c|q3_path(start_row, start_col, row, right, lside1);": {
+   "loc": "vision.c:2800",
+   "ph": "None",
+   "misp": 3.686864329763423
+  },
+  "muse.c|&& ((xx == x && yy == y) || !level.monsters[xx][yy]))": {
+   "loc": "muse.c:1754",
+   "ph": "None",
+   "misp": 1.6590889483935405
+  },
+  "display.c|else if (lev->glyph == cmap_to_glyph(S_room) && lev->typ == ROOM)": {
+   "loc": "display.c:909",
+   "ph": "post-move",
+   "misp": 2.027775381369883
+  },
+  "invent.c|&& !(otmp->owornmask & (W_ARMOR | W_ACCESSORY)))": {
+   "loc": "invent.c:1589",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "mhitu.c|&& pagr != &mons[PM_INCUBUS] && pagr != &mons[PM_SUCCUBUS])": {
+   "loc": "mhitu.c:2434",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "worn.c|for (obj = mon->minvent; obj; obj = obj->nobj)": {
+   "loc": "worn.c:689",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "cmd.c|}": {
+   "loc": "cmd.c:6014",
+   "ph": "None",
+   "misp": 1.6590889483935405
+  },
+  "monmove.c|if (nix == u.ux && niy == u.uy) {": {
+   "loc": "monmove.c:1774",
+   "ph": "execution",
+   "misp": 0.5530296494645135
+  },
+  "vision.c|q2_path(start_row, start_col, row, left, lside2);": {
+   "loc": "vision.c:2830",
+   "ph": "None",
+   "misp": 3.318177896787081
+  },
+  "invent.c|while (obj) {": {
+   "loc": "invent.c:1370",
+   "ph": "post-move",
+   "misp": 0.7373728659526846
+  },
+  "monmove.c|for (j = 0; j < jcnt; j++)": {
+   "loc": "monmove.c:2812",
+   "ph": "slow path",
+   "misp": 0.7373728659526846
+  },
+  "eat.c|if (occupation == eatfood || force_save_hs) {": {
+   "loc": "eat.c:2983",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|if (distmin(mtmp->mux, mtmp->muy, omx, omy) < SQSRCHRADIUS": {
+   "loc": "monmove.c:1236",
+   "ph": "search",
+   "misp": 1.290402515417198
+  },
+  "isaac64.c|if(!_ctx->n)isaac64_update(_ctx);": {
+   "loc": "isaac64.c:186",
+   "ph": "None",
+   "misp": 2.0277753813698824
+  },
+  "display.c|if (!Blind && Infravision) s |= NH_SENSE_INFRA;": {
+   "loc": "display.c:1541",
+   "ph": "movemon",
+   "misp": 1.290402515417198
+  },
+  "vision.c|if (right_mark < right_edge) {": {
+   "loc": "vision.c:2669",
+   "ph": "None",
+   "misp": 1.4747457319053692
+  },
+  "display.c|for (y = 0; y < ROWNO; y++)": {
+   "loc": "display.c:1457",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/topl.c:263": {
+   "loc": "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/topl.c:263",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "monmove.c|if ((likegold || likegems || likeobjs || likemagic || likerock": {
+   "loc": "monmove.c:1243",
+   "ph": "search",
+   "misp": 4.239893979227936
+  },
+  "cmd.c|if (u.dx && u.dy && NODIAG(u.umonnum))": {
+   "loc": "cmd.c:5063",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "vision.c|for (row = 0; row < ROWNO; row++) {": {
+   "loc": "vision.c:885",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "dungeon.c|&& lev1->dlevel == lev2->dlevel);": {
+   "loc": "dungeon.c:1183",
+   "ph": "None",
+   "misp": 1.4747457319053692
+  },
+  "vision.c|q1_path(start_row, start_col, row, right, rside2);": {
+   "loc": "vision.c:2672",
+   "ph": "None",
+   "misp": 3.502521113275252
+  },
+  "display.c|switch (x) {": {
+   "loc": "display.c:1051",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "do_wear.c|if (uarm)": {
+   "loc": "do_wear.c:2139",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 1.106059298929027
+  },
+  "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/topl.c:350": {
+   "loc": "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/topl.c:350",
+   "ph": "None",
+   "misp": 2.396461814346225
+  },
+  "worn.c|if (!creation) {": {
+   "loc": "worn.c:623",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "allmain.c|} while (monscanmove);": {
+   "loc": "allmain.c:115",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 0.9217160824408558
+  },
+  "hacklib.c|while (n--) {": {
+   "loc": "hacklib.c:739",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "hack.c|if (incl_gold || otmp->invlet != GOLD_SYM)": {
+   "loc": "hack.c:3217",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "vision.c|for (; left <= right_edge; left++) {": {
+   "loc": "vision.c:2616",
+   "ph": "None",
+   "misp": 1.6590889483935405
+  },
+  "mkobj.c|if (curr == obj) {": {
+   "loc": "mkobj.c:2110",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "monmove.c|for (o = level.objs[x][y]; o; o = o->nexthere) {": {
+   "loc": "monmove.c:2318",
+   "ph": "search",
+   "misp": 2.9494914638107383
+  },
+  "uhitm.c|if (ammo_and_launcher(obj, uwep)) {": {
+   "loc": "uhitm.c:858",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/wintty.c:2595": {
+   "loc": "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/wintty.c:2595",
+   "ph": "None",
+   "misp": 0.7373728659526846
+  },
+  "weapon.c|if (prop < 0) {": {
+   "loc": "weapon.c:583",
+   "ph": "None",
+   "misp": 1.290402515417198
+  },
+  "worn.c|switch (flag) {": {
+   "loc": "worn.c:544",
+   "ph": "None",
+   "misp": 0.9217160824408558
+  },
+  "mon.c|if (NH_SUMMARY(nx, ny).move_trap_present != 0) {": {
+   "loc": "mon.c:2206",
+   "ph": "slow path",
+   "misp": 0.5530296494645135
+  },
+  "sounds.c|if (level.lflags.has_shop && !rn2(200)) {": {
+   "loc": "sounds.c:212",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "vision.c|q1_path(start_row, start_col, row, left, rside1);": {
+   "loc": "vision.c:2618",
+   "ph": "None",
+   "misp": 2.9494914638107383
+  },
+  "hack.c|for (y = u.uy - 1; y <= u.uy + 1; y++) {": {
+   "loc": "hack.c:2737",
+   "ph": "None",
+   "misp": 1.6590889483935403
+  },
+  "mon.c||| (IS_DOOR(origin_typ) && (origin->rmflags & ~D_BROKEN))": {
+   "loc": "mon.c:2107",
+   "ph": "slow path",
+   "misp": 1.4747457319053692
+  },
+  "monmove.c||| (likeobjs && index(practical, otmp->oclass)": {
+   "loc": "monmove.c:2710",
+   "ph": "slow path",
+   "misp": 1.4747457319053692
+  },
+  "monmove.c|} else if (cand) {": {
+   "loc": "monmove.c:1526",
+   "ph": "window+selection",
+   "misp": 0.3686864329763423
+  },
+  "monmove.c|int odm = origin_door ? (NH_TILE(omx, omy).rmflags & ~D_BROKEN) : 0;": {
+   "loc": "monmove.c:1482",
+   "ph": "window+selection",
+   "misp": 2.396461814346225
+  },
+  "monmove.c|if (appr != 0 && (trackmask & (1U << cbit[i]))) {": {
+   "loc": "monmove.c:1741",
+   "ph": "window+selection",
+   "misp": 4.239893979227936
+  },
+  "monmove.c|if (dist2(mtmp->mx, mtmp->my, mtmp->mux, mtmp->muy) > (BOLT_LIM * BOLT_LIM)) {": {
+   "loc": "monmove.c:2156",
+   "ph": "dispatch",
+   "misp": 2.396461814346225
+  },
+  "were.c|&& !rn2(night() ? (flags.moonphase == FULL_MOON ? 3 : 30)": {
+   "loc": "were.c:17",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|&& (canseemon(mtmp) || (sensemon(mtmp) && couldsee(x, y)))": {
+   "loc": "monmove.c:169",
+   "ph": "movemon",
+   "misp": 1.6590889483935405
+  },
+  "allmain.c|if (multi >= 0 && occupation) {": {
+   "loc": "allmain.c:391",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 1.290402515417198
+  },
+  "attrib.c|if (uwep && uwep->oartifact == ART_OGRESMASHER)": {
+   "loc": "attrib.c:1076",
+   "ph": "None",
+   "misp": 2.9494914638107383
+  },
+  "winrl.cc|if (glyph != nul_glyph && color == CLR_BLACK) {": {
+   "loc": "winrl.cc:1263",
+   "ph": "None",
+   "misp": 1.290402515417198
+  },
+  "steal.c|if (tmp < 0)": {
+   "loc": "steal.c:321",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "uhitm.c|if (malive && !mon->mcan && rn2(3)) {": {
+   "loc": "uhitm.c:2889",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "invent.c|if (obj->oclass == COIN_CLASS)": {
+   "loc": "invent.c:1371",
+   "ph": "post-move",
+   "misp": 0.5530296494645135
+  },
+  "monmove.c|if (dist2(mtmp->mx, mtmp->my, mtmp->mux, mtmp->muy) <= 36) {": {
+   "loc": "monmove.c:2061",
+   "ph": "dispatch",
+   "misp": 1.4747457319053692
+  },
+  "weapon.c|if (bigmonst(ptr)) {": {
+   "loc": "weapon.c:225",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "restore.c|(*restoreprocs_restore_mread)(fd, buf, len);": {
+   "loc": "restore.c:1598",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "display.c|} else if ((mon = m_at(x, y)) != 0": {
+   "loc": "display.c:865",
+   "ph": "post-move",
+   "misp": 0.3686864329763423
+  },
+  "monmove.c||| !(spw & (SPW_MINDLESS | SPW_ANIMAL)))": {
+   "loc": "monmove.c:1215",
+   "ph": "entry",
+   "misp": 1.6590889483935405
+  },
+  "monmove.c|while (cursor->index < nh_fobj_lo + nh_fobj_count) {": {
+   "loc": "monmove.c:2436",
+   "ph": "slow path",
+   "misp": 0.9217160824408557
+  },
+  "worn.c|if (obj->owornmask & mwflags)": {
+   "loc": "worn.c:453",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "eat.c|: (h > 150) ? NOT_HUNGRY": {
+   "loc": "eat.c:2958",
+   "ph": "None",
+   "misp": 0.7373728659526846
+  },
+  "c++/13/bits/basic_string.h:264": {
+   "loc": "c++/13/bits/basic_string.h:264",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "vision.c||| IS_WALL(lev->typ)) && !viz_clear[row][col]) {": {
+   "loc": "vision.c:918",
+   "ph": "None",
+   "misp": 3.502521113275252
+  },
+  "hack.c|if (x == u.ux - u.dx && y == u.uy - u.dy)": {
+   "loc": "hack.c:2758",
+   "ph": "None",
+   "misp": 1.106059298929027
+  },
+  "vision.c|while (right >= left_mark) {": {
+   "loc": "vision.c:2768",
+   "ph": "None",
+   "misp": 2.580805030834396
+  },
+  "allmain.c|if (": {
+   "loc": "allmain.c:405",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 0.18434321648817115
+  },
+  "worn.c|if (!is_gloves(obj))": {
+   "loc": "worn.c:578",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|if ((should_see && Invis && !(spw & SPW_PERCEIVES) && rn2(11))": {
+   "loc": "monmove.c:1178",
+   "ph": "entry",
+   "misp": 0.18434321648817115
+  },
+  "zap.c|}": {
+   "loc": "zap.c:2269",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "hack.c|switch (rno = NH_TILE(x, y).roomno) {": {
+   "loc": "hack.c:2361",
+   "ph": "None",
+   "misp": 0.9217160824408558
+  },
+  "weapon.c||| P_SKILL(skill) >= P_MAX_SKILL(skill)": {
+   "loc": "weapon.c:1091",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "vision.c|if (right != start_col) {": {
+   "loc": "vision.c:2794",
+   "ph": "None",
+   "misp": 1.290402515417198
+  },
+  "monmove.c||| (mtmp->mcanmove && !mtmp->msleeping && rn2(5)))": {
+   "loc": "monmove.c:2025",
+   "ph": "post-move",
+   "misp": 0.7373728659526846
+  },
+  "track.c|if (utcnt < UTSZ)": {
+   "loc": "track.c:34",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 0.5530296494645135
+  },
+  "allmain.c|} else if (!Upolyd ? (u.uhp < u.uhpmax)": {
+   "loc": "allmain.c:217",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 0.9217160824408558
+  },
+  "hack.c|while (otmp) {": {
+   "loc": "hack.c:3216",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "muse.c|if (!((dx || dy) && (!dx || !dy || ax == ay) && (ax > ay ? ax : ay) < BOLT_LIM)) {": {
+   "loc": "muse.c:1185",
+   "ph": "dispatch",
+   "misp": 2.212118597858054
+  },
+  "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/wintty.c:2597": {
+   "loc": "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/wintty.c:2597",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "monmove.c|if (xx >= lmx && xx <= oomx && yy >= lmy && yy <= oomy) {": {
+   "loc": "monmove.c:1353",
+   "ph": "search",
+   "misp": 2.027775381369883
+  },
+  "monmove.c|while (bits) {": {
+   "loc": "monmove.c:2315",
+   "ph": "search",
+   "misp": 0.9217160824408558
+  },
+  "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/wintty.c:2593": {
+   "loc": "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/wintty.c:2593",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "display.c|_map_location(x, y, 1); /* map the location */\\": {
+   "loc": "display.c:855",
+   "ph": "post-move",
+   "misp": 1.4747457319053692
+  },
+  "mthrowu.c|if ((!tbx || !tby || abs(tbx) == abs(tby)) /* straight line or diagonal */": {
+   "loc": "mthrowu.c:1114",
+   "ph": "entry",
+   "misp": 1.290402515417198
+  },
+  "attrib.c|AEXE(i) += (inc_or_dec) ? (rn2(19) > ACURR(i)) : -rn2(2);": {
+   "loc": "attrib.c:452",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "worn.c|if (obj->owornmask & flag)": {
+   "loc": "worn.c:690",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "mhitu.c|if (is_animal(magr->data))": {
+   "loc": "mhitu.c:2400",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "allmain.c|if (!(moves % 3L)) {": {
+   "loc": "allmain.c:510",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 0.3686864329763423
+  },
+  "worn.c|if (!is_shield(obj))": {
+   "loc": "worn.c:574",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|*nearby = *inrange && monnear(mtmp, mtmp->mux, mtmp->muy);": {
+   "loc": "monmove.c:372",
+   "ph": "dispatch",
+   "misp": 0.9217160824408558
+  },
+  "monmove.c|if (!mtmp->mpeaceful || (Conflict && !resist(mtmp, RING_CLASS, 0, 0))) {": {
+   "loc": "monmove.c:2204",
+   "ph": "dispatch",
+   "misp": 0.7373728659526846
+  },
+  "attrib.c|} else if (newalign > u.ualign.record) {": {
+   "loc": "attrib.c:1149",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "mon.c|if (m->scary_immune < 0)": {
+   "loc": "mon.c:1955",
+   "ph": "slow path",
+   "misp": 2.9494914638107383
+  },
+  "display.c|for (y = 0; y < ROWNO; y++) {": {
+   "loc": "display.c:1836",
+   "ph": "None",
+   "misp": 3.8712075462515942
+  },
+  "mkobj.c|if (obj == thrownobj)": {
+   "loc": "mkobj.c:2278",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "options.c|&& !strncmpi(opt_name, user_string, len));": {
+   "loc": "options.c:693",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c||| (Displaced && mtmp->mux == x && mtmp->muy == y))": {
+   "loc": "monmove.c:1121",
+   "ph": "search",
+   "misp": 0.3686864329763423
+  },
+  "display.c|worm_tail = is_worm_tail(mon);": {
+   "loc": "display.c:807",
+   "ph": "post-move",
+   "misp": 1.106059298929027
+  },
+  "hack.c|if (Levitation || Is_airlevel(&u.uz) /* pugh@cornell */": {
+   "loc": "hack.c:3088",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|&& dist2(mtmp->mx, mtmp->my, mtmp->mux, mtmp->muy) <= 8": {
+   "loc": "monmove.c:2076",
+   "ph": "dispatch",
+   "misp": 0.5530296494645135
+  },
+  "mon.c||| (IS_DOOR(cell_typ) && (cell->rmflags & ~D_BROKEN))": {
+   "loc": "mon.c:2108",
+   "ph": "slow path",
+   "misp": 0.5530296494645135
+  },
+  "monmove.c|if (inrange && (!mtmp->mpeaceful || Conflict) /* mb: the rarely true term first */": {
+   "loc": "monmove.c:2075",
+   "ph": "dispatch",
+   "misp": 1.290402515417198
+  },
+  "vision.c|if (!is_clear(row, right)) {": {
+   "loc": "vision.c:2774",
+   "ph": "None",
+   "misp": 2.212118597858054
+  },
+  "worn.c|if (verysmall(mon->data) || nohands(mon->data) || is_animal(mon->data))": {
+   "loc": "worn.c:488",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "mon.c|if (notake(mdat))": {
+   "loc": "mon.c:1404",
+   "ph": "search",
+   "misp": 0.7373728659526846
+  },
+  "mon.c|if (IS_DOOR(cell_typ) && !(SPWQ(mdat, SPW_AMORPHOUS, amorphous(mdat)) || nh_mover_fog(&mover))": {
+   "loc": "mon.c:2094",
+   "ph": "slow path",
+   "misp": 2.396461814346225
+  },
+  "cmd.c|if (tlist->f_text && !occupation && multi)": {
+   "loc": "cmd.c:4982",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|if ((!mtmp->mpeaceful || !rn2(10)) && !Is_rogue_level(&u.uz)) { /* the draw precedes the level test in the original */": {
+   "loc": "monmove.c:1199",
+   "ph": "entry",
+   "misp": 0.3686864329763423
+  },
+  "hack.c|&& !m0 && i0 && (corrct == 1 || (corrct == 2 && i0 == 1))) {": {
+   "loc": "hack.c:2844",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "muse.c|if (dist2(x, y, mtmp->mux, mtmp->muy) > 25)": {
+   "loc": "muse.c:419",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "monmove.c|uses_items = (!SPWQ(ptr, SPW_MINDLESS, mindless(ptr)) && !SPWQ(ptr, SPW_ANIMAL, is_animal(ptr)) && pctload < 75);": {
+   "loc": "monmove.c:2638",
+   "ph": "slow path",
+   "misp": 0.3686864329763423
+  },
+  "hack.c|if (bigmonst(ptr)": {
+   "loc": "hack.c:706",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "muse.c|if (mtmp->mpeaceful || is_animal(mtmp->data) || mindless(mtmp->data)": {
+   "loc": "muse.c:1171",
+   "ph": "dispatch",
+   "misp": 0.18434321648817115
+  },
+  "mthrowu.c|} while (bx != ax || by != ay);": {
+   "loc": "mthrowu.c:1133",
+   "ph": "entry",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|if ((dm & D_CLOSED) && !can_open)": {
+   "loc": "monmove.c:1472",
+   "ph": "window+selection",
+   "misp": 0.3686864329763423
+  },
+  "mon.c|&& !SPWQ(mdat, SPW_CLINGER, is_clinger(mdat)))": {
+   "loc": "mon.c:2220",
+   "ph": "slow path",
+   "misp": 0.18434321648817115
+  },
+  "??:?": {
+   "loc": "??:?",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "mhitu.c|for (o = is_you ? invent : mon->minvent; o; o = o->nobj) {": {
+   "loc": "mhitu.c:891",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "dog.c|switch (obj->oclass) {": {
+   "loc": "dog.c:752",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "dogmove.c|if ((j == 0 && !rn2(++chcnt)) || j < 0": {
+   "loc": "dogmove.c:1121",
+   "ph": "slow path",
+   "misp": 0.3686864329763423
+  },
+  "attrib.c|if (tmp >= 125 || (uarmg && uarmg->otyp == GAUNTLETS_OF_POWER))": {
+   "loc": "attrib.c:1062",
+   "ph": "None",
+   "misp": 2.396461814346225
+  },
+  "allmain.c|if (u.ublesscnt)": {
+   "loc": "allmain.c:201",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 1.4747457319053692
+  },
+  "uhitm.c|}": {
+   "loc": "uhitm.c:1352",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/wintty.c:2188": {
+   "loc": "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/wintty.c:2188",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "vision.c|for (left = left_mark; left >= left_edge; --left) {": {
+   "loc": "vision.c:2828",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "display.c|_map_location(x, y, 0); /* map under the monster */": {
+   "loc": "display.c:845",
+   "ph": "post-move",
+   "misp": 0.3686864329763423
+  },
+  "vision.c|if (nh_vcs_valid && nh_vcs_x == u.ux && nh_vcs_y == u.uy && nh_vcs_epoch == nh_vis_epoch) {": {
+   "loc": "vision.c:747",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|&& (NH_TILE(x, y).doormask & (D_LOCKED | D_CLOSED)));": {
+   "loc": "monmove.c:3226",
+   "ph": "dispatch",
+   "misp": 0.5530296494645135
+  },
+  "display.c|set_corner(idx, lev, S_blcorn, (SV1 | SV2 | SV3), SV2, \"blcorn\");": {
+   "loc": "display.c:2740",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "weapon.c|if (propellor != 0) {": {
+   "loc": "weapon.c:608",
+   "ph": "None",
+   "misp": 0.7373728659526846
+  },
+  "spell.c|for (i = 0; i < MAXSPELL && spellid(i) != NO_SPELL; i++)": {
+   "loc": "spell.c:665",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 0.7373728659526846
+  },
+  "monmove.c|&& (!already_saw_mon || !couldsee(x, y)": {
+   "loc": "monmove.c:166",
+   "ph": "movemon",
+   "misp": 0.18434321648817115
+  },
+  "do_wear.c|if (uarms)": {
+   "loc": "do_wear.c:2147",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 0.7373728659526846
+  },
+  "vision.c|set_min(left_edge);": {
+   "loc": "vision.c:2787",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "allmain.c|} else if (Fast) { /* intrinsic */": {
+   "loc": "allmain.c:158",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 1.4747457319053692
+  },
+  "vision.c|if (right_edge > right_mark) {": {
+   "loc": "vision.c:2586",
+   "ph": "None",
+   "misp": 0.7373728659526846
+  },
+  "do_wear.c|if (uarmh)": {
+   "loc": "do_wear.c:2143",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 0.3686864329763423
+  },
+  "timeout.c|if ((upp->intrinsic & TIMEOUT) && !(--upp->intrinsic & TIMEOUT)) {": {
+   "loc": "timeout.c:553",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "attrib.c|if (context.botl)": {
+   "loc": "attrib.c:423",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 1.290402515417198
+  },
+  "mklev.c|if (x->lx < y->lx)": {
+   "loc": "mklev.c:70",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "hacklib.c|if (t1 != t2)": {
+   "loc": "hacklib.c:746",
+   "ph": "None",
+   "misp": 0.7373728659526846
+  },
+  "monmove.c|&& (dist2(omx, omy, gx, gy) <= 36));": {
+   "loc": "monmove.c:2594",
+   "ph": "slow path",
+   "misp": 0.3686864329763423
+  },
+  "mthrowu.c|if (IS_ROCK(NH_TILE(bx, by).typ) || closed_door(bx, by))": {
+   "loc": "mthrowu.c:1129",
+   "ph": "entry",
+   "misp": 0.18434321648817115
+  },
+  "nle.c|for (int i = 0; i < 2 * n; i++) out[i] = nh->g_nle_hero_path[i];": {
+   "loc": "nle.c:1100",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "display.c|switch (lev->wall_info & WM_MASK) {": {
+   "loc": "display.c:2697",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "monmove.c|if (g_at(mtmp->mx, mtmp->my) && likegold)": {
+   "loc": "monmove.c:1988",
+   "ph": "post-move",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c||| ((mx != u.ux || my != u.uy) && !SPWQ(mtmp->data, SPW_PASSWALL, passes_walls(mtmp->data))": {
+   "loc": "monmove.c:3293",
+   "ph": "dispatch",
+   "misp": 0.9217160824408558
+  },
+  "detect.c|&& spec_ability(uwep, SPFX_SEARCH)) ? uwep->spe : 0;": {
+   "loc": "detect.c:1739",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "sounds.c|if (level.lflags.has_vault && !rn2(200)) {": {
+   "loc": "sounds.c:83",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "monmove.c|if (!mt2_in_shop(mtmp->mx, mtmp->my) || !rn2(25)) { /* v1.9: same predicate */": {
+   "loc": "monmove.c:1997",
+   "ph": "post-move",
+   "misp": 0.3686864329763423
+  },
+  "timeout.c|while (timer_base && timer_base->timeout <= monstermoves) {": {
+   "loc": "timeout.c:1878",
+   "ph": "None",
+   "misp": 1.290402515417198
+  },
+  "monmove.c|while (cursor->index + 16 <= nh_fobj_lo + nh_fobj_count) {": {
+   "loc": "monmove.c:2413",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/topl.c:247": {
+   "loc": "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/topl.c:247",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "objnam.c|if (obj->quan != 1L) {": {
+   "loc": "objnam.c:984",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/termcap.c:589": {
+   "loc": "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/termcap.c:589",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "botl.c|fldenabl = (fld == BL_SCORE) ? flags.showscore": {
+   "loc": "botl.c:1017",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "muse.c|if (!canseemon(mtmp)) {": {
+   "loc": "muse.c:254",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "display.c|} else if (mon && mon_warning(mon) && !is_worm_tail(mon)) {": {
+   "loc": "display.c:874",
+   "ph": "post-move",
+   "misp": 1.4747457319053692
+  },
+  "mon.c|if (rockok || treeok)": {
+   "loc": "mon.c:2039",
+   "ph": "slow path",
+   "misp": 0.18434321648817115
+  },
+  "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/build/<artificial>:756": {
+   "loc": "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/build/<artificial>:756",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "apply.c|if (nh_leash_valid && nh_leash_gen == nh_invgen && nh_leash_cnt == 0) {": {
+   "loc": "apply.c:767",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "invent.c|if (otmp->otyp == otyp)": {
+   "loc": "invent.c:1235",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "hack.c|if (i < i0) {": {
+   "loc": "hack.c:2783",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|likegems = ((spw & SPW_LIKEGEMS) && load100 < 85 * ml);": {
+   "loc": "monmove.c:1218",
+   "ph": "entry",
+   "misp": 0.3686864329763423
+  },
+  "attrib.c|} else if (x == A_CON) {": {
+   "loc": "attrib.c:1075",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "steal.c|if (hero_chain && nh_no_hero_gold) {": {
+   "loc": "steal.c:73",
+   "ph": "None",
+   "misp": 0.9217160824408557
+  },
+  "monmove.c|if (mask) {": {
+   "loc": "monmove.c:2421",
+   "ph": "None",
+   "misp": 1.4747457319053692
+  },
+  "monmove.c|if (appr != 0 && (trackmask & nh_move_position_bit(omx, omy, nx, ny))) {": {
+   "loc": "monmove.c:2837",
+   "ph": "slow path",
+   "misp": 0.9217160824408558
+  },
+  "monmove.c|if (SPWQ(ptr, SPW_UNICORN, is_unicorn(ptr)) && !level.lflags.noteleport)": {
+   "loc": "monmove.c:2779",
+   "ph": "slow path",
+   "misp": 0.18434321648817115
+  },
+  "vision.c|if (viz_array == cs_rows0) {": {
+   "loc": "vision.c:281",
+   "ph": "None",
+   "misp": 0.7373728659526846
+  },
+  "monmove.c|if ((info[chi] & ALLOW_M) || (nix == mtmp->mux && niy == mtmp->muy)) {": {
+   "loc": "monmove.c:1785",
+   "ph": "execution",
+   "misp": 0.5530296494645135
+  },
+  "monmove.c|if (!nearby && (SPWQ(mdat, SPW_RANGED, ranged_attk(mdat)) || find_offensive(mtmp)))": {
+   "loc": "monmove.c:686",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "monmove.c|if (likegems)": {
+   "loc": "monmove.c:3181",
+   "ph": "slow path",
+   "misp": 0.18434321648817115
+  },
+  "pline.c|if ((pline_flags & OVERRIDE_MSGTYPE) == 0) {": {
+   "loc": "pline.c:197",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "muse.c|if (is_animal(mtmp->data) || mindless(mtmp->data))": {
+   "loc": "muse.c:417",
+   "ph": "None",
+   "misp": 1.290402515417198
+  },
+  "muse.c|for (obj = mtmp->minvent; obj; obj = obj->nobj) {": {
+   "loc": "muse.c:1777",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "mon.c|&& sengr_at(\"Elbereth\", x, y, TRUE));": {
+   "loc": "mon.c:1969",
+   "ph": "slow path",
+   "misp": 0.3686864329763423
+  },
+  "display.c|idx = (ptr->waslit || flags.lit_corridor) ? S_litcorr : S_corr;": {
+   "loc": "display.c:1888",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "wield.c|if (obj && (obj->owornmask & W_WEP) && will_weld(obj))": {
+   "loc": "wield.c:887",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "vision.c|for (obj = level.objs[x][y]; obj; obj = obj->nexthere)": {
+   "loc": "vision.c:189",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "mon.c|for (o = level.objs[x][y]; o; o = o->nexthere) { f |= nh_move_pile(o->otyp); cat |= nh_objcat(o); }": {
+   "loc": "mon.c:1838",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "sounds.c|if (level.lflags.nfountains && !rn2(400)) {": {
+   "loc": "sounds.c:39",
+   "ph": "None",
+   "misp": 0.7373728659526846
+  },
+  "invent.c|else if (ilet2 == '-') {": {
+   "loc": "invent.c:1394",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "pray.c|&& (NH_TILE(x, y).typ != SDOOR && NH_TILE(x, y).typ != SCORR))": {
+   "loc": "pray.c:166",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "pray.c|if (ParanoidPray && yn(\"Are you sure you want to pray?\") != 'y')": {
+   "loc": "pray.c:1853",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|&& sengr_at(\"Elbereth\", x, y, TRUE));": {
+   "loc": "monmove.c:1126",
+   "ph": "search",
+   "misp": 0.3686864329763423
+  },
+  "dog.c|if (!obj->cursed": {
+   "loc": "dog.c:855",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "allmain.c|if (!context.mv || Blind) {": {
+   "loc": "allmain.c:365",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 0.3686864329763423
+  },
+  "monmove.c|&& couldsee(omx, omy)": {
+   "loc": "monmove.c:1172",
+   "ph": "entry",
+   "misp": 0.5530296494645135
+  },
+  "monmove.c|if (dm & D_LOCKED) {": {
+   "loc": "monmove.c:1468",
+   "ph": "window+selection",
+   "misp": 0.7373728659526846
+  },
+  "mon.c|&& (SPWQ(mdat, SPW_FLYER, is_flyer(mdat)) || SPWQ(mdat, SPW_FLOATER, is_floater(mdat)) || SPWQ(mdat, SPW_CLINGER, is_clinger(mdat))))": {
+   "loc": "mon.c:2007",
+   "ph": "slow path",
+   "misp": 0.18434321648817115
+  },
+  "artifact.c|if (!uarmg && uwep && uwep->oartifact == ART_MASTER_KEY_OF_THIEVERY) {": {
+   "loc": "artifact.c:2201",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 0.5530296494645135
+  },
+  "vision.c|if (left != start_col) {": {
+   "loc": "vision.c:2611",
+   "ph": "None",
+   "misp": 0.7373728659526846
+  },
+  "mkmaze.c|if (typ != STONE) {": {
+   "loc": "mkmaze.c:1351",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "vision.c|if (block != (IS_ROCK(NH_TILE(x, y).typ) || does_block(x, y, &NH_TILE(x, y)))) {": {
+   "loc": "vision.c:233",
+   "ph": "None",
+   "misp": 1.106059298929027
+  },
+  "weapon.c|if (rwep[i] == DART && !likes_gems(mtmp->data)": {
+   "loc": "weapon.c:569",
+   "ph": "None",
+   "misp": 0.7373728659526846
+  },
+  "hack.c|if (TYP_AT(x, y) == STONE)": {
+   "loc": "hack.c:2756",
+   "ph": "None",
+   "misp": 0.7373728659526846
+  },
+  "weapon.c|if (otmp->otyp == x": {
+   "loc": "weapon.c:482",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "weapon.c|switch (-prop) {": {
+   "loc": "weapon.c:584",
+   "ph": "None",
+   "misp": 1.106059298929027
+  },
+  "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/build/<artificial>:1464": {
+   "loc": "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/build/<artificial>:1464",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "mon.c|if (distance == 2 && NODIAG(mon->data - mons))": {
+   "loc": "mon.c:2342",
+   "ph": "dispatch",
+   "misp": 0.5530296494645135
+  },
+  "vision.c|for (col = start; col <= stop; col++)": {
+   "loc": "vision.c:700",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "mon.c|} else if (TYP_AT(mtmp->mx, mtmp->my) == ROOM) {": {
+   "loc": "mon.c:3899",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "do_wear.c|if (uarmc)": {
+   "loc": "do_wear.c:2141",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 0.7373728659526846
+  },
+  "monmove.c|if (!*in_rooms(mtmp->mx, mtmp->my, SHOPBASE) || !rn2(25)) {": {
+   "loc": "monmove.c:3172",
+   "ph": "slow path",
+   "misp": 0.3686864329763423
+  },
+  "hacklib.c|while (*s)": {
+   "loc": "hacklib.c:220",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "mon.c|if (flag & NOTONL)": {
+   "loc": "mon.c:2192",
+   "ph": "slow path",
+   "misp": 0.3686864329763423
+  },
+  "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/wintty.c:3112": {
+   "loc": "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/wintty.c:3112",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "display.c|if (gbuf_stop[y] < x)": {
+   "loc": "display.c:1732",
+   "ph": "None",
+   "misp": 2.027775381369883
+  },
+  "vision.c|if ((IS_DOOR(lev->typ) || lev->typ == SDOOR": {
+   "loc": "vision.c:917",
+   "ph": "None",
+   "misp": 1.4747457319053692
+  },
+  "nle.c|if (HFast) b |= 128;": {
+   "loc": "nle.c:648",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "display.c|switch (lev->typ) {": {
+   "loc": "display.c:2367",
+   "ph": "None",
+   "misp": 0.9217160824408558
+  },
+  "dogmove.c||| !can_reach_location(mtmp, mtmp->mx, mtmp->my, nx, ny))": {
+   "loc": "dogmove.c:541",
+   "ph": "slow path",
+   "misp": 0.18434321648817115
+  },
+  "vision.c|if (left_edge < left_mark) {": {
+   "loc": "vision.c:2776",
+   "ph": "None",
+   "misp": 0.7373728659526846
+  },
+  "pickup.c|if (sorted && curr->oclass != *pack)": {
+   "loc": "pickup.c:921",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|if (rn2(4 * (cnt - j)))": {
+   "loc": "monmove.c:1746",
+   "ph": "window+selection",
+   "misp": 0.3686864329763423
+  },
+  "monmove.c|if (couldsee(mtmp->mx, mtmp->my) && distu(mtmp->mx, mtmp->my) <= 100": {
+   "loc": "monmove.c:272",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "monmove.c|if (mtmp->mundetected": {
+   "loc": "monmove.c:2024",
+   "ph": "post-move",
+   "misp": 0.18434321648817115
+  },
+  "weapon.c|switch (P_SKILL(type)) {": {
+   "loc": "weapon.c:1509",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "monmove.c||| (uses_items && searches_for_item(mtmp, otmp))": {
+   "loc": "monmove.c:1376",
+   "ph": "search",
+   "misp": 0.5530296494645135
+  },
+  "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/build/<artificial>:1521": {
+   "loc": "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/build/<artificial>:1521",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|likeobjs = ((spw & SPW_LIKEOBJS) && load100 < 75 * ml);": {
+   "loc": "monmove.c:1220",
+   "ph": "entry",
+   "misp": 0.7373728659526846
+  },
+  "invent.c|return ('a' <= c && c <= 'z') ? (c - 'a' + 2) : ('A' <= c && c <= 'Z') ? (c - 'A' + 2 + 26)": {
+   "loc": "invent.c:1453",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "invent.c|for (j = i; j > 0 && nh_invlet_rank(sli[j - 1].obj->invlet) > k; j--)": {
+   "loc": "invent.c:1475",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "vision.c|if (flev->lit": {
+   "loc": "vision.c:929",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "display.c|if (!(s & NH_SENSE_VALID) || (s & NH_SENSE_SPECIAL) || u.uswallow || Underwater || (x == u.ux && y == u.uy) || cansee(x, y))": {
+   "loc": "display.c:1563",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/build/<artificial>:1709": {
+   "loc": "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/build/<artificial>:1709",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "cmd.c|res = (*func)(); /* perform the command */": {
+   "loc": "cmd.c:4984",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|likegold = (SPWQ(ptr, SPW_LIKEGOLD, likes_gold(ptr)) && pctload < 95);": {
+   "loc": "monmove.c:1972",
+   "ph": "post-move",
+   "misp": 0.3686864329763423
+  },
+  "hacklib.c|return (n < 0) ? -1 : (n != 0);": {
+   "loc": "hacklib.c:578",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "muse.c|for (xx = x - 1; xx <= x + 1; xx++)": {
+   "loc": "muse.c:1750",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "mkobj.c|} while (newdif != olddif && --trylimit >= 0);": {
+   "loc": "mkobj.c:560",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "dogmove.c|if (seen[i * ROWNO + j])": {
+   "loc": "dogmove.c:1332",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "display.c||| ((s & NH_SENSE_WARNING) && mon_warning(mon)))": {
+   "loc": "display.c:1620",
+   "ph": "post-move",
+   "misp": 0.7373728659526846
+  },
+  "monmove.c|if (setlikes) {": {
+   "loc": "monmove.c:1968",
+   "ph": "post-move",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|if (mmoved == 1 || mmoved == 3) {": {
+   "loc": "monmove.c:2967",
+   "ph": "slow path",
+   "misp": 0.3686864329763423
+  },
+  "monmove.c|if ((!should_see) & ((uwep && uwep->oartifact == ART_EXCALIBUR) | ((spw & SPW_HASEYES) != 0)) & (nh_track_near[omx + 1][omy + 1] != 0)) { /* mb */": {
+   "loc": "monmove.c:1190",
+   "ph": "entry",
+   "misp": 0.5530296494645135
+  },
+  "objnam.c|if (is_poisonable(obj) && obj->opoisoned)": {
+   "loc": "objnam.c:504",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|if (mmoved == 1 && (u.ux != nix || u.uy != niy) && itsstuck(mtmp))": {
+   "loc": "monmove.c:2875",
+   "ph": "slow path",
+   "misp": 0.18434321648817115
+  },
+  "display.c|switch (ptr->typ) {": {
+   "loc": "display.c:1879",
+   "ph": "None",
+   "misp": 2.7651482473225673
+  },
+  "mcastu.c|if (!thinks_it_foundyou) {": {
+   "loc": "mcastu.c:216",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "vision.c|if (col1 < col2) {": {
+   "loc": "vision.c:1743",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "hack.c|if (otmp->oclass == COIN_CLASS)": {
+   "loc": "hack.c:3131",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "engrave.c|if ((unsigned) x < COLNO && (unsigned) y < ROWNO && !((level.move_columns[x + 1].engr >> y) & 1U)) {": {
+   "loc": "engrave.c:273",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "pickup.c|if (autopick_testobj(curr, check_costly))": {
+   "loc": "pickup.c:807",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "mkmap.c|if (get_map(i + dirs[dr * 2], j + dirs[(dr * 2) + 1], bg_typ)": {
+   "loc": "mkmap.c:143",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "mapglyph.c|if (offset == BOULDER)": {
+   "loc": "mapglyph.c:151",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "mon.c|&& !(SPWQ(m->data, SPW_TUNNELS, tunnels(m->data)) && !SPWQ(m->data, SPW_NEEDSPICK, needspick(m->data)) && nh_cell_dig(f))": {
+   "loc": "mon.c:1947",
+   "ph": "slow path",
+   "misp": 0.18434321648817115
+  },
+  "mhitu.c|if ((o->owornmask & W_ARMOR) != 0L) {": {
+   "loc": "mhitu.c:893",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "hacklib.c|if (dy < 0)": {
+   "loc": "hacklib.c:617",
+   "ph": "slow path",
+   "misp": 0.7373728659526846
+  },
+  "mapglyph.c|} else if ((offset = (glyph - GLYPH_OBJ_OFF)) >= 0) { /* object */": {
+   "loc": "mapglyph.c:149",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "mkobj.c|switch ((otmp->oclass == POTION_CLASS && otmp->otyp != POT_OIL)": {
+   "loc": "mkobj.c:1156",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "invent.c|if (next && inv_rank(next) < inv_rank(otmp)) {": {
+   "loc": "invent.c:665",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "monmove.c||| (mtmp->isshk && inhishop(mtmp))": {
+   "loc": "monmove.c:187",
+   "ph": "search",
+   "misp": 0.18434321648817115
+  },
+  "cmd.c|if (digit(key)) {": {
+   "loc": "cmd.c:5793",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "mon.c|if ((nx == u.ux && ny == u.uy)": {
+   "loc": "mon.c:2139",
+   "ph": "slow path",
+   "misp": 0.18434321648817115
+  },
+  "winrl.cc|if (ttyDisplay && ttyDisplay->toplin == 1)": {
+   "loc": "winrl.cc:764",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "muse.c|if (is_animal(mdat) || mindless(mdat))": {
+   "loc": "muse.c:1732",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "vision.c|if (left >= right_edge) {": {
+   "loc": "vision.c:2652",
+   "ph": "None",
+   "misp": 0.9217160824408558
+  },
+  "isaac64.c|for(i=ISAAC64_SZ/2;i<ISAAC64_SZ;i++){": {
+   "loc": "isaac64.c:104",
+   "ph": "RNG refill",
+   "misp": 1.106059298929027
+  },
+  "uhitm.c|if (aatyp == AT_WEAP || aatyp == AT_CLAW) {": {
+   "loc": "uhitm.c:332",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "were.c|if (!is_were(mon->data))": {
+   "loc": "were.c:12",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 0.3686864329763423
+  },
+  "mkobj.c|nh_set_owt(otmp);": {
+   "loc": "mkobj.c:1642",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "allmain.c|} else if (Warning || Warn_of_mon)": {
+   "loc": "allmain.c:375",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 0.18434321648817115
+  },
+  "mon.c||| (IS_ROCK(TYP_AT(x, y))": {
+   "loc": "mon.c:1946",
+   "ph": "slow path",
+   "misp": 0.18434321648817115
+  },
+  "dogmove.c|if (mx == fx && my == fy)": {
+   "loc": "dogmove.c:1320",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "weapon.c|if (otmp->oclass == WEAPON_CLASS && otmp->oartifact": {
+   "loc": "weapon.c:668",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|if (mtmp->mpeaceful && (!Conflict || resist(mtmp, RING_CLASS, 0, 0)))": {
+   "loc": "monmove.c:2772",
+   "ph": "slow path",
+   "misp": 0.3686864329763423
+  },
+  "monmove.c|likegems = (SPWQ(ptr, SPW_LIKEGEMS, likes_gems(ptr)) && pctload < 85);": {
+   "loc": "monmove.c:1973",
+   "ph": "post-move",
+   "misp": 0.18434321648817115
+  },
+  "allmain.c|if (context.botl || context.botlx) {": {
+   "loc": "allmain.c:381",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 0.5530296494645135
+  },
+  "vision.c|if (left_mark > left_edge) {": {
+   "loc": "vision.c:2827",
+   "ph": "None",
+   "misp": 1.6590889483935405
+  },
+  "allmain.c|if (rn2(3) == 0)": {
+   "loc": "allmain.c:160",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 0.7373728659526846
+  },
+  "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/termcap.c:594": {
+   "loc": "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/termcap.c:594",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "allmain.c|} else if (iflags.time_botl) {": {
+   "loc": "allmain.c:384",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 0.5530296494645135
+  },
+  "monmove.c|if ((!mtmp->mpeaceful || Conflict) && inrange": {
+   "loc": "monmove.c:609",
+   "ph": "None",
+   "misp": 1.106059298929027
+  },
+  "timeout.c|if (perform_bwrite(mode)) {": {
+   "loc": "timeout.c:2335",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "mkobj.c|if (obj->globby && obj->owt > 0)": {
+   "loc": "mkobj.c:1507",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "uhitm.c|if (Role_if(PM_MONK) && !Upolyd) {": {
+   "loc": "uhitm.c:311",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "vision.c|q3_path(row1, col1, row2, col2, cleardone);": {
+   "loc": "vision.c:1755",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "vision.c|} else if ((next_row[col] & COULD_SEE) && lev->waslit) {": {
+   "loc": "vision.c:954",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "monmove.c|otmp;": {
+   "loc": "monmove.c:1265",
+   "ph": "search",
+   "misp": 0.18434321648817115
+  },
+  "mon.c|for (mtmp = fmon; mtmp; mtmp = mtmp->nmon) {": {
+   "loc": "mon.c:780",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 2.212118597858054
+  },
+  "spell.c|if (uarms)": {
+   "loc": "spell.c:1771",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "pickup.c|for (n_picked = i = 0; i < n; i++) {": {
+   "loc": "pickup.c:613",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "weapon.c|armask = ((obj = which_armor(magr, W_ARMG)) != 0) ?  W_ARMG : 0L;": {
+   "loc": "weapon.c:388",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "worn.c|for (obj = mon->minvent; obj; obj = obj->nobj) {": {
+   "loc": "worn.c:543",
+   "ph": "None",
+   "misp": 0.7373728659526846
+  },
+  "display.c|if ((x != u.ux || y != u.uy) && (mon = m_at(x, y)) != 0 && sensemon(mon))": {
+   "loc": "display.c:744",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "mapglyph.c|is_you = (x == u.ux && y == u.uy),": {
+   "loc": "mapglyph.c:77",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "eat.c|if (newhs != u.uhs) {": {
+   "loc": "eat.c:3037",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "dogmove.c|if (curx == mtmp->mux && cury == mtmp->muy)": {
+   "loc": "dogmove.c:654",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "uhitm.c|if (!valid_weapon_attack || mon == u.ustuck || u.twoweap": {
+   "loc": "uhitm.c:787",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "dogmove.c|for (otmp = level.objs[x][y]; otmp; otmp = otmp->nexthere)": {
+   "loc": "dogmove.c:142",
+   "ph": "slow path",
+   "misp": 0.3686864329763423
+  },
+  "vision.c|} else if (viz_clear[row][col - 1] && viz_clear[row][col + 1]) {": {
+   "loc": "vision.c:1146",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "vision.c|if (left == right && left == start_col && start_col < (COLNO - 1)": {
+   "loc": "vision.c:2695",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "muse.c|if (!Upolyd) { /* fo: off the lines lined_up() stores tbx/tby and fails without a draw */": {
+   "loc": "muse.c:1183",
+   "ph": "dispatch",
+   "misp": 0.18434321648817115
+  },
+  "muse.c|if (typ == PICK_AXE)": {
+   "loc": "muse.c:2184",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "invent.c|if (val1 != val2)": {
+   "loc": "invent.c:348",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "rnd.c|while (n--)": {
+   "loc": "rnd.c:228",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "spell.c|for (i = 0; i < MAXSPELL && spellid(i) != NO_SPELL && i < max; i++) {": {
+   "loc": "spell.c:54",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "display.c|if (vobj_at(obj->ox, obj->oy) == obj)": {
+   "loc": "display.c:1387",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "uhitm.c|if (is_orc(mtmp->data)": {
+   "loc": "uhitm.c:317",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "spell.c|if (uarms && weight(uarms) > (int) object_defaults[SMALL_SHIELD].oc_weight) {": {
+   "loc": "spell.c:1839",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|&& nh_fobj_y[i] >= ly && nh_fobj_y[i] <= hy)": {
+   "loc": "monmove.c:2439",
+   "ph": "slow path",
+   "misp": 0.3686864329763423
+  },
+  "invent.c||| obj->nomerge || otmp->nomerge || !object_defaults[obj->otyp].oc_merge)": {
+   "loc": "invent.c:3709",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "shk.c|if (obj->oclass == FOOD_CLASS)": {
+   "loc": "shk.c:954",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "dogmove.c|if (dist2(i, j, fx, fy) >= dist)": {
+   "loc": "dogmove.c:1330",
+   "ph": "None",
+   "misp": 1.106059298929027
+  },
+  "dogmove.c|for (j = my - 1; j <= my + 1; j++) {": {
+   "loc": "dogmove.c:1327",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "hacklib.c|return (char) (('A' <= c && c <= 'Z') ? (c | 040) : c);": {
+   "loc": "hacklib.c:121",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "detect.c|for (y = u.uy - 1; y < u.uy + 2; y++) {": {
+   "loc": "detect.c:1762",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "dogmove.c|if (nx >= min_x && nx <= max_x && ny >= min_y && ny <= max_y) {": {
+   "loc": "dogmove.c:530",
+   "ph": "slow path",
+   "misp": 0.5530296494645135
+  },
+  "u_init.c|if (--trop->trquan)": {
+   "loc": "u_init.c:1261",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "muse.c|if (typ == CORPSE)": {
+   "loc": "muse.c:2192",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "teleport.c|if (x == u.ux && y == u.uy": {
+   "loc": "teleport.c:43",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|} else if (Displaced) {": {
+   "loc": "monmove.c:3272",
+   "ph": "dispatch",
+   "misp": 0.18434321648817115
+  },
+  "hack.c|for (x = u.ux - 1; x <= u.ux + 1; x++)": {
+   "loc": "hack.c:2736",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "dogmove.c|&& (otyp == MANFOOD || m_cansee(mtmp, nx, ny))": {
+   "loc": "dogmove.c:552",
+   "ph": "slow path",
+   "misp": 0.18434321648817115
+  },
+  "detect.c|if (x == u.ux && y == u.uy)": {
+   "loc": "detect.c:1765",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "monmove.c|if (!mtmp->mpeaceful && level.lflags.shortsighted": {
+   "loc": "monmove.c:1678",
+   "ph": "window+selection",
+   "misp": 0.7373728659526846
+  },
+  "dogmove.c|for (i = ilo; i <= ihi; i++)": {
+   "loc": "dogmove.c:1369",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "mon.c||| (Displaced && mon->mux == x && mon->muy == y))": {
+   "loc": "mon.c:1965",
+   "ph": "slow path",
+   "misp": 0.3686864329763423
+  },
+  "dogmove.c|for (r = 0; r * r < d2; r++)": {
+   "loc": "dogmove.c:1363",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "dogmove.c|(void) memset(&seen[i * ROWNO + jlo], 0, (size_t) (jhi - jlo + 1));": {
+   "loc": "dogmove.c:1370",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "vision.c|for (i = left_edge; i <= right; i++)": {
+   "loc": "vision.c:2782",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "engrave.c|if (x == ep->engr_x && y == ep->engr_y)": {
+   "loc": "engrave.c:253",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "invent.c|for (otmp = level.objs[x][y]; otmp; otmp = otmp->nexthere)": {
+   "loc": "invent.c:1234",
+   "ph": "None",
+   "misp": 1.6590889483935403
+  },
+  "monmove.c|&& onscary(seescaryx, seescaryy, mtmp);": {
+   "loc": "monmove.c:390",
+   "ph": "dispatch",
+   "misp": 0.7373728659526846
+  },
+  "invent.c|else if (": {
+   "loc": "invent.c:1675",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "monmove.c|&& (otmp->otyp != CORPSE": {
+   "loc": "monmove.c:1372",
+   "ph": "search",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|&& (NH_TILE(gx, gy).lit || !NH_TILE(omx, omy).lit));": {
+   "loc": "monmove.c:1173",
+   "ph": "entry",
+   "misp": 0.5530296494645135
+  },
+  "vision.c|if (right <= left_edge) {": {
+   "loc": "vision.c:2820",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "worn.c|if (!is_shirt(obj))": {
+   "loc": "worn.c:553",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/build/<artificial>:536": {
+   "loc": "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/build/<artificial>:536",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "spell.c|if (uarmg && is_metallic(uarmg))": {
+   "loc": "spell.c:1776",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "worn.c|if (!is_helmet(obj))": {
+   "loc": "worn.c:561",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "weapon.c|for (i = 0; i < SIZE(rwep); i++) {": {
+   "loc": "weapon.c:564",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|if (mtmp->minvis) {": {
+   "loc": "monmove.c:2014",
+   "ph": "post-move",
+   "misp": 0.3686864329763423
+  },
+  "pline.c|if (index(line, '%')) {": {
+   "loc": "pline.c:149",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "allmain.c|if ((!context.run || flags.runmode == RUN_TPORT)": {
+   "loc": "allmain.c:463",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 0.7373728659526846
+  },
+  "spell.c|if (spellid(spell) == SPE_HEALING || spellid(spell) == SPE_EXTRA_HEALING": {
+   "loc": "spell.c:1785",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "mondata.c|if (((o->owornmask & slotmask) != 0L": {
+   "loc": "mondata.c:139",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "vision.c|for (y = 0; y < ROWNO; y++)": {
+   "loc": "vision.c:3073",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "shk.c|if (!(obj->dknown && objects[otyp].oc_name_known)": {
+   "loc": "shk.c:2100",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "muse.c|if ((xx == u.ux && yy == u.uy)": {
+   "loc": "muse.c:540",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "mon.c|| (nh_oc_dyn[t] & nh_oc_corpse[(unsigned) pm < NUMMONS ? pm : NUMMONS]);": {
+   "loc": "mon.c:1802",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "worn.c|if (!is_suit(obj))": {
+   "loc": "worn.c:586",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "uhitm.c||| (!thrown && (is_missile(obj) || is_ammo(obj)))": {
+   "loc": "uhitm.c:749",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "mapglyph.c|} else if ((offset = (glyph - GLYPH_BODY_OFF)) >= 0) { /* a corpse */": {
+   "loc": "mapglyph.c:179",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "exper.c|if (u.urexp >= (Role_if(PM_WIZARD) ? 1000 : 2000))": {
+   "loc": "exper.c:196",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "display.c|if (context.botl || context.botlx)": {
+   "loc": "display.c:1849",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "hack.c|if ((domove_succeeded & (DOMOVE_RUSH | DOMOVE_WALK)) != 0)": {
+   "loc": "hack.c:1386",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "weapon.c|if (((strong && !wearing_shield) || !objects[hwep[i]].oc_bimanual)": {
+   "loc": "weapon.c:685",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "mon.c|if (mtmp->misc_worn_check & I_SPECIAL) {": {
+   "loc": "mon.c:939",
+   "ph": "movemon",
+   "misp": 0.18434321648817115
+  },
+  "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/getline.c:239": {
+   "loc": "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/getline.c:239",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "invent.c|if (sliarray[i].str)": {
+   "loc": "invent.c:549",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "vision.c|if (left <= right) {": {
+   "loc": "vision.c:2842",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "allmain.c|else if (flags.time && (!context.move || !context.mv))": {
+   "loc": "allmain.c:457",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|if (otmp->otyp == ROCK)": {
+   "loc": "monmove.c:1271",
+   "ph": "search",
+   "misp": 2.212118597858054
+  },
+  "allmain.c|if (flags.time && !context.run)": {
+   "loc": "allmain.c:203",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 0.5530296494645135
+  },
+  "allmain.c|if (context.move) {": {
+   "loc": "allmain.c:103",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 0.18434321648817115
+  },
+  "invent.c||| (gw_rub": {
+   "loc": "invent.c:1624",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "uhitm.c|if (ptr->mattk[i].aatyp == AT_NONE)": {
+   "loc": "uhitm.c:3018",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "mon.c|if (m->squeeze < 0) m->squeeze = cant_squeeze_thru(m->mon);": {
+   "loc": "mon.c:1939",
+   "ph": "slow path",
+   "misp": 0.18434321648817115
+  },
+  "allmain.c|if (!(moves % (long) ((MAXULEV + 12) / (u.ulevel + 2) + 1)))": {
+   "loc": "allmain.c:522",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 0.5530296494645135
+  },
+  "attrib.c|if (ATEMP(i) != equilibrium && ATIME(i) != 0) {": {
+   "loc": "attrib.c:414",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 0.18434321648817115
+  },
+  "objnam.c|if (!BSTRCMPI(basestr, endstring - al, *as))": {
+   "loc": "objnam.c:2215",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "objnam.c|} else if (with_price) { /* on floor or in container on floor */": {
+   "loc": "objnam.c:1274",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/build/<artificial>:1508": {
+   "loc": "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/build/<artificial>:1508",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "eat.c|if (!CANNIBAL_ALLOWED()": {
+   "loc": "eat.c:669",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "mkobj.c|if (otmp->timed)": {
+   "loc": "mkobj.c:1876",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "weapon.c|else if (str < 16)": {
+   "loc": "weapon.c:939",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "hack.c|for (otmp = invent; otmp; otmp = otmp->nobj) {": {
+   "loc": "hack.c:3130",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "mon.c|if (!mindless(mon->data) && mon->mpeaceful": {
+   "loc": "mon.c:3698",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "worn.c|int unseen = !canseemon(mon);": {
+   "loc": "worn.c:526",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "weapon.c|else if (str <= STR18(50))": {
+   "loc": "weapon.c:905",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "dothrow.c|if (hmon(mon, obj, hmode, dieroll)) { /* mon still alive */": {
+   "loc": "dothrow.c:1693",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "nle.c|for (otmp = level.objs[u.ux][u.uy]; otmp; otmp = otmp->nexthere) {": {
+   "loc": "nle.c:747",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "mthrowu.c|if (singleobj->oclass == GEM_CLASS": {
+   "loc": "mthrowu.c:575",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "steal.c|while ((otmp = (is_pet ? droppables(mtmp) : mtmp->minvent)) != 0) {": {
+   "loc": "steal.c:764",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c||| (likegems && otmp->oclass == GEM_CLASS": {
+   "loc": "monmove.c:1378",
+   "ph": "search",
+   "misp": 0.5530296494645135
+  },
+  "dogmove.c|for (dx = -1; dx < 2; ++dx) {": {
+   "loc": "dogmove.c:837",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "objnam.c|if (!BSTRCMPI(basestr, endstring - al, same))": {
+   "loc": "objnam.c:2263",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "vision.c|deeper = good_row(nrow) && (!limits || (*limits >= *(limits + 1)));": {
+   "loc": "vision.c:2748",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "uhitm.c|if (malive) {": {
+   "loc": "uhitm.c:512",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "display.c|if (show)": {
+   "loc": "display.c:289",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "eat.c|if ((!Unaware || !rn2(10)) /* slow metabolic rate while asleep */": {
+   "loc": "eat.c:2818",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 0.3686864329763423
+  },
+  "monmove.c|(!SPWQ(ptr, SPW_MINDLESS, mindless(ptr)) && !SPWQ(ptr, SPW_ANIMAL, is_animal(ptr)) && pctload < 75);": {
+   "loc": "monmove.c:1975",
+   "ph": "post-move",
+   "misp": 0.3686864329763423
+  },
+  "vision.c|for (row = u.uy - u.nv_range; row <= u.uy + u.nv_range;": {
+   "loc": "vision.c:835",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "objnam.c|for (as = as_is; *as; ++as) {": {
+   "loc": "objnam.c:2213",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "weapon.c|if (!obj)": {
+   "loc": "weapon.c:1667",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|likeobjs = (SPWQ(ptr, SPW_LIKEOBJS, likes_objs(ptr)) && pctload < 75);": {
+   "loc": "monmove.c:2639",
+   "ph": "slow path",
+   "misp": 0.3686864329763423
+  },
+  "mon.c|if ((mtmp->data->mlet == S_EEL || nh_typ_liquidish(TYP_AT(mtmp->mx, mtmp->my))) && minliquid(mtmp)) /* minliquid()'s first test, inlined */": {
+   "loc": "mon.c:935",
+   "ph": "movemon",
+   "misp": 0.3686864329763423
+  },
+  "worn.c|if (!is_cloak(obj))": {
+   "loc": "worn.c:557",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "hack.c|if (!isok(x, y) || (x == u.ux && y == u.uy))": {
+   "loc": "hack.c:2738",
+   "ph": "None",
+   "misp": 0.9217160824408558
+  },
+  "hack.c|if (IS_ROCK(tmpr->typ) || tmpr->typ == IRONBARS) {": {
+   "loc": "hack.c:750",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "allmain.c|if (Teleportation && !rn2(85)) {": {
+   "loc": "allmain.c:257",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 0.18434321648817115
+  },
+  "dogmove.c|if (IS_ROCK(TYP_AT(i, j)) && !passes_walls(mon->data)": {
+   "loc": "dogmove.c:1334",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "vision.c|for (x = 1; x < COLNO; x++)": {
+   "loc": "vision.c:232",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "c++/13/bits/stl_vector.h:1935": {
+   "loc": "c++/13/bits/stl_vector.h:1935",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "nle.c|if (mtmp && (mtmp->mpeaceful || mtmp->mtame))": {
+   "loc": "nle.c:810",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "hack.c|if (!test_move(u.ux, u.uy, x - u.ux, y - u.uy, DO_MOVE)) {": {
+   "loc": "hack.c:1768",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c||| conceals) && (!mt2_in_shop(omx, omy)": {
+   "loc": "monmove.c:1244",
+   "ph": "search",
+   "misp": 0.3686864329763423
+  },
+  "options.c|else if (lev->glyph == cmap_to_glyph(S_stone)": {
+   "loc": "options.c:655",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "hack.c|if (dx && dy && bad_rock(youmonst.data, ux, y)": {
+   "loc": "hack.c:858",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|&& ((!mtmp->mpeaceful || Conflict)": {
+   "loc": "monmove.c:2765",
+   "ph": "slow path",
+   "misp": 0.18434321648817115
+  },
+  "c++/13/bits/stl_construct.h:162": {
+   "loc": "c++/13/bits/stl_construct.h:162",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "mhitu.c|switch (mattk->aatyp) {": {
+   "loc": "mhitu.c:683",
+   "ph": "dispatch",
+   "misp": 0.5530296494645135
+  },
+  "display.c|register int glyph = obj_to_glyph(obj, newsym_rn2);": {
+   "loc": "display.c:277",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "topten.c|for (bp = eos(linebuf); !(*bp == ' ' && (bp - linebuf < hppos)); bp--)": {
+   "loc": "topten.c:945",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "nle.c|if (HCold_resistance) b |= 4;": {
+   "loc": "nle.c:643",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "pickup.c|for (n = 0, curr = olist; curr; curr = FOLLOW(curr, follow)) {": {
+   "loc": "pickup.c:806",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "mon.c|} else if (nmtmp) { __builtin_prefetch(nmtmp); __builtin_prefetch((const char *) nmtmp + 64); } /* v1.8: next monster, no semantic effect */": {
+   "loc": "mon.c:903",
+   "ph": "movemon",
+   "misp": 0.3686864329763423
+  },
+  "dungeon.c|for (levtmp = sp_levchn; levtmp; levtmp = levtmp->next)": {
+   "loc": "dungeon.c:1193",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "mhitu.c|if (mattk->aatyp == AT_WEAP && otmp) {": {
+   "loc": "mhitu.c:1002",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "vision.c|q2_path(row1, col1, row2, col2, cleardone);": {
+   "loc": "vision.c:1751",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/build/<artificial>:1303": {
+   "loc": "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/build/<artificial>:1303",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "options.c|if (!strcmp(boolopt[i].name, \"force_invmenu\")) boolopt[i].addr = (boolean *)&iflags.force_invmenu;": {
+   "loc": "options.c:834",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "mondata.c|if (!override_vis && !canspotmon(mtmp))": {
+   "loc": "mondata.c:920",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|if (can_open)": {
+   "loc": "monmove.c:1650",
+   "ph": "window+selection",
+   "misp": 0.18434321648817115
+  },
+  "botl.c|: initblstats[i].fldfmt;": {
+   "loc": "botl.c:1026",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "invent.c|}": {
+   "loc": "invent.c:1912",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/wintty.c:1941": {
+   "loc": "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/wintty.c:1941",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/wintty.c:2726": {
+   "loc": "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/wintty.c:2726",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c||| (conceals && !cansee(otmp->ox, otmp->oy))": {
+   "loc": "monmove.c:1309",
+   "ph": "search",
+   "misp": 0.18434321648817115
+  },
+  "nle.c|for (otmp = invent; otmp; otmp = otmp->nobj) {": {
+   "loc": "nle.c:716",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "hack.c|if ((mtmp = m_at(x, y)) != 0": {
+   "loc": "hack.c:2743",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "pickup.c|if ((*allow)(curr)) {": {
+   "loc": "pickup.c:871",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "do_wear.c|if (uarmf)": {
+   "loc": "do_wear.c:2145",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 0.18434321648817115
+  },
+  "light.c|for (x = min_x; x <= max_x; x++)": {
+   "loc": "light.c:209",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "objnam.c|if (!BSTRCMPI(basestr, endstring - al, other)) {": {
+   "loc": "objnam.c:2268",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/wintty.c:2002": {
+   "loc": "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/wintty.c:2002",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "hack.c|if ((moves % 3L) != 0L && near_capacity() >= HVY_ENCUMBER) {": {
+   "loc": "hack.c:2019",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|for (hi = lo + 1; hi <= i; hi++) nh_fobj_ptr[hi]->nh_fidx = hi;": {
+   "loc": "monmove.c:2359",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "dungeon.c|if (!strcmp(pd->tmpbranch[i].name, s))": {
+   "loc": "dungeon.c:307",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|if (!mtmp->mcansee || (Invis && !SPWQ(mtmp->data, SPW_PERCEIVES, perceives(mtmp->data)))) {": {
+   "loc": "monmove.c:381",
+   "ph": "dispatch",
+   "misp": 0.18434321648817115
+  },
+  "mondata.c|if (mattk[i].aatyp)": {
+   "loc": "mondata.c:78",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "worn.c|if (!best || best == old)": {
+   "loc": "worn.c:606",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "nle.c|if (HSleep_resistance) b |= 8;": {
+   "loc": "nle.c:644",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "pline.c|if ((pline_flags & SUPPRESS_HISTORY) != 0": {
+   "loc": "pline.c:82",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|&& (mtoo->msleeping || mtoo->mundetected": {
+   "loc": "monmove.c:1358",
+   "ph": "search",
+   "misp": 0.3686864329763423
+  },
+  "invent.c|if (ilet == ilet1 + 1) {": {
+   "loc": "invent.c:1391",
+   "ph": "None",
+   "misp": 0.5530296494645135
+  },
+  "vision.c|&& (lev->doormask & (D_CLOSED | D_LOCKED | D_TRAPPED))))": {
+   "loc": "vision.c:181",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "mon.c|if (mtmp->mpeaceful && !mtmp->mtame)": {
+   "loc": "mon.c:1448",
+   "ph": "search",
+   "misp": 0.18434321648817115
+  },
+  "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/topl.c:547": {
+   "loc": "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/topl.c:547",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "mon.c|if ((trap_type != RUST_TRAP": {
+   "loc": "mon.c:2214",
+   "ph": "slow path",
+   "misp": 0.18434321648817115
+  },
+  "muse.c|if (nohands(mdat))": {
+   "loc": "muse.c:1767",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "display.c|&& ((see_it = (tp_sensemon(mon) || MATCH_WARN_OF_MON(mon)": {
+   "loc": "display.c:866",
+   "ph": "post-move",
+   "misp": 0.18434321648817115
+  },
+  "hack.c|if (is_safepet(mtmp) && !(is_hider(mtmp->data) && mtmp->mundetected)) {": {
+   "loc": "hack.c:1810",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "allmain.c|&& (multi && (!context.travel ? !(multi % 7) : !(moves % 7L)))) {": {
+   "loc": "allmain.c:464",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 0.7373728659526846
+  },
+  "mhitu.c|if (tmp > (j = rnd(20 + i))) {": {
+   "loc": "mhitu.c:694",
+   "ph": "dispatch",
+   "misp": 0.18434321648817115
+  },
+  "mhitu.c|if (find_offensive(mtmp)) {": {
+   "loc": "mhitu.c:668",
+   "ph": "dispatch",
+   "misp": 0.18434321648817115
+  },
+  "eat.c|switch (newhs) {": {
+   "loc": "eat.c:3055",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "attrib.c|if (moves >= context.next_attrib_check && !multi) {": {
+   "loc": "attrib.c:555",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "mon.c||| resists_poison(mon));": {
+   "loc": "mon.c:2018",
+   "ph": "slow path",
+   "misp": 0.3686864329763423
+  },
+  "monmove.c|if (mtmp->mflee) { /* fe: the original's two fleeing draws, in order */": {
+   "loc": "monmove.c:2045",
+   "ph": "dispatch",
+   "misp": 0.9217160824408558
+  },
+  "mapglyph.c|if (offset != BOULDER && is_objpile(x,y))": {
+   "loc": "mapglyph.c:167",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "uhitm.c|if (!obj) { /* attack with bare hands */": {
+   "loc": "uhitm.c:721",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "mkobj.c|if (init) {": {
+   "loc": "mkobj.c:884",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "mklev.c|if (NH_TILE(x, y + 1).typ != STONE) { /* <x,y> spot not eligible */": {
+   "loc": "mklev.c:1032",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "mhitu.c|if (!ranged)": {
+   "loc": "mhitu.c:394",
+   "ph": "dispatch",
+   "misp": 0.18434321648817115
+  },
+  "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/build/<artificial>:1791": {
+   "loc": "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/build/<artificial>:1791",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "invent.c|: (k == P_SPEAR || k == P_DAGGER || k == P_KNIFE) ? 4": {
+   "loc": "invent.c:141",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "winrl.cc|if (Deaf)": {
+   "loc": "winrl.cc:368",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 0.18434321648817115
+  },
+  "hack.c|if (context.run && flags.runmode != RUN_TPORT) {": {
+   "loc": "hack.c:1979",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "do_wear.c|if (HProtection & INTRINSIC)": {
+   "loc": "do_wear.c:2159",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 0.18434321648817115
+  },
+  "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/getline.c:278": {
+   "loc": "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/getline.c:278",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "uhitm.c|wep = PROJECTILE(obj) ? uwep : obj;": {
+   "loc": "uhitm.c:1127",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/wintty.c:2705": {
+   "loc": "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/wintty.c:2705",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|if (mtmp->meating) {": {
+   "loc": "monmove.c:2480",
+   "ph": "slow path",
+   "misp": 0.18434321648817115
+  },
+  "allmain.c|if (multi > 0) {": {
+   "loc": "allmain.c:430",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 0.18434321648817115
+  },
+  "allmain.c|else if (!u.umoved)": {
+   "loc": "allmain.c:354",
+   "ph": "upkeep (mcalcdistress, mcalcmove)",
+   "misp": 0.5530296494645135
+  },
+  "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/wintty.c:3100": {
+   "loc": "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/wintty.c:3100",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "weapon.c|else if (str < 17)": {
+   "loc": "weapon.c:903",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|if (IS_DOOR(TYP_AT(mtmp->mx, mtmp->my))": {
+   "loc": "monmove.c:1853",
+   "ph": "post-move",
+   "misp": 0.18434321648817115
+  },
+  "objnam.c|switch (obj->oclass) {": {
+   "loc": "objnam.c:489",
+   "ph": "None",
+   "misp": 0.3686864329763423
+  },
+  "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/wintty.c:2016": {
+   "loc": "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/wintty.c:2016",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "nle.c|if (otmp->oclass == COIN_CLASS) { w += (q + 50L) / 100L; continue; }": {
+   "loc": "nle.c:718",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "makemon.c|} else if (!mon->m_lev) {": {
+   "loc": "makemon.c:1014",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "hacklib.c|while (val >= odd) {": {
+   "loc": "hacklib.c:642",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "mon.c|if (any_light_source())": {
+   "loc": "mon.c:1004",
+   "ph": "movemon",
+   "misp": 0.18434321648817115
+  },
+  "vision.c|for (right = right_mark; right <= right_edge; right++) {": {
+   "loc": "vision.c:2670",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "hacklib.c|else if (!*s1)": {
+   "loc": "hacklib.c:742",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "track.c|if (ndist > 2) {": {
+   "loc": "track.c:63",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "spell.c|if (uarm && is_metallic(uarm))": {
+   "loc": "spell.c:1766",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "mkobj.c|if (obj->otyp == CORPSE && obj->corpsenm >= LOW_PM) {": {
+   "loc": "mkobj.c:1538",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "spell.c|else if (uarmc && uarmc->otyp == ROBE)": {
+   "loc": "spell.c:1769",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/wintty.c:2314": {
+   "loc": "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/wintty.c:2314",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "teleport.c|for (y = ymin; y < ymax; y++) {": {
+   "loc": "teleport.c:184",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "timeout.c|if (u.uluck != baseluck": {
+   "loc": "timeout.c:494",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "mthrowu.c|if (u.uac + tlev <= (dieroll = rnd(20))) {": {
+   "loc": "mthrowu.c:73",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "uhitm.c|} else if (Role_if(PM_SAMURAI) && mtmp->mpeaceful) {": {
+   "loc": "uhitm.c:265",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "dothrow.c|if (mon && mon->isshk": {
+   "loc": "dothrow.c:1300",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "invent.c|if (!*let || index(let, otmp->oclass)": {
+   "loc": "invent.c:1578",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "makemon.c|if (!rn2(2))": {
+   "loc": "makemon.c:701",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "hack.c|if (wt <= 0)": {
+   "loc": "hack.c:3173",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c||| !couldsee(mx, my));": {
+   "loc": "monmove.c:3297",
+   "ph": "dispatch",
+   "misp": 0.3686864329763423
+  },
+  "shk.c|if ((rno < ROOMOFFSET) || NH_TILE(x, y).edge || !IS_SHOP(rno - ROOMOFFSET))": {
+   "loc": "shk.c:438",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "objnam.c|if (known) {": {
+   "loc": "objnam.c:1100",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "artifact.c|for (a = artilist + 1, arex = artiexist + 1; a->otyp; a++, arex++)": {
+   "loc": "artifact.c:286",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "muse.c|if (typ == SCR_TELEPORTATION || typ == SCR_CREATE_MONSTER": {
+   "loc": "muse.c:2173",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "rect.c|if (r2->lx > r1->hx || r2->ly > r1->hy || r2->hx < r1->lx": {
+   "loc": "rect.c:114",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "makemon.c|if ((ct -= (int) rndmonst_state.mchoices[mndx]) <= 0)": {
+   "loc": "makemon.c:1626",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|&& !(accessible(mx, my)": {
+   "loc": "monmove.c:3294",
+   "ph": "dispatch",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c||| (mtmp->mpeaceful && !mtmp->isshk) /* allow shks to follow */": {
+   "loc": "monmove.c:2600",
+   "ph": "slow path",
+   "misp": 0.18434321648817115
+  },
+  "uhitm.c|if (thrown != HMON_THROWN || !obj || !uwep": {
+   "loc": "uhitm.c:1118",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "dogmove.c|if (otyp > gtyp || otyp == UNDEF)": {
+   "loc": "dogmove.c:533",
+   "ph": "slow path",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|if (uses_items)": {
+   "loc": "monmove.c:2008",
+   "ph": "post-move",
+   "misp": 0.18434321648817115
+  },
+  "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/wintty.c:2583": {
+   "loc": "/puffertank/experiments/nethack-engine-lines-20261014/engines/gold_best2/source/win/tty/wintty.c:2583",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "invent.c|if ((gw_read && is_readable(otmp)))": {
+   "loc": "invent.c:1710",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "hack.c|}": {
+   "loc": "hack.c:1389",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "monmove.c|if (inrange && !SPWQ(mdat, SPW_NOATTACKS, noattacks(mdat))": {
+   "loc": "monmove.c:2205",
+   "ph": "dispatch",
+   "misp": 0.18434321648817115
+  },
+  "windows.c|return (iflags.use_color && windowprocs.name": {
+   "loc": "windows.c:1491",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "teleport.c|if (mtmp) {": {
+   "loc": "teleport.c:48",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "weapon.c|for (i = 0; i < SIZE(pwep); i++) {": {
+   "loc": "weapon.c:541",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "dogmove.c|if (nix != omx || niy != omy) {": {
+   "loc": "dogmove.c:1193",
+   "ph": "slow path",
+   "misp": 0.18434321648817115
+  },
+  "attrib.c|if (uarmh && uarmh->otyp == DUNCE_CAP)": {
+   "loc": "attrib.c:1082",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "vision.c|q4_path(row1, col1, row2, col2, cleardone);": {
+   "loc": "vision.c:1747",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  },
+  "weapon.c|if (((strongmonst(mtmp->data)": {
+   "loc": "weapon.c:546",
+   "ph": "None",
+   "misp": 0.18434321648817115
+  }
+ },
+ "step": {
+  "cycles": 77544.46508992705,
+  "misp": 1189.4597204003096,
+  "dsb": 4590.459018389139,
+  "l1i": 316.88119975820626
+ },
+ "lines_ins": {
+  "3255|": 9.120438161769869,
+  "3248|": 5.089438610054697,
+  "3260|": 15.163631163691347,
+  "3300|": 1.9662971081642107,
+  "3301|": 2.017417524464701,
+  "3304|": 3.14088720274125,
+  "3305|": 3.1414977754219033,
+  "3263|": 0.6664058744601872,
+  "3265|": 0.16172537449014995,
+  "3272|": 0.22190381911411408,
+  "3268|": 0.010827763207877879,
+  "3281|": 1.3385105987341548,
+  "3283|": 0.00844076866316732,
+  "3273|": 0.2025622448499326,
+  "3289|": 0.8331421114344009,
+  "3297|": 0.13546586258308252,
+  "3287|": 0.13082432712910216,
+  "3290|": 0.8084671565136454,
+  "3291|": 0.34377762397724576,
+  "3292|": 0.15628783126589926,
+  "3293|": 1.0489615506385679,
+  "3294|": 0.7353409189401755,
+  "3295|": 0.0030510630625903866,
+  "2038|": 8.001283900093437,
+  "2043|": 5.000802437558399,
+  "2039|": 1.0001604875116796,
+  "2044|": 6.599988992202724,
+  "2045|": 2.0003209750233593,
+  "2054|": 11.001058085934375,
+  "2055|": 3.809750799415558,
+  "2056|": 2.8542634510524665,
+  "2061|": 7.308261017506256,
+  "2070|": 5.837858746813718,
+  "2075|": 2.1760982656803884,
+  "2099|": 2.0000853875863425,
+  "2136|": 12.0,
+  "2151|": 4.0,
+  "2155|": 2.0,
+  "2156|": 10.999841570020521,
+  "2157|": 5.817675899070844,
+  "2158|": 3.802742330355827,
+  "2165|": 2.844865929915824,
+  "2179|": 3.153051847496742,
+  "2183|": 10.017487994942586,
+  "2184|": 4.052305040465229,
+  "2185|": 5.994050645640745,
+  "2188|": 1.571395981588173,
+  "2048|": 1.000199066240449,
+  "2219|": 8.001283900093437,
+  "2204|": 0.9852773283355876,
+  "2169|": 0.4234452708008147,
+  "2174|": 0.8468905416016294,
+  "2205|": 0.6866789964283813,
+  "2209|": 0.6051572559001664,
+  "2212|": 1.9275861829511338,
+  "2214|": 0.29542381691255465,
+  "2160|": 0.049300014685636086,
+  "368|": 1.0225423227943962,
+  "372|": 1.1849868047888032,
+  "381|": 1.5296213909277747,
+  "385|": 0.1712826115638968,
+  "386|": 0.1712826115638968,
+  "390|": 0.46684016806951784,
+  "389|": 0.3529104950345318,
+  "370|": 1.027086125468828,
+  "2059|": 0.1010526077548903,
+  "2076|": 0.5854499552872534,
+  "397|": 0.048674782088050546,
+  "2060|": 0.04873007826595301,
+  "2077|": 0.024519611239578278,
+  "2087|": 0.00039067392666903796,
+  "2088|": 0.0011625056935773875,
+  "2089|": 0.0007813478533380759,
+  "2090|": 0.0007597437652273457,
+  "2091|": 0.00037987188261367284,
+  "2092|": 0.0023489301989916547,
+  "2137|": 0.39411514927524716,
+  "2141|": 0.004305386130638377,
+  "2062|": 0.21696471306556095,
+  "2065|": 0.21693590761474665,
+  "2066|": 4.475132537222686e-05,
+  "2064|": 5.143830502554812e-05,
+  "2215|": 3.780715419377787e-05,
+  "2206|": 0.1507216922790847,
+  "2207|": 0.06835996422980269,
+  "2213|": 7.458554228704477e-05,
+  "2046|": 0.06572838054469564,
+  "2050|": 0.02198293122724337,
+  "2051|": 3.6521196568139165e-05,
+  "3296|": 0.0005349583722657005,
+  "2053|": 0.0033851548537313218,
+  "395|": 0.16991538141631773,
+  "392|": 0.008919144899904917,
+  "393|": 0.028977769136142535,
+  "2047|": 0.00019289364384580544,
+  "2142|": 0.001450560201720457,
+  "2143|": 0.002180469750032985,
+  "2140|": 0.00036264005043011425,
+  "2124|": 0.00020575322010219247,
+  "2125|": 5.246707112605908e-05,
+  "2126|": 9.413209819675306e-05,
+  "2128|": 0.00026130658952978447,
+  "2129|": 0.00010699167445314009,
+  "2040|": 3.086298301532887e-05,
+  "2127|": 2.2632854211241173e-05,
+  "394|": 2.571915251277406e-07,
+  "2063|": 2.160408811073021e-05,
+  "2274|": 0.00016357380998124302,
+  "2277|": 0.007047304980025221,
+  "2278|": 0.0068292065667168965,
+  "2279|": 0.0023036644905691725,
+  "2280|": 0.00921465796227669,
+  "2281|": 2.7262301663540502e-05,
+  "2283|": 5.4524603327081005e-05,
+  "2284|": 0.00021809841330832402,
+  "2285|": 0.00016357380998124302,
+  "2286|": 0.00016357380998124302,
+  "2288|": 0.00024536071497186456,
+  "2289|": 0.013849249245078576,
+  "2290|": 0.00016357380998124302,
+  "1134|": 8.0,
+  "1136|": 4.0,
+  "1135|": 2.0,
+  "1150|": 5.0,
+  "1149|": 10.0,
+  "1160|": 3.993591044385342,
+  "1171|": 6.839821375341968,
+  "1164|": 2.926573105533656,
+  "1170|": 2.9221882472217526,
+  "1173|": 5.947637863016193,
+  "1174|": 6.82867057957853,
+  "1178|": 1.979704759560645,
+  "1179|": 2.0149186516065596,
+  "1180|": 3.7368719800892607,
+  "1183|": 3.0508598812855356,
+  "1184|": 4.556721404738959,
+  "1190|": 17.563719071754637,
+  "1199|": 9.970883090248764,
+  "1204|": 5.507799204403736,
+  "1047|": 14.563636770466594,
+  "1209|": 3.639419796494634,
+  "1048|": 10.012500279695784,
+  "1213|": 6.0819705397395625,
+  "1215|": 4.483625258573929,
+  "1214|": 1.8302011263445652,
+  "1218|": 3.012941620352903,
+  "1217|": 2.530016179918846,
+  "1221|": 2.7677828007282637,
+  "1222|": 3.655906030446847,
+  "1223|": 2.7453016895168476,
+  "1224|": 0.9151005631722826,
+  "1244|": 3.480928605432965,
+  "1236|": 13.833430680325595,
+  "1237|": 1.9870344608352604,
+  "1240|": 7.429066448774007,
+  "1241|": 4.556471928959586,
+  "1243|": 3.884912450718889,
+  "1417|": 2.018138689501159,
+  "1432|": 3.899323920637897,
+  "1438|": 22.421112543667906,
+  "1447|": 3.899323920637897,
+  "1440|": 1.9496619603189485,
+  "1449|": 17.650398016744713,
+  "1448|": 7.390322345854188,
+  "1456|": 19.394659623733943,
+  "1458|": 1.8471104403556136,
+  "1459|": 0.9235552201778068,
+  "1460|": 2.7706656605334206,
+  "1477|": 3.5843682077325663,
+  "1478|": 5.120391095720771,
+  "1491|": 2.6303522520847302,
+  "1493|": 11.15390443740254,
+  "1492|": 11.022938912126143,
+  "1494|": 1.863345398187777,
+  "1506|": 4.650172974160225,
+  "1507|": 1.8471104403556136,
+  "1519|": 1.8471104403556136,
+  "1520|": 1.8471104403556136,
+  "1522|": 4.0938314413038785,
+  "1526|": 1.3542368317296156,
+  "1527|": 1.3542368317296156,
+  "1533|": 5.425247926200435,
+  "1517|": 0.9864087138546246,
+  "1536|": 3.4524304984911858,
+  "1535|": 3.4524304984911858,
+  "1534|": 2.4660217846365615,
+  "1537|": 2.4660217846365615,
+  "1539|": 1.4796130707819368,
+  "1540|": 1.4796130707819368,
+  "1558|": 0.4932043569273123,
+  "1559|": 2.6448614547832867,
+  "1560|": 0.5826241920006748,
+  "1562|": 2.3304967680026993,
+  "1573|": 0.5826241920006748,
+  "1574|": 1.258841408761435,
+  "1575|": 1.1663342466204392,
+  "1577|": 9.315070677517063,
+  "1581|": 1.3542368317296156,
+  "1582|": 1.8801163431583068,
+  "1583|": 2.6321628804216295,
+  "1586|": 1.8801163431583068,
+  "1584|": 1.128069805894984,
+  "1594|": 0.7520465372633227,
+  "1589|": 1.5040930745266454,
+  "1590|": 1.5991065680800112,
+  "1595|": 1.128069805894984,
+  "1078|": 0.48923331977934,
+  "1079|": 0.48923331977934,
+  "1080|": 0.7338499796690099,
+  "1592|": 0.97846663955868,
+  "1611|": 4.49344200189653,
+  "1612|": 2.9956280012643535,
+  "1613|": 0.7489070003160884,
+  "1614|": 1.4978140006321767,
+  "1774|": 1.5859026123714781,
+  "1785|": 1.6735637717960172,
+  "1813|": 1.577152442303582,
+  "1822|": 2.365728663455373,
+  "1824|": 9.462914653821493,
+  "1826|": 7.097256975227055,
+  "1825|": 1.577152442303582,
+  "1829|": 4.731457326910746,
+  "1827|": 0.788576221151791,
+  "1831|": 2.365728663455373,
+  "1830|": 1.577152442303582,
+  "1836|": 6.316930429435262,
+  "1838|": 1.578539219007071,
+  "1841|": 43.282364145649616,
+  "1842|": 7.155688317820826,
+  "1851|": 6.477752032906112,
+  "1946|": 1.5031697569514368,
+  "1858|": 1.7027179743183976,
+  "1963|": 49.294722198432005,
+  "1965|": 4.11356420387778,
+  "2020|": 8.622596127261453,
+  "2032|": 9.0,
+  "1216|": 4.458678966594165,
+  "1219|": 1.7261645825151428,
+  "1220|": 1.9301308359007476,
+  "1055|": 5.041513541262394,
+  "1056|": 1.1824442093713905,
+  "1058|": 2.7590364885332446,
+  "1248|": 2.9756341892924483,
+  "1249|": 5.59099911963341,
+  "1250|": 1.734335042885401,
+  "1256|": 2.4589142968396565,
+  "1257|": 1.7563673548854688,
+  "1258|": 1.7563673548854688,
+  "1259|": 1.7563673548854688,
+  "1262|": 1.405093883908375,
+  "2301|": 1.7564146781260923,
+  "2297|": 1.7563673548854688,
+  "2300|": 0.35127347097709377,
+  "2302|": 3.86412648884959,
+  "2303|": 10.744950880276573,
+  "2304|": 5.862145085340006,
+  "2305|": 13.023598608388095,
+  "2307|": 17.78746618252934,
+  "2306|": 3.756363497012592,
+  "2309|": 1.4238909837138611,
+  "2311|": 0.586244677099898,
+  "2312|": 0.3908297847332654,
+  "2314|": 0.3908297847332654,
+  "2315|": 0.997497526460507,
+  "2313|": 0.7816595694665308,
+  "2319|": 10.870534672889672,
+  "2318|": 3.25414046206515,
+  "2316|": 0.8391747958477972,
+  "2317|": 0.2097936989619493,
+  "2320|": 0.585169359333339,
+  "2321|": 1.2705626553276068,
+  "1186|": 2.1485931752171274,
+  "1187|": 1.3907657440435086,
+  "1188|": 0.3832987024944749,
+  "1596|": 0.23436217659130185,
+  "1597|": 0.48500920617064197,
+  "1610|": 0.2485876970376423,
+  "2325|": 1.3477892973861882,
+  "1263|": 0.13068878719535984,
+  "1337|": 1.5278372533179636,
+  "1387|": 3.651873267332844,
+  "1109|": 2.485339182897381,
+  "1338|": 0.24469073104890676,
+  "1344|": 0.7340721931467203,
+  "1346|": 0.4893814620978135,
+  "1347|": 0.4893814620978135,
+  "1353|": 2.0929899106336607,
+  "1357|": 2.228654582265667,
+  "1366|": 5.713755605810779,
+  "1367|": 0.8162508008301114,
+  "1370|": 0.5845737037611431,
+  "1385|": 1.135261138129081,
+  "1386|": 1.5136626567935985,
+  "1388|": 0.29215568420275645,
+  "1108|": 1.6593842886326746,
+  "1110|": 0.5556702629757625,
+  "1111|": 0.3704468419838417,
+  "1113|": 0.5480437626811496,
+  "1115|": 1.2965639469434458,
+  "1118|": 0.9891552621514637,
+  "1120|": 0.17419967784189563,
+  "1126|": 0.418243315013581,
+  "1121|": 0.6856674621600539,
+  "1392|": 2.043419073272065,
+  "1397|": 0.2919170104674379,
+  "1398|": 0.2919170104674379,
+  "1400|": 0.33365533712279327,
+  "1191|": 0.003802576699013645,
+  "1192|": 0.0030420613592109158,
+  "1193|": 0.0013281370357596525,
+  "1194|": 0.001992205553639479,
+  "1591|": 0.3942198262259741,
+  "1593|": 0.7884396524519482,
+  "1085|": 0.26281321748398273,
+  "1086|": 0.26281321748398273,
+  "1087|": 0.3942198262259741,
+  "1463|": 0.2893967907127111,
+  "1142|": 0.09675673771068165,
+  "1156|": 0.4775431933877088,
+  "1465|": 0.3556464984788407,
+  "1467|": 2.376771181586733,
+  "1466|": 0.11854883282628025,
+  "1468|": 0.2370976656525605,
+  "1472|": 0.4989834504969326,
+  "1473|": 0.006188799669148822,
+  "1464|": 0.2370976656525605,
+  "1140|": 0.362542832033616,
+  "1143|": 0.12084761067787199,
+  "1141|": 0.060423805338935994,
+  "1480|": 0.14248359053771803,
+  "1481|": 0.7124179526885902,
+  "1482|": 0.5160550523603367,
+  "1483|": 0.4651792252002429,
+  "1484|": 0.6016386186448939,
+  "1485|": 0.147605559760637,
+  "1486|": 2.409484914816881,
+  "1487|": 0.08460778163822257,
+  "1175|": 0.12866674742480555,
+  "1525|": 3.745209614950852,
+  "1521|": 0.036640019052748184,
+  "1637|": 0.5910752483248473,
+  "1639|": 0.1496414878735482,
+  "1640|": 0.10673731203478876,
+  "1642|": 0.15382727994500217,
+  "1644|": 0.5127575998166739,
+  "1643|": 0.03348093554960414,
+  "1646|": 0.10916854352182129,
+  "1648|": 0.10255151996333478,
+  "1650|": 0.10255151996333478,
+  "1652|": 0.05127575998166739,
+  "1654|": 0.15382727994500217,
+  "1656|": 0.4614818398350065,
+  "1657|": 0.7266797371399737,
+  "1658|": 1.0201152063717658,
+  "1672|": 4.122125852557756,
+  "1669|": 0.20510303992666956,
+  "1668|": 0.15382727994500217,
+  "1674|": 0.6866499337860419,
+  "1673|": 0.20510303992666956,
+  "1677|": 0.5640333597983412,
+  "1678|": 0.37026114970269947,
+  "1738|": 0.7140822390476917,
+  "1161|": 0.42144946456582344,
+  "1853|": 0.09069293312274491,
+  "1854|": 0.40674633945732075,
+  "1857|": 0.3697693995066552,
+  "1861|": 0.07395387990133104,
+  "1870|": 0.07395387990133104,
+  "1897|": 0.369722590649082,
+  "1968|": 0.08241136601363167,
+  "1969|": 1.1288899896686164,
+  "1972|": 0.45510014652201186,
+  "1973|": 0.23182858287726846,
+  "1975|": 0.11843746889589993,
+  "1976|": 0.08686875233562054,
+  "1977|": 0.22037687302943068,
+  "1978|": 0.10722571874100634,
+  "1983|": 0.1236170490204475,
+  "1988|": 0.5313108820563388,
+  "1992|": 0.20602841503407918,
+  "1997|": 0.3319643028450784,
+  "2000|": 0.06413533623805442,
+  "2002|": 0.06413533623805442,
+  "2004|": 0.06413533623805442,
+  "2006|": 0.06413533623805442,
+  "2008|": 0.06413533623805442,
+  "2009|": 0.08516022903419695,
+  "2010|": 0.09620300435708162,
+  "2014|": 0.08241136601363167,
+  "1647|": 0.004411349038991007,
+  "1245|": 0.10447994201874257,
+  "1410|": 0.04092148637154968,
+  "1264|": 0.030560011398728392,
+  "1265|": 0.1633659992289398,
+  "1316|": 0.5060258688379804,
+  "1300|": 0.34456925949158895,
+  "1310|": 0.011574647396848837,
+  "1266|": 0.6090130712448816,
+  "1271|": 0.15274553239031488,
+  "1273|": 0.28396619165963893,
+  "1275|": 0.1356289220100135,
+  "1276|": 0.17032971696329852,
+  "1282|": 0.7459590710550742,
+  "1286|": 0.6781446100500674,
+  "1295|": 1.7583999395085532,
+  "1296|": 0.25119999135836474,
+  "1299|": 0.1502098811440805,
+  "1304|": 0.05935260263677895,
+  "1305|": 0.06536985555866758,
+  "1306|": 0.058586171891898284,
+  "1307|": 0.05957790241279085,
+  "1309|": 0.22759598194824124,
+  "1314|": 0.32592030200457645,
+  "1315|": 0.3786975461099396,
+  "1317|": 0.07829115778108527,
+  "1321|": 0.6535619868868329,
+  "1322|": 0.1944072159711822,
+  "1323|": 0.16294832019213235,
+  "1324|": 0.1944072159711822,
+  "1325|": 0.15552577277694576,
+  "1326|": 0.07776288638847288,
+  "1327|": 0.07776288638847288,
+  "1329|": 0.08726122660296547,
+  "1371|": 1.0342784864690253,
+  "1375|": 0.22363754718500017,
+  "1376|": 0.3464207812809835,
+  "1377|": 0.16813844516921017,
+  "1378|": 0.17381980595928195,
+  "1380|": 0.754700753802641,
+  "1381|": 0.05941432860280961,
+  "1393|": 0.44368495787074225,
+  "1394|": 0.3169178270505302,
+  "1395|": 0.3169178270505302,
+  "1396|": 0.3169178270505302,
+  "1372|": 0.17317991344476413,
+  "1373|": 0.00502449363489554,
+  "1374|": 7.40711592367893e-05,
+  "1741|": 1.2282384463780103,
+  "1676|": 0.03967487904925552,
+  "1667|": 0.03967487904925552,
+  "1739|": 0.39508784762328025,
+  "1740|": 0.2633918984155202,
+  "1750|": 0.9223363895402265,
+  "1753|": 1.071580002124402,
+  "1751|": 0.15867379704450932,
+  "1755|": 0.614890926360151,
+  "1758|": 0.8198545684802012,
+  "1759|": 0.10248182106002515,
+  "1756|": 0.3074454631800755,
+  "1757|": 0.3565176061744484,
+  "1576|": 0.00032251817251018674,
+  "1742|": 0.06312148724600086,
+  "1743|": 0.07030896160722071,
+  "1746|": 0.5393226552555931,
+  "1744|": 0.06322436385605196,
+  "1767|": 0.15869951619702208,
+  "1770|": 0.16288633703457658,
+  "1789|": 2.8291067764051464e-05,
+  "1791|": 2.880545081430695e-05,
+  "1793|": 2.2632854211241173e-05,
+  "1795|": 1.1316427105620586e-05,
+  "1798|": 1.9032172859452806e-05,
+  "1806|": 1.1316427105620586e-05,
+  "1809|": 0.0877120833465144,
+  "1358|": 0.05756357838799039,
+  "1359|": 0.03306505685347259,
+  "1360|": 0.04304408802842892,
+  "1172|": 0.20588901722745992,
+  "2326|": 0.17326555822263168,
+  "2327|": 1.2904057530657873,
+  "2328|": 0.11783975579150306,
+  "2024|": 0.09441500887439358,
+  "2025|": 0.7694015641874176,
+  "2026|": 0.1529219657765525,
+  "2027|": 0.14162251331159037,
+  "2031|": 0.04720750443719679,
+  "1238|": 0.03284490090796324,
+  "1418|": 0.3113375425298336,
+  "1422|": 0.2335031568973752,
+  "1205|": 0.0779290321137054,
+  "1206|": 0.1661315796986384,
+  "1495|": 0.0045090818185395485,
+  "1287|": 0.017964313647122424,
+  "1288|": 0.009011991040476031,
+  "1289|": 0.011937030255753824,
+  "1651|": 0.021799553669827294,
+  "1989|": 7.972937278959959e-05,
+  "1122|": 0.015496818155046882,
+  "1123|": 0.006663318033009504,
+  "1124|": 0.013224788222068422,
+  "1125|": 0.010978220250077608,
+  "1207|": 0.07917281032922316,
+  "1212|": 0.014470623969787197,
+  "1469|": 0.03324020428208458,
+  "1470|": 0.034980104949573744,
+  "1745|": 5.349583722657004e-05,
+  "2001|": 0.0287938771956762,
+  "1379|": 0.014425358261364716,
+  "1412|": 0.02937641600009053,
+  "1413|": 0.0660969360002037,
+  "1974|": 0.0051301993517230415,
+  "1163|": 0.0016990072149938543,
+  "2015|": 0.001150160500371256,
+  "2016|": 0.0008626203752784419,
+  "2007|": 0.003735706902480432,
+  "1948|": 0.003394928131686176,
+  "1949|": 0.011033516427980072,
+  "1954|": 0.012453985221260584,
+  "1843|": 0.001189767995240928,
+  "1848|": 0.00036778388093266904,
+  "1844|": 0.000594883997620464,
+  "1845|": 0.000568136079007179,
+  "2003|": 0.0005365015214164669,
+  "1796|": 2.880545081430695e-05,
+  "1301|": 0.06733891387504555,
+  "1302|": 0.0019664864011267047,
+  "1303|": 0.00021809841330832402,
+  "1308|": 9.721839649828595e-05,
+  "1898|": 1.6460257608175397e-05,
+  "1905|": 3.2920515216350794e-05,
+  "1906|": 1.6460257608175397e-05,
+  "1908|": 1.5431491507664435e-05,
+  "1910|": 3.780715419377787e-05,
+  "1911|": 5.966843382963582e-05,
+  "1913|": 6.584103043270159e-05,
+  "1915|": 4.11506440204385e-05,
+  "1907|": 6.686979653321255e-06,
+  "1871|": 3.626400504301142e-05,
+  "1876|": 1.6460257608175397e-05,
+  "1872|": 0.00012268035748593228,
+  "1873|": 4.629447452299331e-06,
+  "1771|": 5.658213552810293e-06,
+  "1772|": 5.658213552810293e-06,
+  "1799|": 2.0575322010219246e-06,
+  "420|": 11.890967253603446,
+  "436|": 7.1343895160504225,
+  "428|": 2.378193450720689,
+  "987|": 16.647354155044823,
+  "959|": 3.567290176081034,
+  "960|": 3.567290176081034,
+  "961|": 1.1890967253603446,
+  "965|": 3.567290176081034,
+  "988|": 13.631663157288306,
+  "963|": 3.567290176081034,
+  "989|": 10.70139343796399,
+  "880|": 4.437638127923464,
+  "437|": 2.319069748541274,
+  "881|": 5.417202460911389,
+  "882|": 2.549417679808382,
+  "883|": 0.6375929650916515,
+  "885|": 0.1889362378486649,
+  "391|": 0.07160752161759067,
+  "371|": 0.035485229104924625,
+  "422|": 0.0023455867091649943,
+  "408|": 1.77462152338141e-05,
+  "2449|": 0.36128902334861823,
+  "2460|": 0.20071612408256567,
+  "2466|": 0.16057289926605253,
+  "2468|": 0.08028644963302627,
+  "2478|": 0.08001639853164215,
+  "2480|": 0.1600327970632843,
+  "2486|": 0.47884278216417925,
+  "2497|": 0.3189902763600095,
+  "2498|": 0.23935683600928256,
+  "2499|": 0.15278899775806148,
+  "2501|": 2.0482336986224565,
+  "2503|": 0.10200395920633781,
+  "2506|": 0.1595379605689385,
+  "2512|": 0.11911568294766178,
+  "2522|": 0.05076189131446216,
+  "2532|": 0.10152378262892432,
+  "2552|": 0.05076189131446216,
+  "2571|": 0.10152378262892432,
+  "2581|": 0.15261796539385153,
+  "2583|": 0.10119149117845928,
+  "2585|": 0.05059574558922964,
+  "2584|": 0.07589361838384447,
+  "2586|": 0.05059574558922964,
+  "2587|": 0.07589336119231933,
+  "2588|": 0.10144611078833575,
+  "2592|": 0.10119046241235877,
+  "2594|": 0.08887921848754408,
+  "2596|": 0.050595231206179384,
+  "2605|": 0.20358998218434304,
+  "2598|": 0.15279697069534043,
+  "2600|": 0.12639420310877683,
+  "2611|": 0.2709602734254542,
+  "2614|": 0.360612095254482,
+  "2622|": 0.3625464327149677,
+  "2660|": 0.43776055108942474,
+  "2457|": 0.0262109027088183,
+  "2455|": 0.01310545135440915,
+  "2454|": 0.01310545135440915,
+  "2453|": 0.05256300356493173,
+  "2661|": 0.055089395916261524,
+  "2664|": 0.11267715030761392,
+  "2667|": 0.11563022339913064,
+  "2754|": 0.059622653738163084,
+  "2815|": 0.3011998241838734,
+  "2765|": 0.1916647827387451,
+  "2764|": 0.12967468101178117,
+  "2772|": 0.046680776193735174,
+  "2773|": 0.0144168709410355,
+  "2776|": 0.12630932990548469,
+  "2779|": 0.06956310618435026,
+  "2780|": 0.004759843555539095,
+  "2781|": 0.050523731962193875,
+  "2787|": 0.2778805257920663,
+  "2783|": 0.050523731962193875,
+  "2789|": 0.15155087775609652,
+  "2791|": 0.050523731962193875,
+  "2795|": 0.12630932990548469,
+  "2797|": 0.050523731962193875,
+  "2807|": 0.25261865981096937,
+  "2812|": 0.22225591431201397,
+  "2810|": 0.12630932990548469,
+  "2813|": 1.2476216856692626,
+  "2817|": 0.09390371212243963,
+  "2820|": 0.170610570108738,
+  "2827|": 3.5878264049794337,
+  "2458|": 0.025261865981096938,
+  "2829|": 0.3949268457285503,
+  "2831|": 0.2961951342964127,
+  "2832|": 0.19746342286427515,
+  "2834|": 0.19746342286427515,
+  "2837|": 0.9696583442061051,
+  "2852|": 0.628443119393707,
+  "2857|": 1.470988410178303,
+  "2860|": 0.4488879424240764,
+  "2859|": 0.5386655309088917,
+  "2863|": 0.08977758848481529,
+  "2828|": 0.39756588796788606,
+  "2861|": 0.628443119393707,
+  "2862|": 0.35911035393926116,
+  "2872|": 0.04619005476379145,
+  "2875|": 0.1622274123471993,
+  "2878|": 0.7717147447644164,
+  "2893|": 0.06926656435587797,
+  "2897|": 0.047011010111999194,
+  "2908|": 0.09254959874264207,
+  "2936|": 0.092108515277048,
+  "2932|": 0.046054257638524,
+  "2945|": 0.069081386457786,
+  "2948|": 0.299352674650406,
+  "2949|": 0.7598952510356459,
+  "2951|": 0.138162772915572,
+  "2952|": 0.046054257638524,
+  "2953|": 0.046054257638524,
+  "2955|": 0.046054257638524,
+  "2740|": 0.023063135632779883,
+  "2968|": 0.22385255930000697,
+  "2970|": 0.04653211949221134,
+  "2985|": 0.09292021173035114,
+  "3007|": 0.09292021173035114,
+  "3008|": 0.11615026466293893,
+  "3013|": 0.046458562716024804,
+  "3016|": 0.32520993901217365,
+  "3109|": 0.043884075549496124,
+  "3125|": 0.17430486917567287,
+  "3129|": 0.1393756881480744,
+  "3130|": 0.023229281358012402,
+  "3138|": 0.046458562716024804,
+  "3140|": 0.21235249744544518,
+  "3196|": 0.2559081394173532,
+  "3205|": 0.04653057634306058,
+  "2623|": 0.0370008587625024,
+  "2624|": 0.06744359082577255,
+  "2633|": 0.5485998107584759,
+  "2636|": 0.08910348949745547,
+  "2637|": 0.09006641456753374,
+  "2640|": 0.07699465530291633,
+  "2638|": 0.05174050506757322,
+  "2639|": 0.02913979979697301,
+  "2641|": 0.032838985502885304,
+  "2642|": 0.04876968576082268,
+  "2668|": 0.11730891248363941,
+  "2643|": 0.01219242144020567,
+  "2662|": 0.0022468251635159417,
+  "2853|": 0.06497352341844573,
+  "2513|": 0.05729712796795805,
+  "2514|": 0.04297284597596854,
+  "2516|": 0.028648563983979025,
+  "2967|": 0.04351063345501065,
+  "2811|": 0.009972344195303014,
+  "2782|": 1.0802044055365105e-05,
+  "2672|": 0.054235520052837424,
+  "2676|": 0.08135328007925614,
+  "2673|": 0.054235520052837424,
+  "2674|": 0.045196266710697854,
+  "2675|": 0.03615701336855828,
+  "2677|": 0.19906341134209482,
+  "2696|": 0.49041357168815114,
+  "2683|": 0.18034321180262197,
+  "2685|": 0.054516887581327174,
+  "2686|": 0.054516887581327174,
+  "2692|": 0.4361351006506174,
+  "2705|": 1.4711663867136915,
+  "2706|": 0.2101666266733845,
+  "2709|": 0.15476654339476867,
+  "2710|": 0.29239307198044934,
+  "2714|": 0.08744666169258257,
+  "2715|": 0.486950230610781,
+  "2716|": 0.08493107138530814,
+  "2717|": 0.15784718348274876,
+  "2719|": 0.08419344609124178,
+  "2720|": 0.16777117567132774,
+  "2718|": 0.0901013926149511,
+  "2678|": 2.9770502858298014,
+  "2724|": 0.1165874902556561,
+  "2725|": 0.1165874902556561,
+  "2726|": 0.2396150563005108,
+  "2601|": 0.07611300275477842,
+  "2602|": 0.04359293474305152,
+  "2843|": 0.4073558833718735,
+  "2844|": 0.031367592787629496,
+  "2847|": 0.19476831287246155,
+  "2845|": 0.019422589594596716,
+  "2697|": 0.013869310184038539,
+  "2698|": 0.014884445133717731,
+  "2699|": 0.014886502665918754,
+  "2755|": 0.004943221112955174,
+  "2593|": 0.028593010614551433,
+  "2597|": 0.007147866866350167,
+  "2711|": 0.01805021561651509,
+  "2712|": 0.0006411784721434573,
+  "3111|": 1.285957625638703e-06,
+  "3117|": 5.658213552810293e-06,
+  "3021|": 0.0041847633053534675,
+  "2484|": 0.00024536071497186456,
+  "3143|": 0.002964389518622338,
+  "3158|": 0.004446584277933507,
+  "3163|": 0.024686014156335926,
+  "3167|": 0.005928779037244676,
+  "3172|": 0.017234918481860154,
+  "3175|": 0.0021758403025806854,
+  "3177|": 0.0021758403025806854,
+  "3179|": 0.0021758403025806854,
+  "3181|": 0.0021758403025806854,
+  "3183|": 0.0021758403025806854,
+  "3185|": 0.005439600756451714,
+  "3189|": 0.002964389518622338,
+  "3200|": 6.686979653321255e-06,
+  "3202|": 9.258894904598662e-06,
+  "3203|": 2.0060938959963768e-05,
+  "2727|": 0.014510745847707125,
+  "2730|": 0.07741979289395247,
+  "2731|": 0.10297948666114734,
+  "2732|": 0.025744871665286835,
+  "2733|": 0.025744871665286835,
+  "2734|": 0.03218108958160854,
+  "2735|": 0.025744871665286835,
+  "2736|": 0.012872435832643418,
+  "2737|": 0.012872435832643418,
+  "2739|": 0.014067604849912027,
+  "2741|": 0.00010802044055365105,
+  "2617|": 0.002738575359560182,
+  "2728|": 0.009661399641423575,
+  "3017|": 0.0077234614995860505,
+  "3018|": 0.006436217916321709,
+  "3020|": 0.004167531473169909,
+  "3024|": 0.0008333005414138796,
+  "3033|": 0.0008333005414138796,
+  "3060|": 0.005000317631533533,
+  "2603|": 0.0024273736141556157,
+  "2507|": 0.000896312465070176,
+  "2508|": 0.0003585249860280704,
+  "2766|": 0.07204320406115707,
+  "2785|": 0.03274691093688957,
+  "3164|": 2.7005110138412764e-05,
+  "3144|": 0.05330757303017654,
+  "3147|": 0.011522951900298162,
+  "3148|": 0.009945081893639473,
+  "3150|": 0.0035559300264161415,
+  "3149|": 0.0014232979000569164,
+  "3151|": 0.0034000719621887308,
+  "3152|": 0.00591360473726214,
+  "3153|": 0.002444348254814047,
+  "3154|": 0.0008147827516046823,
+  "2625|": 0.009782279658233613,
+  "2627|": 0.000964725410754155,
+  "2589|": 1.0287661005109623e-06,
+  "3182|": 0.002588889891935837,
+  "3184|": 0.002259427548247201,
+  "2784|": 0.0005375302875169778,
+  "2846|": 7.715745753832217e-06,
+  "2582|": 0.00017386147098635266,
+  "2469|": 0.00042282286731000555,
+  "2471|": 0.00042282286731000555,
+  "2475|": 0.00014094095577000184,
+  "2476|": 0.0004079057588525966,
+  "2898|": 6.146877450553e-05,
+  "2899|": 6.146877450553e-05,
+  "2900|": 6.146877450553e-05,
+  "2958|": 0.004378685715299784,
+  "2962|": 0.004325961452648597,
+  "2481|": 0.0002325011387154775,
+  "2482|": 0.0002325011387154775,
+  "2483|": 3.1634557590712096e-05,
+  "2895|": 0.00012345193206131548,
+  "2894|": 6.172596603065774e-05,
+  "2912|": 1.285957625638703e-06,
+  "2914|": 1.0287661005109623e-06,
+  "2916|": 1.0287661005109623e-06,
+  "2918|": 5.143830502554812e-07,
+  "2921|": 7.715745753832218e-07,
+  "2473|": 1.5431491507664436e-06,
+  "3206|": 9.567524734751951e-05,
+  "3176|": 0.001094607130943664,
+  "2669|": 0.003271990582675116,
+  "2747|": 0.001243263832467498,
+  "2749|": 0.000621631916233749,
+  "2750|": 0.0037297914974024943,
+  "2790|": 4.063626097018301e-05,
+  "3201|": 3.446366436711724e-05,
+  "3159|": 0.0002577059081779961,
+  "2759|": 3.857872876916109e-06,
+  "2606|": 0.00022529977601190077,
+  "2607|": 0.00018594947266735646,
+  "2608|": 0.00034617979282193886,
+  "2609|": 7.149924398551189e-05,
+  "2959|": 1.1573618630748327e-05,
+  "2960|": 3.857872876916109e-06,
+  "2523|": 2.160408811073021e-05,
+  "2524|": 1.0802044055365105e-05,
+  "2526|": 1.6203066083047658e-05,
+  "3180|": 6.172596603065774e-06,
+  "2713|": 4.115064402043849e-06,
+  "2775|": 0.021689990080122876,
+  "3112|": 3.6006813517883686e-06,
+  "3009|": 2.3147237261496656e-06,
+  "2337|": 0.016023546398508493,
+  "2336|": 0.0028537971628174097,
+  "2338|": 0.007462669293106522,
+  "2339|": 0.004975112862071014,
+  "2340|": 0.004975112862071014,
+  "3281|rn2": 0.030170623429684993,
+  "3289|rn2": 0.029462317969483197,
+  "3290|rn2": 0.0359095951213854,
+  "3294|accessible": 0.011493117683383344,
+  "3295|closed_door": 5.092392197529264e-05,
+  "2092|mon_wield_item": 0.6498440261995863,
+  "2062|find_defensive": 1.0584030515260074,
+  "2065|find_misc": 3.5089303327312478,
+  "2066|use_misc": 0.0451911228801953,
+  "2213|quest_talk": 0.0007085626517269254,
+  "2044|debugcore": 0.03828295851526419,
+  "2044|wipeout_text": 0.06260787577032077,
+  "3296|can_ooze": 0.0001481423184735786,
+  "3296|can_fog": 0.000308372638628161,
+  "395|monflee": 0.45053962639844675,
+  "393|in_your_sanctuary": 0.0872810303504003,
+  "2044|is_ice": 9.773277954854143e-06,
+  "2047|rloc": 0.06148806386991459,
+  "2143|castmu": 0.05392457549895799,
+  "2044|del_engr": 0.0009693548582064543,
+  "2128|rn2": 4.629447452299331e-05,
+  "2126|findgold": 9.104579989522018e-05,
+  "2127|findgold": 7.381396771166156e-05,
+  "2125|rn2": 1.0287661005109624e-05,
+  "2070|calloc": 0.00013759746594334122,
+  "395|rn2": 0.0009207456599573114,
+  "395|rnd": 0.0019952918519410114,
+  "2063|use_defensive": 0.02600283476498996,
+  "2284|__memcpy_avx_unaligned_erms": 0.002452064000567879,
+  "2285|__memcpy_avx_unaligned_erms": 0.0005174693485570141,
+  "2286|__memcpy_avx_unaligned_erms": 0.0005174693485570141,
+  "1191|gettrack": 0.20251415003473372,
+  "2009|mpickstuff": 1.4398965267056105,
+  "1264|nh_fobj_next": 0.2941918695071927,
+  "1266|nh_fobj_next": 5.058133257616149,
+  "1273|nh_objcat": 2.839661916596389,
+  "1371|__strchr_avx2": 1.4015814192497054,
+  "1793|mattackm": 0.003138250989608691,
+  "1376|searches_for_item": 0.8410306898931189,
+  "2026|hideunder": 1.7659474820049519,
+  "1494|cant_squeeze_thru": 0.33212350439913246,
+  "1989|mpickgold": 0.050549193923181523,
+  "1178|rn2": 0.007687969069118422,
+  "1375|__strchr_avx2": 0.07297320861601897,
+  "1126|sengr_at": 0.08686695199494464,
+  "2001|mpickstuff": 3.397583376991595,
+  "2007|mpickstuff": 0.3565968211641877,
+  "1843|mintrap": 0.0851874913358605,
+  "2003|mpickstuff": 0.1579701210317598,
+  "1300|__strchr_avx2": 0.7184709552324715,
+  "1308|nle_objects": 9.721839649828595e-05,
+  "1305|searches_for_item": 0.062103780381070395,
+  "1304|__strchr_avx2": 0.0003564674538270485,
+  "1911|You_hear": 0.01320807077293512,
+  "1915|unblock_point": 0.0015097142524998373,
+  "1907|Monnam": 0.00011419303715671683,
+  "1907|pline": 0.0009994462666464,
+  "2301|nh_fobj_build": 0.039567630183277254,
+  "1385|touch_artifact": 0.00011316427105620586,
+  "1873|Monnam": 5.658213552810293e-05,
+  "1873|pline": 0.0007785187465616708,
+  "1798|rn2": 1.0287661005109624e-05,
+  "3007|nh_newsym_moved": 1.8780024860132818,
+  "3008|mintrap": 0.7936279770883502,
+  "3138|nh_newsym_moved": 2.2807394667853864,
+  "2513|shk_move": 3.095708167862736,
+  "2668|in_rooms": 0.36997360957760667,
+  "2676|nh_fobj_next": 1.5701828091641457,
+  "2715|searches_for_item": 1.3142625817451115,
+  "2724|touch_artifact": 0.26497156876285477,
+  "2710|__strchr_avx2": 0.27134194564874375,
+  "2714|__strchr_avx2": 0.0008317573922631131,
+  "3125|mdig_tunnel": 1.5708358184464448,
+  "2878|mon_wield_item": 0.0007036760127494983,
+  "3172|in_rooms": 0.06191628775925227,
+  "3202|hideunder": 0.00010750605750339557,
+  "3164|mpickgold": 0.008882880894861904,
+  "3182|mpickstuff": 0.13085956236804466,
+  "3184|mpickstuff": 0.08389587549666898,
+  "2469|mintrap": 0.011119161205847609,
+  "2483|finish_meating": 5.272426265118682e-05,
+  "2916|mattackm": 5.658213552810293e-06,
+  "3176|mpickstuff": 0.43174741323193816,
+  "2669|rn2": 0.026869827396195572,
+  "2602|rn2": 0.0015632100897264073,
+  "2486|rn2": 0.00015945874557919917,
+  "3201|rn2": 6.686979653321256e-05,
+  "3159|meatmetal": 0.05206662392143519,
+  "2606|findgold": 0.0004542002333755899,
+  "2608|findgold": 0.00035440992162602655,
+  "2958|rn2": 0.0001285957625638703,
+  "2958|tele_restrict": 3.857872876916109e-05,
+  "2959|rloc": 0.003750109627887586,
+  "2523|gd_move": 0.0036135409280447553,
+  "2597|rn2": 0.0004166502707069398,
+  "3112|dmgtype": 1.0287661005109624e-05
+ },
+ "precise_total": 1191.4102081630501,
+ "precise_phase": {
+  "dispatch": 51.61610061668792,
+  "movemon": 52.90650313210512,
+  "window+selection": 149.68669178839497,
+  "upkeep (mcalcdistress, mcalcmove)": 49.58832523531804,
+  "None": 322.2319424213232,
+  "post-move": 54.19690564752232,
+  "elig": 21.93684276209237,
+  "slow path": 77.79283735800823,
+  "entry": 54.749935296986834,
+  "search": 60.464575008120136,
+  "RNG refill": 2.7651482473225673,
+  "execution": 0.9217160824408558
+ }
+}

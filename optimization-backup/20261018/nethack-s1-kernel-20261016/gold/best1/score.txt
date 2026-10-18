@@ -1,0 +1,55 @@
+== best1: fast moves in the callgrind window 3888153, 118.7 per step
+phase                                instr/fast move  cycles %  misp/step  dsb/step  l1i/step
+elig                                            74.4         -         -         -         -
+dispatch                                       224.0         -         -         -         -
+entry                                          180.6         -         -         -         -
+search                                         234.6         -         -         -         -
+window+selection                               232.6         -         -         -         -
+execution                                       35.2         -         -         -         -
+post-move                                      194.9         -         -         -         -
+slow path                                      129.7         -         -         -         -
+movemon                                        168.5         -         -         -         -
+upkeep (mcalcdistress, mcalcmove)              230.2         -         -         -         -
+RNG refill                                      99.4         -         -         -         -
+monster subsystem total                       1804.2
+top lines by instructions per fast move (self, or a callee called from the line):
+   1963 post-move            49.3                               nh_newsym_moved_far(mtmp->mx, mtmp->my);
+   1841 post-move            43.3                               nh_newsym_moved_far(omx, omy); /* update the old position */
+   1438 window+selection     22.4                               unsigned long long bd = nh_move_neighbours2(nh_move_pair(&cols[0], 1), nh_move_p
+    988 elig                 20.8                               return mt2_status_ok(m) & (m != u.ustuck) & !(nh_spw[m->mnum] & SPW_MT2_NOFAST) 
+   1456 window+selection     19.4                               unsigned long long nw = nh_move_neighbours2(nh_move_pair(&cols[0], 0), nh_move_p
+   2307 search               17.8                               cols |= (unsigned int) (b != 0) << (x - lx);
+   1449 window+selection     17.7                               && distmin(omx, omy, mtmp->mux, mtmp->muy) > 1; /* k4: distmin to the hero > 1 s
+   1190 entry                17.6                               if ((!should_see) & ((uwep && uwep->oartifact == ART_EXCALIBUR) | ((spw & SPW_HA
+   1009 elig                 16.6                               return mt2_eligible_fast(m);
+   3260 dispatch             15.2                               if (mx == u.ux && my == u.uy)
+   1047 entry                14.6                               int dx = m->mux - m->mx, dy = m->muy - m->my, ax = abs(dx), ay = abs(dy);
+   1236 search               13.8                               if (distmin(mtmp->mux, mtmp->muy, omx, omy) < SQSRCHRADIUS
+   2305 search               13.0                               unsigned int b = (~(unsigned int) _mm_movemask_epi8(_mm_cmpeq_epi8(v, z))) & rma
+   2136 dispatch             12.0                               if (dist2(mtmp->mx, mtmp->my, u.ux, u.uy) <= 49
+   1493 window+selection     11.2                               unsigned int worm_n = (((O >> 1) & 0x41U) | ((O << 1) & 0x104U)) & (((O >> 3) & 
+   1492 window+selection     11.0                               unsigned int squeeze_n = (((R >> 1) & 0x41U) | ((R << 1) & 0x104U)) & (((R >> 3)
+   2054 dispatch             11.0                               if (dist2(mtmp->mx, mtmp->my, mtmp->mux, mtmp->muy) > (BOLT_LIM * BOLT_LIM)) { /
+   2156 dispatch             11.0                               if (dist2(mtmp->mx, mtmp->my, mtmp->mux, mtmp->muy) > (BOLT_LIM * BOLT_LIM)) {
+   2319 search               10.9                               if (!(nh_objcat(o) & mm)) continue;
+   2303 search               10.7                               for (x = lx; x <= hx; x++) { /* v2.3a: cells whose category byte meets mm, one c
+    989 elig                 10.7                               & ((ddx > ddy ? ddx : ddy) > 1);
+   2183 dispatch             10.0                               if (!nearby && (SPWQ(mdat, SPW_RANGED, ranged_attk(mdat))
+   1048 entry                10.0                               return ((dx | dy) != 0) & ((dx == 0) | (dy == 0) | (ax == ay)) & ((ax > ay ? ax 
+   1149 entry                10.0                               int omx = mtmp->mx, omy = mtmp->my;
+   1199 entry                10.0                               if ((!mtmp->mpeaceful || !rn2(10)) && !Is_rogue_level(&u.uz)) { /* the draw prec
+   1824 execution             9.5                               remove_monster(omx, omy);
+   1577 window+selection      9.3                               if (rn2(4 * (cnt - jh))) { v &= ~bb; break; }
+   3255 dispatch              9.1                               if (mtmp->mtame || mtmp == u.ustuck)
+   2032 post-move             9.0                               }
+   2020 post-move             8.6                               if (SPWQ(ptr, SPW_HIDESUNDER, hides_under(ptr)) || ptr->mlet == S_EEL) {
+   2038 dispatch              8.0                               {
+   2219 dispatch              8.0                               }
+   1134 entry                 8.0                               {
+   1240 search                7.4                               if (!mtmp->mpeaceful && SPWQ(ptr, SPW_MERC, is_mercenary(ptr)))
+   1448 window+selection      7.4                               plain = !bad && !((((cols[1].special & ~(cols[1].door & dmask)) | cols[1].gas) >
+   2061 dispatch              7.3                               if (dist2(mtmp->mx, mtmp->my, mtmp->mux, mtmp->muy) <= 36) {
+   1842 post-move             7.2                               if (NH_SUMMARY(mtmp->mx, mtmp->my).move_trap_present) { /* mintrap() without a t
+   1826 execution             7.1                               NH_SET_MON(nix, niy, mtmp);
+   1171 entry                 6.8                               should_see = ((dist2(omx, omy, gx, gy) <= 36) /* fl: pure terms, the cheap one f
+   1174 entry                 6.8                               if (mtmp->mconf || (u.uswallow && mtmp == u.ustuck)) {

@@ -1,0 +1,505 @@
+# engines/mb_cm vs fast-nle backup 1c0656e47 (8 files)
+--- a/include/extern.h
++++ b/include/extern.h
+@@ -1553,7 +1553,6 @@
+ E int FDECL(mt2_eligible, (struct monst *));
+ E void NDECL(nh_muse_far_misc);
+ E boolean FDECL(find_offensive_far, (struct monst *));
+-E boolean NDECL(nh_find_offensive_none);
+ E void FDECL(nh_newsym_moved_far, (int, int));
+ E boolean FDECL(onscary, (int, int, struct monst *));
+ E void FDECL(monflee, (struct monst *, int, BOOLEAN_P, BOOLEAN_P));
+--- a/include/hack.h
++++ b/include/hack.h
+@@ -550,7 +550,6 @@
+ #define SPW_RANDAPPR (1ULL << 48)   /* stalker, bats, lights: random approach draw in m_move() */
+ #define SPW_LEPRECHAUN (1ULL << 49)
+ #define SPW_MT2_NOFAST (1ULL << 50) /* species the monster-turn fast path leaves on the original code */
+-#define SPW_CASTER (1ULL << 51) /* mi: an AT_MAGC attack with AD_SPEL or AD_CLRC */
+ extern unsigned long long nh_spw[NUMMONS];
+ extern short nh_spw_maxload[NUMMONS]; /* max_mon_load() per species */
+ #ifdef NLE_SPW_VERIFY
+@@ -675,7 +674,6 @@
+     nh_move_set_terrain(level.move_columns, x, y, !IS_ROCK(typ));
+     nh_move_set_col_bit(&level.move_columns[x + 1].special, y, nh_typ_special(typ));
+     nh_move_set_col_bit(&level.move_columns[x + 1].door, y, typ == DOOR);
+-    nh_move_col_sync_bad(&level.move_columns[x + 1]);
+     nh_vis_epoch++; /* vision input */
+ }
+ #define TYP_AT(x, y) (nh_typ_plane[(x)][(y)])
+--- a/include/movement_masks.h
++++ b/include/movement_masks.h
+@@ -1,6 +1,6 @@
+ #ifndef NH_MOVEMENT_MASKS_H
+ #define NH_MOVEMENT_MASKS_H
+-struct nh_move_column { unsigned int nonrock, occupied, bad, door, special, pile, trap, gas, obj, engr; }; /* win: pairs adjacent */
++struct nh_move_column { unsigned int nonrock, occupied, special, pile, trap, gas, obj, door, engr; };
+ /* special: terrain mfndpos() treats specially (door, bars, liquids, drawbridge, altar, air, cloud); pile/trap/gas/obj: NH_SUMMARY entity bits */
+ static inline void
+ nh_move_set_col_bit(unsigned int *field, int y, int on)
+@@ -26,21 +26,6 @@
+     else cols[x + 1].occupied &= ~bit;
+ }
+ 
+-static inline void
+-nh_move_col_sync_bad(struct nh_move_column *c)
+-{
+-    c->bad = (c->special & ~c->door) | c->pile | c->trap | c->gas;
+-}
+-
+-/* win: (nonrock, occupied) or (bad, door) of one column as one word, first field in the low lane */
+-static inline unsigned long long
+-nh_move_pair(const struct nh_move_column *c, int bad_door)
+-{
+-    unsigned long long w;
+-    __builtin_memcpy(&w, bad_door ? &c->bad : &c->nonrock, 8);
+-    return w;
+-}
+-
+ /* Bits follow the original x-major, then y-major traversal. */
+ static inline unsigned int
+ nh_move_neighbours(unsigned int left, unsigned int middle,
+@@ -51,15 +36,6 @@
+             | ((((right << 1) >> y) & 7U) << 6)) & 0x1efU;
+ }
+ 
+-/* win: nh_move_neighbours() of both lanes at once */
+-static inline unsigned long long
+-nh_move_neighbours2(unsigned long long left, unsigned long long middle, unsigned long long right, int y)
+-{
+-    const unsigned long long k = 7ULL | (7ULL << 32);
+-    return ((((left << 1) >> y) & k) | ((((middle << 1) >> y) & k) << 3) | ((((right << 1) >> y) & k) << 6))
+-           & (0x1efULL | (0x1efULL << 32));
+-}
+-
+ static inline unsigned int
+ nh_move_valid(int x, int y)
+ {
+--- a/src/mon.c
++++ b/src/mon.c
+@@ -727,11 +727,57 @@
+     return 0;
+ }
+ 
++/* cm: mcalcmove() per (species, mspeed) */
++static short nh_mcm_base[NUMMONS][4];
++static unsigned char nh_mcm_adj[NUMMONS][4];
++static pthread_once_t nh_mcm_once = PTHREAD_ONCE_INIT;
++static int nh_mcm_ready;
++static void
++nh_mcm_init(void)
++{
++    int i, sp, mm;
++    for (i = 0; i < NUMMONS; i++)
++        for (sp = 0; sp < 4; sp++) {
++            mm = mons[i].mmove;
++            if (sp == MSLOW)
++                mm = (2 * mm + 1) / 3;
++            else if (sp == MFAST)
++                mm = (4 * mm + 2) / 3;
++            nh_mcm_adj[i][sp] = (unsigned char) (mm % NORMAL_SPEED);
++            nh_mcm_base[i][sp] = (short) (mm - mm % NORMAL_SPEED);
++        }
++    __atomic_store_n(&nh_mcm_ready, 1, __ATOMIC_RELEASE);
++}
++
+ int mcalcmove(mon) struct monst *mon;
+ {
+     int mmove = mon->data->mmove;
+     int mmove_adj;
+ 
++    if (!(mon == u.usteed && u.ugallop && context.mv)) { /* cm */
++        int i = (int) (mon->data - mons), sp = mon->mspeed;
++        if (!__atomic_load_n(&nh_mcm_ready, __ATOMIC_ACQUIRE))
++            pthread_once(&nh_mcm_once, nh_mcm_init);
++#ifdef NH_MT2_CG
++        {
++            int r = mmove;
++            if (sp == MSLOW) r = (2 * r + 1) / 3;
++            else if (sp == MFAST) r = (4 * r + 2) / 3;
++            if (r - r % NORMAL_SPEED != nh_mcm_base[i][sp] || r % NORMAL_SPEED != nh_mcm_adj[i][sp])
++                fprintf(stderr, "MCM_ORACLE pm %d speed %d\n", i, sp);
++        }
++#endif
++        mmove = nh_mcm_base[i][sp];
++        mmove_adj = nh_mcm_adj[i][sp];
++#ifdef NH_RNG_LEAN
++        if (mmove_adj && rn2(NORMAL_SPEED) < mmove_adj)
++#else
++        if (rn2(NORMAL_SPEED) < mmove_adj)
++#endif
++            mmove += NORMAL_SPEED;
++        return mmove;
++    }
++
+     /* Note: MSLOW's `+ 1' prevents slowed speed 1 getting reduced to 0;
+      *       MFAST's `+ 2' prevents hasted speed 1 from becoming a no-op;
+      *       both adjustments have negligible effect on higher speeds.
+@@ -1452,7 +1498,7 @@
+     if (mdat->mlet == S_NYMPH)
+         return (otmp->oclass == ROCK_CLASS) ? 0 : iquan;
+ 
+-    if (curr_mon_load(mtmp) + newload > nh_spw_maxload[mdat - mons]) /* sc: max_mon_load() per species */
++    if (curr_mon_load(mtmp) + newload > max_mon_load(mtmp))
+         return 0;
+ 
+     return iquan;
+@@ -1833,7 +1879,6 @@
+     NH_SUMMARY(x, y).move_pile = f >> 13;
+     NH_SUMMARY(x, y).move_obj_present = OBJ_AT(x, y);
+     nh_move_set_col_bit(&level.move_columns[x + 1].pile, y, f != 0);
+-    nh_move_col_sync_bad(&level.move_columns[x + 1]);
+     nh_move_set_col_bit(&level.move_columns[x + 1].obj, y, OBJ_AT(x, y));
+ }
+ void
+@@ -1846,7 +1891,6 @@
+     NH_SUMMARY(x, y).move_trap = t ? t->ttyp : 0;
+     NH_SUMMARY(x, y).move_trap_present = t != 0;
+     nh_move_set_col_bit(&level.move_columns[x + 1].trap, y, t != 0);
+-    nh_move_col_sync_bad(&level.move_columns[x + 1]);
+ }
+ /* Only used during level load/release, never on a movement query. */
+ void
+@@ -1858,7 +1902,6 @@
+         if (domains & NH_MOVE_TRAPS) level.move_columns[x].trap = 0;
+         if (domains & NH_MOVE_GAS) level.move_columns[x].gas = 0;
+         if (domains & NH_MOVE_ENGR) level.move_columns[x].engr = 0;
+-        nh_move_col_sync_bad(&level.move_columns[x]);
+     }
+     for (x = 0; x < COLNO; x++) for (y = 0; y < ROWNO; y++) {
+         if (domains & NH_MOVE_PILES) {
+--- a/src/mondata.c
++++ b/src/mondata.c
+@@ -1266,12 +1266,6 @@
+         if (dmgtype(p, AD_CORR)) w |= SPW_CORRDMG;
+         if (attacktype(p, AT_WEAP)) w |= SPW_WEAPATTK;
+         if (ranged_attk(p)) w |= SPW_RANGED;
+-        {
+-            int k;
+-            for (k = 0; k < NATTK; k++)
+-                if (p->mattk[k].aatyp == AT_MAGC && (p->mattk[k].adtyp == AD_SPEL || p->mattk[k].adtyp == AD_CLRC))
+-                    w |= SPW_CASTER;
+-        }
+         nh_spw[i] = w;
+     }
+ }
+--- a/src/monmove.c
++++ b/src/monmove.c
+@@ -1,8 +1,5 @@
+ #ifdef __SSE2__
+ #include <emmintrin.h>
+-#ifdef __AVX2__
+-#include <immintrin.h>
+-#endif
+ #endif
+ /* NetHack 3.6	monmove.c	$NHDT-Date: 1575245074 2019/12/02 00:04:34 $  $NHDT-Branch: NetHack-3.6 $:$NHDT-Revision: 1.116 $ */
+ /* Copyright (c) Stichting Mathematisch Centrum, Amsterdam, 1985. */
+@@ -904,8 +901,7 @@
+    probing each field on a zeroed struct monst (set the field, record the bytes it occupies), so no layout is assumed; a
+    field that must be zero contributes its bits to the mask only, a field that must be all-ones (mcansee, mcanmove,
+    cham == NON_PM) to the mask and the wanted value. Pure, so the test order is irrelevant. */
+-struct nh_mt2_ew { int n, vec; unsigned off[8], base; unsigned long long mask[8], want[8];
+-                   unsigned char vm[32] __attribute__((aligned(32))), vw[32] __attribute__((aligned(32))); }; /* elig: vector window */
++struct nh_mt2_ew { int n; unsigned off[8]; unsigned long long mask[8], want[8]; };
+ static struct nh_mt2_ew nh_mt2_ew;
+ static int nh_mt2_ew_ready;
+ static pthread_once_t nh_mt2_ew_once = PTHREAD_ONCE_INIT;
+@@ -941,16 +937,6 @@
+             nh_mt2_ew.n++;
+         }
+     }
+-    { /* elig: every masked byte inside one 32-byte window -> the vector test */
+-        int lo = -1, hi = -1;
+-        for (off = 0; off < sizeof(struct monst); off++)
+-            if (mb[off]) { if (lo < 0) lo = (int) off; hi = (int) off; }
+-        if (lo >= 0 && hi - lo < 32 && sizeof(struct monst) >= 32) {
+-            unsigned base = (unsigned) lo + 32 <= sizeof(struct monst) ? (unsigned) lo : (unsigned) (sizeof(struct monst) - 32);
+-            memcpy(nh_mt2_ew.vm, mb + base, 32); memcpy(nh_mt2_ew.vw, wb + base, 32);
+-            nh_mt2_ew.base = base; nh_mt2_ew.vec = 1;
+-        }
+-    }
+     __atomic_store_n(&nh_mt2_ew_ready, 1, __ATOMIC_RELEASE);
+ }
+ static inline int
+@@ -959,20 +945,6 @@
+     const unsigned char *b = (const unsigned char *) m;
+     int i;
+     if (!__atomic_load_n(&nh_mt2_ew_ready, __ATOMIC_ACQUIRE)) pthread_once(&nh_mt2_ew_once, nh_mt2_ew_init);
+-    if (nh_mt2_ew.vec) { /* elig */
+-        const unsigned char *w = b + nh_mt2_ew.base;
+-#ifdef __AVX2__
+-        __m256i x = _mm256_xor_si256(_mm256_and_si256(_mm256_loadu_si256((const __m256i *) w), _mm256_load_si256((const __m256i *) nh_mt2_ew.vm)),
+-                                     _mm256_load_si256((const __m256i *) nh_mt2_ew.vw));
+-        return _mm256_testz_si256(x, x);
+-#else
+-        __m128i x0 = _mm_xor_si128(_mm_and_si128(_mm_loadu_si128((const __m128i *) w), _mm_load_si128((const __m128i *) nh_mt2_ew.vm)),
+-                                   _mm_load_si128((const __m128i *) nh_mt2_ew.vw));
+-        __m128i x1 = _mm_xor_si128(_mm_and_si128(_mm_loadu_si128((const __m128i *) (w + 16)), _mm_load_si128((const __m128i *) (nh_mt2_ew.vm + 16))),
+-                                   _mm_load_si128((const __m128i *) (nh_mt2_ew.vw + 16)));
+-        return _mm_movemask_epi8(_mm_cmpeq_epi8(_mm_or_si128(x0, x1), _mm_setzero_si128())) == 0xFFFF;
+-#endif
+-    }
+     {
+         unsigned long long bad = 0; /* v2.3d: every word, no early exit */
+         for (i = 0; i < nh_mt2_ew.n; i++) {
+@@ -987,7 +959,7 @@
+ mt2_eligible_fast(struct monst *m)
+ {
+     int ddx = abs(m->mx - u.ux), ddy = abs(m->my - u.uy); /* v2.3d: all terms pure, combined without short-circuit */
+-    return mt2_status_ok(m) & (m != u.ustuck) & !(nh_spw[m->mnum] & SPW_MT2_NOFAST) & !mt2_hero_bad() /* elig: mnum */
++    return mt2_status_ok(m) & (m != u.ustuck) & !(nh_spw[m->data - mons] & SPW_MT2_NOFAST) & !mt2_hero_bad()
+            & ((ddx > ddy ? ddx : ddy) > 1);
+ }
+ #ifdef NH_MT2_CG
+@@ -997,7 +969,6 @@
+ struct monst *m;
+ {
+     int slow = mt2_eligible_slow(m), fast = mt2_eligible_fast(m); /* census build: the original chain stays the authority */
+-    if (m->mnum != (short) (m->data - mons)) fprintf(stderr, "MT2_MNUM_MISMATCH id%u mnum %d data %d\n", m->m_id, m->mnum, (int) (m->data - mons));
+     if (slow != fast) fprintf(stderr, "MT2_ELIG_MISMATCH id%u slow %d fast %d\n", m->m_id, slow, fast);
+     return slow;
+ }
+@@ -1091,49 +1062,12 @@
+ #ifndef SQSRCHRADIUS
+ #define SQSRCHRADIUS 5
+ #endif
+-/* sc: onscary() with the pile summary bit in place of sobj_at(SCR_SCARE_MONSTER) */
+-#ifdef NH_MT2_CG
+-static inline boolean mt2_onscary_(int, int, struct monst *);
+-#endif
+-static inline boolean
+-mt2_onscary(int x, int y, struct monst *mtmp)
+-{
+-#ifdef NH_MT2_CG
+-    boolean r = mt2_onscary_(x, y, mtmp);
+-    if (r != onscary(x, y, mtmp)) fprintf(stderr, "ONSCARY_ORACLE %d,%d\n", x, y);
+-    return r;
+-}
+-static inline boolean
+-mt2_onscary_(int x, int y, struct monst *mtmp)
+-{
+-#endif
+-    if (mtmp->iswiz || is_lminion(mtmp) || mtmp->data == &mons[PM_ANGEL]
+-        || is_rider(mtmp->data)
+-        || (mtmp->isshk && inhishop(mtmp))
+-        || (mtmp->ispriest && inhistemple(mtmp)))
+-        return FALSE;
+-    if (x == 0 && y == 0)
+-        return TRUE;
+-    if (IS_ALTAR(TYP_AT(x, y))
+-        && (mtmp->data->mlet == S_VAMPIRE || is_vampshifter(mtmp)))
+-        return TRUE;
+-    if (NH_SUMMARY(x, y).move_pile & 4U)
+-        return TRUE;
+-    return (((u.ux == x && u.uy == y)
+-             || (Displaced && mtmp->mux == x && mtmp->muy == y))
+-            && !(mtmp->isshk || mtmp->isgd || !mtmp->mcansee
+-                 || mtmp->mpeaceful || mtmp->data->mlet == S_HUMAN
+-                 || mtmp->data == &mons[PM_MINOTAUR]
+-                 || Inhell || In_endgame(&u.uz))
+-            && sengr_at("Elbereth", x, y, TRUE));
+-}
+-
+ static int
+ m_move_fast(mtmp)
+ register struct monst *mtmp;
+ {
+     struct permonst *ptr = mtmp->data;
+-    unsigned long long spw = nh_spw[mtmp->mnum]; /* elig: mnum */
++    unsigned long long spw = nh_spw[ptr - mons];
+     register int appr;
+     xchar gx, gy, nix, niy, chcnt = 0;
+     int chi, cnt;
+@@ -1209,16 +1143,16 @@
+             tby = mtmp->muy - mtmp->my;
+         }
+         if (appr != 1 || !in_line) {
+-            register int load100 = 0, ml = nh_spw_maxload[ptr - mons]; /* mi: pctload < k <=> load * 100 < k * maxload */
++            register int pctload = 0;
+             if ((spw & (SPW_LIKEGOLD | SPW_LIKEGEMS | SPW_LIKEOBJS | SPW_LIKEMAGIC | SPW_THROWSROCKS))
+                 || !(spw & (SPW_MINDLESS | SPW_ANIMAL)))
+-                load100 = curr_mon_load(mtmp) * 100;
+-            likegold = ((spw & SPW_LIKEGOLD) && load100 < 95 * ml);
+-            likegems = ((spw & SPW_LIKEGEMS) && load100 < 85 * ml);
+-            uses_items = (!(spw & (SPW_MINDLESS | SPW_ANIMAL)) && load100 < 75 * ml);
+-            likeobjs = ((spw & SPW_LIKEOBJS) && load100 < 75 * ml);
+-            likemagic = ((spw & SPW_LIKEMAGIC) && load100 < 85 * ml);
+-            likerock = ((spw & SPW_THROWSROCKS) && load100 < 50 * ml && !Sokoban);
++                pctload = (curr_mon_load(mtmp) * 100) / nh_spw_maxload[ptr - mons];
++            likegold = ((spw & SPW_LIKEGOLD) && pctload < 95);
++            likegems = ((spw & SPW_LIKEGEMS) && pctload < 85);
++            uses_items = (!(spw & (SPW_MINDLESS | SPW_ANIMAL)) && pctload < 75);
++            likeobjs = ((spw & SPW_LIKEOBJS) && pctload < 75);
++            likemagic = ((spw & SPW_LIKEMAGIC) && pctload < 85);
++            likerock = ((spw & SPW_THROWSROCKS) && pctload < 50 && !Sokoban);
+             conceals = (spw & SPW_HIDESUNDER) != 0;
+             setlikes = TRUE;
+         }
+@@ -1310,13 +1244,13 @@
+                              && !index(indigestion, otmp->oclass)
+                              && !(otmp->otyp == CORPSE
+                                   && touch_petrifies(&mons[otmp->corpsenm]))))
+-                        && (otmp->oartifact ? touch_artifact(otmp, mtmp) : (nh_cur->g_artifact_c_touch_blasted = FALSE, 1))) { /* sc */
++                        && touch_artifact(otmp, mtmp)) {
+                         if (can_carry(mtmp, otmp) > 0
+                             && (SPWQ(ptr, SPW_THROWSROCKS, throws_rocks(ptr)) || !sobj_at(BOULDER, xx, yy))
+                             && (!SPWQ(ptr, SPW_UNICORN, is_unicorn(ptr))
+                                 || objects[otmp->otyp].oc_material == GEMSTONE)
+                             /* Don't get stuck circling an Elbereth */
+-                            && !mt2_onscary(xx, yy, mtmp)) { /* sc */
++                            && !onscary(xx, yy, mtmp)) {
+                             minr = distmin(omx, omy, xx, yy);
+                             oomx = min(COLNO - 1, omx + minr);
+                             oomy = min(ROWNO - 1, omy + minr);
+@@ -1381,13 +1315,13 @@
+                              && !index(indigestion, otmp->oclass)
+                              && !(otmp->otyp == CORPSE
+                                   && touch_petrifies(&mons[otmp->corpsenm]))))
+-                        && (otmp->oartifact ? touch_artifact(otmp, mtmp) : (nh_cur->g_artifact_c_touch_blasted = FALSE, 1))) { /* sc */
++                        && touch_artifact(otmp, mtmp)) {
+                         if (can_carry(mtmp, otmp) > 0
+                             && (SPWQ(ptr, SPW_THROWSROCKS, throws_rocks(ptr)) || !sobj_at(BOULDER, xx, yy))
+                             && (!SPWQ(ptr, SPW_UNICORN, is_unicorn(ptr))
+                                 || objects[otmp->otyp].oc_material == GEMSTONE)
+                             /* Don't get stuck circling an Elbereth */
+-                            && !mt2_onscary(xx, yy, mtmp)) { /* sc */
++                            && !onscary(xx, yy, mtmp)) {
+                             minr = distmin(omx, omy, xx, yy);
+                             oomx = min(COLNO - 1, omx + minr);
+                             oomy = min(ROWNO - 1, omy + minr);
+@@ -1428,30 +1362,19 @@
+     {
+         /* doors are the one special terrain handled here (their rules below); a door cell keeps its pile/trap/gas bits (a scare scroll
+            in a doorway must still reach the fallback); any other special cell, origin gas or temple → fallback */
+-        unsigned int dmask = nh_mt2_s7 ? ~0U : 0U, bad;
+-#ifdef NH_MT2_CG
+-        { int k; for (k = 0; k < 3; k++) if (cols[k].bad != ((cols[k].special & ~cols[k].door) | cols[k].pile | cols[k].trap | cols[k].gas))
+-            fprintf(stderr, "BADCOL_ORACLE column %d\n", omx - 1 + k); }
+-#endif
+-        if (nh_mt2_s7) { /* win: bad and door in one extraction of the kept (bad, door) pairs */
+-            unsigned long long bd = nh_move_neighbours2(nh_move_pair(&cols[0], 1), nh_move_pair(&cols[1], 1), nh_move_pair(&cols[2], 1), omy);
+-            bad = (unsigned int) bd;
+-            door_n = (unsigned int) (bd >> 32);
+-        } else {
+-            bad = nh_move_neighbours(cols[0].special | cols[0].pile | cols[0].trap | cols[0].gas,
+-                                     cols[1].special | cols[1].pile | cols[1].trap | cols[1].gas,
+-                                     cols[2].special | cols[2].pile | cols[2].trap | cols[2].gas, omy);
+-            door_n = 0;
+-        }
++        unsigned int dmask = nh_mt2_s7 ? ~0U : 0U;
++        unsigned int bad = nh_move_neighbours((cols[0].special & ~(cols[0].door & dmask)) | cols[0].pile | cols[0].trap | cols[0].gas,
++                                              (cols[1].special & ~(cols[1].door & dmask)) | cols[1].pile | cols[1].trap | cols[1].gas,
++                                              (cols[2].special & ~(cols[2].door & dmask)) | cols[2].pile | cols[2].trap | cols[2].gas, omy);
++        door_n = nh_move_neighbours(cols[0].door & dmask, cols[1].door & dmask, cols[2].door & dmask, omy);
+         origin_door = ((cols[1].door & dmask) >> omy) & 1U;
+         plain = !bad && !((((cols[1].special & ~(cols[1].door & dmask)) | cols[1].gas) >> omy) & 1U) && !level.lflags.has_temple && !Sokoban
+                 && distmin(omx, omy, u.ux, u.uy) > 1 && distmin(omx, omy, mtmp->mux, mtmp->muy) > 1;
+     }
+     if (plain) {
+         /* mfndpos() for a window of plain floor: every per-cell test of the original is decided by the masks */
+-        unsigned long long nw = nh_move_neighbours2(nh_move_pair(&cols[0], 0), nh_move_pair(&cols[1], 0), nh_move_pair(&cols[2], 0), omy); /* win */
+-        unsigned int nonrock_n = (unsigned int) nw;
+-        unsigned int occ = (unsigned int) (nw >> 32);
++        unsigned int nonrock_n = nh_move_neighbours(cols[0].nonrock, cols[1].nonrock, cols[2].nonrock, omy);
++        unsigned int occ = nh_move_neighbours(cols[0].occupied, cols[1].occupied, cols[2].occupied, omy);
+         unsigned int cand = nonrock_n & ~occ;
+         if (cand & door_n) {
+             /* mfndpos(): a closed door needs OPENDOOR, a locked one UNLOCKDOOR, unless amorphous (can_fog excluded) or a doorbuster */
+@@ -1484,9 +1407,10 @@
+             }
+         }
+         if (cand & 0x145U) { /* v2.3d: NODIAG species have no diagonal candidates here */
+-            unsigned int R = ~nonrock_n & 0xAAU, O = occ & 0xAAU; /* win: a diagonal bit when both its orthogonal neighbours are set */
+-            unsigned int squeeze_n = (((R >> 1) & 0x41U) | ((R << 1) & 0x104U)) & (((R >> 3) & 0x5U) | ((R << 3) & 0x140U));
+-            unsigned int worm_n = (((O >> 1) & 0x41U) | ((O << 1) & 0x104U)) & (((O >> 3) & 0x5U) | ((O << 3) & 0x140U));
++            unsigned int r1 = !((nonrock_n >> 1) & 1U), r3 = !((nonrock_n >> 3) & 1U), r5 = !((nonrock_n >> 5) & 1U), r7 = !((nonrock_n >> 7) & 1U);
++            unsigned int squeeze_n = (r1 & r3) | ((r1 & r5) << 2) | ((r7 & r3) << 6) | ((r7 & r5) << 8);
++            unsigned int o1 = (occ >> 1) & 1U, o3 = (occ >> 3) & 1U, o5 = (occ >> 5) & 1U, o7 = (occ >> 7) & 1U;
++            unsigned int worm_n = (o1 & o3) | ((o1 & o5) << 2) | ((o7 & o3) << 6) | ((o7 & o5) << 8);
+             if ((cand & squeeze_n) && cant_squeeze_thru(mtmp))
+                 cand &= ~squeeze_n;
+             worm_n &= cand;
+@@ -2009,7 +1933,7 @@
+            from you from having cast dozens of sticks-to-snakes
+            or similar spells by the time you reach it */
+         if (dist2(mtmp->mx, mtmp->my, u.ux, u.uy) <= 49
+-            && !mtmp->mspec_used && (nh_spw[mdat - mons] & SPW_CASTER)) { /* mi */
++            && !mtmp->mspec_used) {
+             struct attack *a;
+ 
+             for (a = &mdat->mattk[0]; a < &mdat->mattk[NATTK]; a++) {
+@@ -2055,9 +1979,7 @@
+                 return 0;
+             /* Monsters can move and then shoot on same turn;
+                our hero can't.  Is that fair? */
+-            if (!nearby && (SPWQ(mdat, SPW_RANGED, ranged_attk(mdat))
+-                            || ((mtmp->mpeaceful || (nh_spw[mdat - mons] & (SPW_ANIMAL | SPW_MINDLESS | SPW_NOHANDS)))
+-                                ? nh_find_offensive_none() : find_offensive(mtmp)))) /* fo */
++            if (!nearby && (SPWQ(mdat, SPW_RANGED, ranged_attk(mdat)) || find_offensive(mtmp)))
+                 break;
+             /* engulfer/grabber checks */
+             if (mtmp == u.ustuck) {
+--- a/src/muse.c
++++ b/src/muse.c
+@@ -77,28 +77,6 @@
+     m.has_misc = 0;
+ }
+ 
+-/* fo: find_offensive() for a peaceful, animal, mindless or handless monster */
+-boolean
+-nh_find_offensive_none()
+-{
+-    if (Reflecting)
+-        (void) rn2(2);
+-    m.offensive = (struct obj *) 0;
+-    m.has_offense = 0;
+-    return FALSE;
+-}
+-
+-/* fo: temple_occupied(u.urooms) != 0; in_your_sanctuary() is FALSE otherwise */
+-static inline boolean
+-nh_hero_in_temple()
+-{
+-    const char *p;
+-    for (p = u.urooms; *p; p++)
+-        if (rooms[*p - ROOMOFFSET].rtype == TEMPLE)
+-            return TRUE;
+-    return FALSE;
+-}
+-
+ /* find_offensive() for a monster at distmin >= BOLT_LIM while !Reflecting: lined_up() draws only the Upolyd roll and can only
+    store tbx/tby and fail the range test, so the result is always FALSE. */
+ boolean
+@@ -1173,21 +1151,13 @@
+         return FALSE;
+     if (u.uswallow)
+         return FALSE;
+-    if (nh_hero_in_temple() && in_your_sanctuary(mtmp, 0, 0)) /* fo */
++    if (in_your_sanctuary(mtmp, 0, 0))
+         return FALSE;
+     if (dmgtype(mtmp->data, AD_HEAL)
+         && !uwep && !uarmu && !uarm && !uarmh
+         && !uarms && !uarmg && !uarmc && !uarmf)
+         return FALSE;
+     /* all offensive items require orthogonal or diagonal targetting */
+-    if (!Upolyd) { /* fo: off the lines lined_up() stores tbx/tby and fails without a draw */
+-        int dx = mtmp->mux - mtmp->mx, dy = mtmp->muy - mtmp->my, ax = abs(dx), ay = abs(dy);
+-        if (!((dx || dy) && (!dx || !dy || ax == ay) && (ax > ay ? ax : ay) < BOLT_LIM)) {
+-            tbx = dx;
+-            tby = dy;
+-            return FALSE;
+-        }
+-    }
+     if (!lined_up(mtmp))
+         return FALSE;
+     helmet = which_armor(mtmp, W_ARMH); /* v1.9: pure, first read below */
+--- a/src/region.c
++++ b/src/region.c
+@@ -12,7 +12,6 @@
+         NhRegion *reg = visible_region_at(x, y);
+         NH_SUMMARY(x, y).move_gas = reg && reg->glyph == cmap_to_glyph(S_poisoncloud);
+         nh_move_set_col_bit(&level.move_columns[x + 1].gas, y, NH_SUMMARY(x, y).move_gas);
+-        nh_move_col_sync_bad(&level.move_columns[x + 1]);
+     }
+ }
+ 

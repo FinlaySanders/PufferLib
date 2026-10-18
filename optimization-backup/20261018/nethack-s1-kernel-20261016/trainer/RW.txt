@@ -1,0 +1,18 @@
+trace: SPS 759.5K epoch 344.4 ms dashboard Train 597 ms Evaluate 692 ms 
+   trace    forwards/epoch 1128 rows 232 forward_us 320
+      SCHED_WORKERS seg=149 dur_ms=346.0 per_worker_ms: step=309.2 stage=8.0 idle=18.8 other=10.1 | P step=309.3 idle=20.3 | E step=309.1 idle=18.1
+      SCHED_STEPCOST seg=149 P own 21.0 us (47892) borrowed 25.6 us (57262) | E own 28.3 us (90918) borrowed 35.9 us (66072) | per_worker_ms lockwait=0.7 idle_tail=10.8 crit=6472
+      SCHED_GAME seg=149 dur_ms=346.0 per_game_ms: ring=20.3 fwd=48.1 ready=153.7 step=3.6 tail_idle=120.2 | finish_ms first=89.0 p10=95.1 median=229.5 p90=331.8 last=346.0
+   w200     forwards/epoch -nan rows -nan forward_us -nan
+   (window sweep rerun after variable fix)
+w200: SPS 778.1K epoch 336.1 ms dashboard Train 660 ms Evaluate 675 ms 
+   w200     forwards/epoch 1636 rows 160 forward_us 353
+w300: SPS 757.2K epoch 344.6 ms dashboard Train 598 ms Evaluate 698 ms 
+   w300     forwards/epoch 1131 rows 232 forward_us 321
+w150: SPS 738.2K epoch 354.8 ms dashboard Train 709 ms Evaluate 711 ms 
+   w150     forwards/epoch 2153 rows 122 forward_us 377
+w250: SPS 775.3K epoch 337.6 ms dashboard Train 625 ms Evaluate 678 ms 
+   w250     forwards/epoch 1325 rows 198 forward_us 335
+w400: SPS 700.4K epoch 374.0 ms dashboard Train 565 ms Evaluate 757 ms 
+   w400     forwards/epoch 908 rows 289 forward_us 303
+RW_DONE

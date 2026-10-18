@@ -1,0 +1,13 @@
+Compiling ocean/nethack/nethack.h -> puffer_sched_v42...
+src/pufferl.cu(1324): warning #550-D: variable "w" was set but never used
+              Policy* pol = &p->policies[0]; Weights* w = (!pol->frozen && p->hypers.async) ? &p->actor_weights : &pol->weights;
+                                                      ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+src/pufferl.cu(1915): warning #177-D: variable "envs" was declared but never referenced
+      Env* envs = vec->envs;
+           ^
+
+nvlink warning : Skipping incompatible '/usr/lib/x86_64-linux-gnu/libdl.a' when searching for -ldl
+Built: ./puffer_sched_v42

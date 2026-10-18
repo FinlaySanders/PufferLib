@@ -1,0 +1,169 @@
+[  2%] Built target fcontext
+[  4%] Built target dlb
+[  6%] Built target recover
+[  6%] Built target mkcanon
+[  7%] Built target tmt
+[ 10%] Built target makedefs
+[ 14%] Built target bz2_static
+[ 17%] Built target util
+[ 21%] Built target dgn_comp
+[ 29%] Built target lev_comp
+[ 35%] Built target dat
+[ 35%] Building C object CMakeFiles/nethack.dir/src/monmove.c.o
+[ 36%] Building C object CMakeFiles/nethack.dir/src/rnd.c.o
+/puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/monmove.c: In function 'm_move':
+/puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/monmove.c:2915:38: warning: passing argument 2 of 'vamp_shift' discards 'const' qualifier from pointer target type [-Wdiscarded-qualifiers]
+ 2915 |                 if (vamp_shift(mtmp, &mons[PM_FOG_CLOUD], sawmon)) {
+      |                                      ^~~~~~~~~~~~~~~~~~~
+In file included from /puffertank/experiments/nethack-s1-kernel-20261016/eng/source/include/config.h:408,
+                 from /puffertank/experiments/nethack-s1-kernel-20261016/eng/source/include/hack.h:12,
+                 from /puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/monmove.c:12:
+/puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/monmove.c:46:51: note: expected 'struct permonst *' but argument is of type 'const struct permonst *'
+   46 | STATIC_DCL int FDECL(vamp_shift, (struct monst *, struct permonst *,
+      |                                                   ^~~~~~~~~~~~~~~~~
+/puffertank/experiments/nethack-s1-kernel-20261016/eng/source/include/tradstdc.h:193:23: note: in definition of macro 'FDECL'
+  193 | #define FDECL(f, p) f p
+      |                       ^
+/puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/monmove.c: At top level:
+/puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/monmove.c:3165:1: warning: 'always_inline' function might not be inlinable [-Wattributes]
+ 3165 | set_apparxy(mtmp)
+      | ^~~~~~~~~~~
+/puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/monmove.c:2143:1: warning: 'always_inline' function might not be inlinable [-Wattributes]
+ 2143 | m_digweapon_check(mtmp, nix, niy)
+      | ^~~~~~~~~~~~~~~~~
+/puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/monmove.c:792:1: warning: 'always_inline' function might not be inlinable [-Wattributes]
+  792 | should_displace(mtmp, poss, info, cnt, gx, gy)
+      | ^~~~~~~~~~~~~~~
+/puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/monmove.c:365:1: warning: 'always_inline' function might not be inlinable [-Wattributes]
+  365 | distfleeck(mtmp, inrange, nearby, scared)
+      | ^~~~~~~~~~
+/puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/monmove.c:152:8: warning: 'always_inline' function might not be inlinable [-Wattributes]
+  152 | NH_CYC(dochugw)(mtmp)
+      |        ^~~~~~~
+/puffertank/experiments/nethack-s1-kernel-20261016/eng/source/include/hack.h:691:19: note: in definition of macro 'NH_CYC'
+  691 | #define NH_CYC(n) n
+      |                   ^
+/puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/monmove.c:86:1: warning: 'always_inline' function might not be inlinable [-Wattributes]
+   86 | monhaskey(mon, for_unlocking)
+      | ^~~~~~~~~
+cc1: note: unrecognized command-line option '-Wno-deprecated-non-prototype' may have been intended to silence earlier diagnostics
+[ 36%] Linking CXX shared library libnethack.so
+/puffertank/experiments/nethack-s1-kernel-20261016/eng/source/win/rl/winrl.cc:77:14: warning: type of 'nle_yield' does not match original declaration [-Wlto-type-mismatch]
+   77 | extern void *nle_yield(boolean);
+      |              ^
+/puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/nle.c:416:1: note: type mismatch in parameter 1
+  416 | nle_yield(void *notdone)
+      | ^
+/puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/nle.c:416:1: note: 'nle_yield' was previously declared here
+/puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/options.c: In function 'get_menu_cmd_key':
+/puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/options.c:4528:19: warning: 'strchr' reading 1 or more bytes from a region of size 0 [-Wstringop-overread]
+ 4528 |     char *found = index(mapped_menu_op, ch);
+      |                   ^
+lto1: note: source object is likely at address zero
+In function 'get_menu_cmd_key',
+    inlined from 'show_menu_controls' at /puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/options.c:4569:29:
+/puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/options.c:4528:19: warning: 'strchr' reading 1 or more bytes from a region of size 0 [-Wstringop-overread]
+ 4528 |     char *found = index(mapped_menu_op, ch);
+      |                   ^
+In function 'show_menu_controls':
+lto1: note: source object is likely at address zero
+In function 'get_menu_cmd_key',
+    inlined from 'show_menu_controls' at /puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/options.c:4584:25,
+    inlined from 'show_menu_controls' at /puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/options.c:4557:1:
+/puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/options.c:4528:19: warning: 'strchr' reading 1 or more bytes from a region of size 0 [-Wstringop-overread]
+ 4528 |     char *found = index(mapped_menu_op, ch);
+      |                   ^
+In function 'show_menu_controls':
+lto1: note: source object is likely at address zero
+In function 'get_menu_cmd_key',
+    inlined from 'show_menu_controls' at /puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/options.c:4583:25,
+    inlined from 'show_menu_controls' at /puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/options.c:4557:1:
+/puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/options.c:4528:19: warning: 'strchr' reading 1 or more bytes from a region of size 0 [-Wstringop-overread]
+ 4528 |     char *found = index(mapped_menu_op, ch);
+      |                   ^
+In function 'show_menu_controls':
+lto1: note: source object is likely at address zero
+In function 'get_menu_cmd_key',
+    inlined from 'show_menu_controls' at /puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/options.c:4588:25,
+    inlined from 'show_menu_controls' at /puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/options.c:4557:1:
+/puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/options.c:4528:19: warning: 'strchr' reading 1 or more bytes from a region of size 0 [-Wstringop-overread]
+ 4528 |     char *found = index(mapped_menu_op, ch);
+      |                   ^
+In function 'show_menu_controls':
+lto1: note: source object is likely at address zero
+In function 'get_menu_cmd_key',
+    inlined from 'show_menu_controls' at /puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/options.c:4587:25,
+    inlined from 'show_menu_controls' at /puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/options.c:4557:1:
+/puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/options.c:4528:19: warning: 'strchr' reading 1 or more bytes from a region of size 0 [-Wstringop-overread]
+ 4528 |     char *found = index(mapped_menu_op, ch);
+      |                   ^
+In function 'show_menu_controls':
+lto1: note: source object is likely at address zero
+In function 'get_menu_cmd_key',
+    inlined from 'show_menu_controls' at /puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/options.c:4592:25,
+    inlined from 'show_menu_controls' at /puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/options.c:4557:1:
+/puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/options.c:4528:19: warning: 'strchr' reading 1 or more bytes from a region of size 0 [-Wstringop-overread]
+ 4528 |     char *found = index(mapped_menu_op, ch);
+      |                   ^
+In function 'show_menu_controls':
+lto1: note: source object is likely at address zero
+In function 'get_menu_cmd_key',
+    inlined from 'show_menu_controls' at /puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/options.c:4591:25,
+    inlined from 'show_menu_controls' at /puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/options.c:4557:1:
+/puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/options.c:4528:19: warning: 'strchr' reading 1 or more bytes from a region of size 0 [-Wstringop-overread]
+ 4528 |     char *found = index(mapped_menu_op, ch);
+      |                   ^
+In function 'show_menu_controls':
+lto1: note: source object is likely at address zero
+In function 'get_menu_cmd_key',
+    inlined from 'show_menu_controls' at /puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/options.c:4595:25,
+    inlined from 'show_menu_controls' at /puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/options.c:4557:1:
+/puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/options.c:4528:19: warning: 'strchr' reading 1 or more bytes from a region of size 0 [-Wstringop-overread]
+ 4528 |     char *found = index(mapped_menu_op, ch);
+      |                   ^
+In function 'show_menu_controls':
+lto1: note: source object is likely at address zero
+In function 'get_menu_cmd_key',
+    inlined from 'show_menu_controls' at /puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/options.c:4601:25,
+    inlined from 'show_menu_controls' at /puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/options.c:4557:1:
+/puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/options.c:4528:19: warning: 'strchr' reading 1 or more bytes from a region of size 0 [-Wstringop-overread]
+ 4528 |     char *found = index(mapped_menu_op, ch);
+      |                   ^
+In function 'show_menu_controls':
+lto1: note: source object is likely at address zero
+In function 'get_menu_cmd_key',
+    inlined from 'show_menu_controls' at /puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/options.c:4605:25,
+    inlined from 'show_menu_controls' at /puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/options.c:4557:1:
+/puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/options.c:4528:19: warning: 'strchr' reading 1 or more bytes from a region of size 0 [-Wstringop-overread]
+ 4528 |     char *found = index(mapped_menu_op, ch);
+      |                   ^
+In function 'show_menu_controls':
+lto1: note: source object is likely at address zero
+In function 'get_menu_cmd_key',
+    inlined from 'show_menu_controls' at /puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/options.c:4609:25,
+    inlined from 'show_menu_controls' at /puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/options.c:4557:1:
+/puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/options.c:4528:19: warning: 'strchr' reading 1 or more bytes from a region of size 0 [-Wstringop-overread]
+ 4528 |     char *found = index(mapped_menu_op, ch);
+      |                   ^
+In function 'show_menu_controls':
+lto1: note: source object is likely at address zero
+In function 'get_menu_cmd_key',
+    inlined from 'show_menu_controls' at /puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/options.c:4613:25,
+    inlined from 'show_menu_controls' at /puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/options.c:4557:1:
+/puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/options.c:4528:19: warning: 'strchr' reading 1 or more bytes from a region of size 0 [-Wstringop-overread]
+ 4528 |     char *found = index(mapped_menu_op, ch);
+      |                   ^
+In function 'show_menu_controls':
+lto1: note: source object is likely at address zero
+/puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/dogmove.c: In function 'droppables':
+/puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/dogmove.c:127:1: warning: function may return address of local variable [-Wreturn-local-addr]
+  127 | }
+      | ^
+/puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/dogmove.c:36:28: note: declared here
+   36 |     struct obj *obj, *wep, dummy, *pickaxe, *unihorn, *key;
+      |                            ^
+/puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/dogmove.c:36:28: note: declared here
+/puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/dogmove.c:36:28: note: declared here
+/puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/dogmove.c:36:28: note: declared here
+/puffertank/experiments/nethack-s1-kernel-20261016/eng/source/src/dogmove.c:36:28: note: declared here
+[100%] Built target nethack

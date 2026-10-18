@@ -1,0 +1,5 @@
+trace: SPS 592.5K epoch 437.2 ms dashboard Train 663 ms Evaluate 891 ms 
+      SCHED_WORKERS seg=149 dur_ms=453.5 per_worker_ms: step=418.5 stage=6.9 idle=19.8 other=8.3 | P step=418.7 idle=21.4 | E step=418.5 idle=19.0
+      SCHED_STEPCOST seg=149 P own 30.5 us (68621) borrowed 35.8 us (35061) | E own 39.9 us (127364) borrowed 52.0 us (31098) | per_worker_ms lockwait=0.9 idle_tail=18.3 crit=1099
+      SCHED_GAME seg=149 dur_ms=453.5 per_game_ms: ring=14.1 fwd=42.9 ready=208.3 step=4.9 tail_idle=183.2 | finish_ms first=75.1 p10=88.5 median=268.4 p90=422.5 last=453.4
+CT_DONE

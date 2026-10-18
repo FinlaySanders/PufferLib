@@ -1,0 +1,15 @@
+# engines/mb2_to vs fast-nle backup 1c0656e47 (1 files)
+--- a/src/timeout.c
++++ b/src/timeout.c
+@@ -550,7 +550,10 @@
+ 
+     was_flying = Flying;
+     for (upp = u.uprops; upp < u.uprops + SIZE(u.uprops); upp++)
+-        if ((upp->intrinsic & TIMEOUT) && !(--upp->intrinsic & TIMEOUT)) {
++        if (upp + 4 <= u.uprops + SIZE(u.uprops)
++            && !((upp[0].intrinsic | upp[1].intrinsic | upp[2].intrinsic | upp[3].intrinsic) & TIMEOUT)) /* to: four idle timers */
++            upp += 3;
++        else if ((upp->intrinsic & TIMEOUT) && !(--upp->intrinsic & TIMEOUT)) {
+             kptr = find_delayed_killer((int) (upp - u.uprops));
+             switch (upp - u.uprops) {
+             case STONED:

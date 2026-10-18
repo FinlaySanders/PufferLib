@@ -1,0 +1,915 @@
+Compiling ocean/nethack/nethack.h -> puffer_sched_v52m3...
+src/pufferl.cu(1942): warning #177-D: variable "envs" was declared but never referenced
+      Env* envs = vec->envs;
+           ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+ptxas info    : 270945 bytes gmem, 348 bytes cmem[3], 160 bytes cmem[4]
+ptxas info    : Compiling entry function '_Z19pool_dv_specializedILi16ELin1ELi1538EEvP13__nv_bfloat16PKS0_PKfS5_fi' for 'sm_89'
+ptxas info    : Function properties for _Z19pool_dv_specializedILi16ELin1ELi1538EEvP13__nv_bfloat16PKS0_PKfS5_fi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 16 registers, used 0 barriers, 392 bytes cmem[0]
+ptxas info    : Compile time = 5.204 ms
+ptxas info    : Compiling entry function '_Z17pool_dv_relu_biasILi16ELin1ELi1538EEvP13__nv_bfloat16PKS0_PKfS5_fiS3_Px' for 'sm_89'
+ptxas info    : Function properties for _Z17pool_dv_relu_biasILi16ELin1ELi1538EEvP13__nv_bfloat16PKS0_PKfS5_fiS3_Px
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, used 1 barriers, 408 bytes cmem[0]
+ptxas info    : Compile time = 3.033 ms
+ptxas info    : Compiling entry function '_Z19pool_dv_specializedILi16ELin1ELi1394EEvP13__nv_bfloat16PKS0_PKfS5_fi' for 'sm_89'
+ptxas info    : Function properties for _Z19pool_dv_specializedILi16ELin1ELi1394EEvP13__nv_bfloat16PKS0_PKfS5_fi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 16 registers, used 0 barriers, 392 bytes cmem[0]
+ptxas info    : Compile time = 1.210 ms
+ptxas info    : Compiling entry function '_Z17pool_dv_relu_biasILi16ELin1ELi1394EEvP13__nv_bfloat16PKS0_PKfS5_fiS3_Px' for 'sm_89'
+ptxas info    : Function properties for _Z17pool_dv_relu_biasILi16ELin1ELi1394EEvP13__nv_bfloat16PKS0_PKfS5_fiS3_Px
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, used 1 barriers, 408 bytes cmem[0]
+ptxas info    : Compile time = 2.881 ms
+ptxas info    : Compiling entry function '_Z19pool_dv_specializedILi8ELin1ELi838EEvP13__nv_bfloat16PKS0_PKfS5_fi' for 'sm_89'
+ptxas info    : Function properties for _Z19pool_dv_specializedILi8ELin1ELi838EEvP13__nv_bfloat16PKS0_PKfS5_fi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 16 registers, used 0 barriers, 392 bytes cmem[0]
+ptxas info    : Compile time = 1.188 ms
+ptxas info    : Compiling entry function '_Z17pool_dv_relu_biasILi8ELin1ELi838EEvP13__nv_bfloat16PKS0_PKfS5_fiS3_Px' for 'sm_89'
+ptxas info    : Function properties for _Z17pool_dv_relu_biasILi8ELin1ELi838EEvP13__nv_bfloat16PKS0_PKfS5_fiS3_Px
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, used 1 barriers, 408 bytes cmem[0]
+ptxas info    : Compile time = 2.709 ms
+ptxas info    : Compiling entry function '_Z19pool_dv_specializedILi55ELi5976ELi1010EEvP13__nv_bfloat16PKS0_PKfS5_fi' for 'sm_89'
+ptxas info    : Function properties for _Z19pool_dv_specializedILi55ELi5976ELi1010EEvP13__nv_bfloat16PKS0_PKfS5_fi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 18 registers, used 0 barriers, 392 bytes cmem[0]
+ptxas info    : Compile time = 1.599 ms
+ptxas info    : Compiling entry function '_Z17pool_dv_relu_biasILi55ELi5976ELi1010EEvP13__nv_bfloat16PKS0_PKfS5_fiS3_Px' for 'sm_89'
+ptxas info    : Function properties for _Z17pool_dv_relu_biasILi55ELi5976ELi1010EEvP13__nv_bfloat16PKS0_PKfS5_fiS3_Px
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 22 registers, used 1 barriers, 408 bytes cmem[0]
+ptxas info    : Compile time = 3.260 ms
+ptxas info    : Compiling entry function '_Z9puf_stampPy' for 'sm_89'
+ptxas info    : Function properties for _Z9puf_stampPy
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 8 registers, used 0 barriers, 360 bytes cmem[0]
+ptxas info    : Compile time = 0.373 ms
+ptxas info    : Compiling entry function '_Z18transpose_obs_wideP13__nv_bfloat16PKS_iii' for 'sm_89'
+ptxas info    : Function properties for _Z18transpose_obs_wideP13__nv_bfloat16PKS_iii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, used 0 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 3.874 ms
+ptxas info    : Compiling entry function '_Z22clamp_precision_kernelP13__nv_bfloat16ffi' for 'sm_89'
+ptxas info    : Function properties for _Z22clamp_precision_kernelP13__nv_bfloat16ffi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 8 registers, used 0 barriers, 372 bytes cmem[0]
+ptxas info    : Compile time = 0.681 ms
+ptxas info    : Compiling entry function '_Z13transpose_102PfPKfiii' for 'sm_89'
+ptxas info    : Function properties for _Z13transpose_102PfPKfiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 16 registers, used 0 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 1.360 ms
+ptxas info    : Compiling entry function '_Z13transpose_102P13__nv_bfloat16PKS_iii' for 'sm_89'
+ptxas info    : Function properties for _Z13transpose_102P13__nv_bfloat16PKS_iii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 16 registers, used 0 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 1.357 ms
+ptxas info    : Compiling entry function '_Z10log_reduceP3EnvPfii' for 'sm_89'
+ptxas info    : Function properties for _Z10log_reduceP3EnvPfii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 1 barriers, 376 bytes cmem[0]
+ptxas info    : Compile time = 20.226 ms
+ptxas info    : Compiling entry function '_Z13sm_hog_kernely' for 'sm_89'
+ptxas info    : Function properties for _Z13sm_hog_kernely
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 8 registers, used 0 barriers, 360 bytes cmem[0]
+ptxas info    : Compile time = 0.611 ms
+ptxas info    : Compiling entry function '_Z17sched_delta_checkPKhS0_S0_S0_iiiPy' for 'sm_89'
+ptxas info    : Function properties for _Z17sched_delta_checkPKhS0_S0_S0_iiiPy
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 14 registers, used 1 barriers, 16 bytes smem, 408 bytes cmem[0]
+ptxas info    : Compile time = 1.478 ms
+ptxas info    : Compiling entry function '_Z17sched_delta_applyPKhPKiPhiiiiS3_S3_' for 'sm_89'
+ptxas info    : Function properties for _Z17sched_delta_applyPKhPKiPhiiiiS3_S3_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 18 registers, used 1 barriers, 408 bytes cmem[0]
+ptxas info    : Compile time = 1.779 ms
+ptxas info    : Compiling entry function '_Z23sched_delta_apply_slotsPKhliiPhiiiiS1_S1_' for 'sm_89'
+ptxas info    : Function properties for _Z23sched_delta_apply_slotsPKhliiPhiiiiS1_S1_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 19 registers, used 1 barriers, 16 bytes smem, 416 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 2.474 ms
+ptxas info    : Compiling entry function '_Z21pinfer_persist_kernel9PiWeightsPK5PiBuf5PiRun' for 'sm_89'
+ptxas info    : Function properties for _Z21pinfer_persist_kernel9PiWeightsPK5PiBuf5PiRun
+    1888 bytes stack frame, 1504 bytes spill stores, 2236 bytes spill loads
+ptxas info    : Used 80 registers, used 1 barriers, 1888 bytes cumulative stack size, 37216 bytes smem, 1072 bytes cmem[0], 112 bytes cmem[2]
+ptxas info    : Compile time = 654.570 ms
+ptxas info    : Compiling entry function '_Z18pi_snapshot_kernelP13__nv_bfloat16P24curandStatePhilox4_32_104PrecPKS1_PKiii' for 'sm_89'
+ptxas info    : Function properties for _Z18pi_snapshot_kernelP13__nv_bfloat16P24curandStatePhilox4_32_104PrecPKS1_PKiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 0 barriers, 464 bytes cmem[0]
+ptxas info    : Compile time = 13.697 ms
+ptxas info    : Compiling entry function '_Z14pi_pack_kernelP13__nv_bfloat16PKS_iiii' for 'sm_89'
+ptxas info    : Function properties for _Z14pi_pack_kernelP13__nv_bfloat16PKS_iiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 16 registers, used 0 barriers, 384 bytes cmem[0]
+ptxas info    : Compile time = 3.424 ms
+ptxas info    : Compiling entry function '_Z18pinfer_test_kernel9PiWeights5PiBuf6PiTest' for 'sm_89'
+ptxas info    : Function properties for _Z18pinfer_test_kernel9PiWeights5PiBuf6PiTest
+    736 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers, 736 bytes cumulative stack size, 37200 bytes smem, 1456 bytes cmem[0], 112 bytes cmem[2]
+ptxas info    : Compile time = 628.791 ms
+ptxas info    : Compiling entry function '_Z17sched_mock_kernelPfi' for 'sm_89'
+ptxas info    : Function properties for _Z17sched_mock_kernelPfi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 9 registers, used 0 barriers, 364 bytes cmem[0]
+ptxas info    : Compile time = 1.495 ms
+ptxas info    : Compiling entry function '_Z17sched_post_kernel4PrecS_P24curandStatePhilox4_32_10PKS0_10StepRecordS4_PKiS6_iiiii' for 'sm_89'
+ptxas info    : Function properties for _Z17sched_post_kernel4PrecS_P24curandStatePhilox4_32_10PKS0_10StepRecordS4_PKiS6_iiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 0 barriers, 660 bytes cmem[0]
+ptxas info    : Compile time = 10.214 ms
+ptxas info    : Compiling entry function '_Z16sched_pre_kernel4PrecS_S_5FloatP24curandStatePhilox4_32_10PKS1_PKiS6_iii' for 'sm_89'
+ptxas info    : Function properties for _Z16sched_pre_kernel4PrecS_S_5FloatP24curandStatePhilox4_32_10PKS1_PKiS6_iii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 0 barriers, 684 bytes cmem[0]
+ptxas info    : Compile time = 10.841 ms
+ptxas info    : Compiling entry function '_Z19sched_gather_inputsPhPfS0_S_PKhPKfS4_S2_PKiiii' for 'sm_89'
+ptxas info    : Function properties for _Z19sched_gather_inputsPhPfS0_S_PKhPKfS4_S2_PKiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 20 registers, used 0 barriers, 436 bytes cmem[0]
+ptxas info    : Compile time = 2.223 ms
+ptxas info    : Compiling entry function '_Z20sched_record_scatter10StepRecordS_PKiS1_iiiii' for 'sm_89'
+ptxas info    : Function properties for _Z20sched_record_scatter10StepRecordS_PKiS1_iiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 0 barriers, 500 bytes cmem[0]
+ptxas info    : Compile time = 10.970 ms
+ptxas info    : Compiling entry function '_Z17sched_scatter_rngP24curandStatePhilox4_32_10PKS_PKii' for 'sm_89'
+ptxas info    : Function properties for _Z17sched_scatter_rngP24curandStatePhilox4_32_10PKS_PKii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 26 registers, used 0 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 0.730 ms
+ptxas info    : Compiling entry function '_Z16sched_gather_rngP24curandStatePhilox4_32_10PKS_PKiii' for 'sm_89'
+ptxas info    : Function properties for _Z16sched_gather_rngP24curandStatePhilox4_32_10PKS_PKiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 26 registers, used 0 barriers, 384 bytes cmem[0]
+ptxas info    : Compile time = 0.688 ms
+ptxas info    : Compiling entry function '_Z20sched_snapshot_state4PrecS_PKiS1_ii' for 'sm_89'
+ptxas info    : Function properties for _Z20sched_snapshot_state4PrecS_PKiS1_ii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, used 0 barriers, 520 bytes cmem[0]
+ptxas info    : Compile time = 14.208 ms
+ptxas info    : Compiling entry function '_Z19sched_scatter_state4PrecS_PKii' for 'sm_89'
+ptxas info    : Function properties for _Z19sched_scatter_state4PrecS_PKii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 32 registers, used 0 barriers, 508 bytes cmem[0]
+ptxas info    : Compile time = 14.819 ms
+ptxas info    : Compiling entry function '_Z18sched_gather_state4PrecS_PKiii' for 'sm_89'
+ptxas info    : Function properties for _Z18sched_gather_state4PrecS_PKiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 32 registers, used 0 barriers, 512 bytes cmem[0]
+ptxas info    : Compile time = 14.522 ms
+ptxas info    : Compiling entry function '_Z11record_step10StepRecordS_iiii' for 'sm_89'
+ptxas info    : Function properties for _Z11record_step10StepRecordS_iiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, used 0 barriers, 480 bytes cmem[0]
+ptxas info    : Compile time = 1.259 ms
+ptxas info    : Compiling entry function '_Z17infer_burn_kerneli' for 'sm_89'
+ptxas info    : Function properties for _Z17infer_burn_kerneli
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 9 registers, used 0 barriers, 356 bytes cmem[0]
+ptxas info    : Compile time = 1.383 ms
+ptxas info    : Compiling entry function '_Z18infer_dummy_kernelv' for 'sm_89'
+ptxas info    : Function properties for _Z18infer_dummy_kernelv
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 8 registers, used 0 barriers, 352 bytes cmem[0]
+ptxas info    : Compile time = 0.497 ms
+ptxas info    : Compiling entry function '_Z15zero_term_state4Prec5Floatiii' for 'sm_89'
+ptxas info    : Function properties for _Z15zero_term_state4Prec5Floatiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 20 registers, used 0 barriers, 508 bytes cmem[0]
+ptxas info    : Compile time = 2.547 ms
+ptxas info    : Compiling entry function '_Z14snapshot_state4PrecS_ii' for 'sm_89'
+ptxas info    : Function properties for _Z14snapshot_state4PrecS_ii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 18 registers, used 0 barriers, 504 bytes cmem[0]
+ptxas info    : Compile time = 2.029 ms
+ptxas info    : Compiling entry function '_Z19sample_logits_heads4PrecS_PiPfS1_P13__nv_bfloat16S3_P24curandStatePhilox4_32_10S3_iPKi' for 'sm_89'
+ptxas info    : Function properties for _Z19sample_logits_heads4PrecS_PiPfS1_P13__nv_bfloat16S3_P24curandStatePhilox4_32_10S3_iPKi
+    224 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 37 registers, used 1 barriers, 224 bytes cumulative stack size, 240 bytes smem, 568 bytes cmem[0]
+ptxas info    : Compile time = 18.292 ms
+ptxas info    : Compiling entry function '_Z13sample_logits4PrecS_PiPfS1_P13__nv_bfloat16S3_P24curandStatePhilox4_32_10S3_i' for 'sm_89'
+ptxas info    : Function properties for _Z13sample_logits4PrecS_PiPfS1_P13__nv_bfloat16S3_P24curandStatePhilox4_32_10S3_i
+    224 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 56 registers, used 0 barriers, 224 bytes cumulative stack size, 556 bytes cmem[0]
+ptxas info    : Compile time = 26.882 ms
+ptxas info    : Compiling entry function '_Z8rng_initP24curandStatePhilox4_32_10miii' for 'sm_89'
+ptxas info    : Function properties for _Z8rng_initP24curandStatePhilox4_32_10miii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 22 registers, used 0 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 2.873 ms
+ptxas info    : Compiling entry function '_Z16protein_k_samplePfPKfS1_P24curandStatePhilox4_32_10iiifif' for 'sm_89'
+ptxas info    : Function properties for _Z16protein_k_samplePfPKfS1_P24curandStatePhilox4_32_10iiifif
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 0 barriers, 408 bytes cmem[0]
+ptxas info    : Compile time = 4.999 ms
+ptxas info    : Compiling entry function '_Z18protein_k_init_rngP24curandStatePhilox4_32_10iy' for 'sm_89'
+ptxas info    : Function properties for _Z18protein_k_init_rngP24curandStatePhilox4_32_10iy
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 20 registers, used 0 barriers, 376 bytes cmem[0]
+ptxas info    : Compile time = 1.412 ms
+ptxas info    : Compiling entry function '_Z25matern32lin_mll_grad_fusePKfS0_S0_S0_iiffPf' for 'sm_89'
+ptxas info    : Function properties for _Z25matern32lin_mll_grad_fusePKfS0_S0_S0_iiffPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 408 bytes cmem[0]
+ptxas info    : Compile time = 13.975 ms
+ptxas info    : Compiling entry function '_Z17gp_k_extract_diagPKfPfi' for 'sm_89'
+ptxas info    : Function properties for _Z17gp_k_extract_diagPKfPfi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 8 registers, used 0 barriers, 372 bytes cmem[0]
+ptxas info    : Compile time = 0.496 ms
+ptxas info    : Compiling entry function '_Z13gp_k_set_diagPfif' for 'sm_89'
+ptxas info    : Function properties for _Z13gp_k_set_diagPfif
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 8 registers, used 0 barriers, 368 bytes cmem[0]
+ptxas info    : Compile time = 0.470 ms
+ptxas info    : Compiling entry function '_Z20matern32lin_k_kernelPKfS0_PfS0_iiifff' for 'sm_89'
+ptxas info    : Function properties for _Z20matern32lin_k_kernelPKfS0_PfS0_iiifff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 408 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 6.291 ms
+ptxas info    : Compiling entry function '_Z14puff_advantagePK13__nv_bfloat16S1_S1_S1_PS_S2_ffffii' for 'sm_89'
+ptxas info    : Function properties for _Z14puff_advantagePK13__nv_bfloat16S1_S1_S1_PS_S2_ffffii
+    160 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 44 registers, used 0 barriers, 160 bytes cumulative stack size, 424 bytes cmem[0]
+ptxas info    : Compile time = 9.063 ms
+ptxas info    : Compiling entry function '_Z15ppo_loss_reducePfPKfi' for 'sm_89'
+ptxas info    : Function properties for _Z15ppo_loss_reducePfPKfi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 19 registers, used 0 barriers, 372 bytes cmem[0]
+ptxas info    : Compile time = 1.267 ms
+ptxas info    : Compiling entry function '_Z16ppo_loss_computePf13PPOKernelArgs12PPOGraphArgs' for 'sm_89'
+ptxas info    : Function properties for _Z16ppo_loss_computePf13PPOKernelArgs12PPOGraphArgs
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 42 registers, used 1 barriers, 8192 bytes smem, 512 bytes cmem[0]
+ptxas info    : Compile time = 21.557 ms
+ptxas info    : Compiling entry function '_Z19nethack_zero_unusedPfPKfii' for 'sm_89'
+ptxas info    : Function properties for _Z19nethack_zero_unusedPfPKfii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 16 registers, used 0 barriers, 376 bytes cmem[0]
+ptxas info    : Compile time = 3.237 ms
+ptxas info    : Compiling entry function '_Z15cache_imp_and_v4PrecPKfPK13__nv_bfloat16S4_S_PKiPS2_S7_PfS8_' for 'sm_89'
+ptxas info    : Function properties for _Z15cache_imp_and_v4PrecPKfPK13__nv_bfloat16S4_S_PKiPS2_S7_PfS8_
+    224 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 224 bytes cumulative stack size, 560 bytes cmem[0]
+ptxas info    : Compile time = 19.311 ms
+ptxas info    : Compiling entry function '_Z11muon_g_gemmILi2EEvPK9MuonGDescPK4int4P13__nv_bfloat16S7_S7_S7_iPfPKi' for 'sm_89'
+ptxas info    : Function properties for _Z11muon_g_gemmILi2EEvPK9MuonGDescPK4int4P13__nv_bfloat16S7_S7_S7_iPfPKi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 4096 bytes smem, 424 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 9.459 ms
+ptxas info    : Compiling entry function '_Z11muon_g_gemmILi1EEvPK9MuonGDescPK4int4P13__nv_bfloat16S7_S7_S7_iPfPKi' for 'sm_89'
+ptxas info    : Function properties for _Z11muon_g_gemmILi1EEvPK9MuonGDescPK4int4P13__nv_bfloat16S7_S7_S7_iPfPKi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 4096 bytes smem, 424 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 8.910 ms
+ptxas info    : Compiling entry function '_Z11muon_g_gemmILi0EEvPK9MuonGDescPK4int4P13__nv_bfloat16S7_S7_S7_iPfPKi' for 'sm_89'
+ptxas info    : Function properties for _Z11muon_g_gemmILi0EEvPK9MuonGDescPK4int4P13__nv_bfloat16S7_S7_S7_iPfPKi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 0 barriers, 424 bytes cmem[0]
+ptxas info    : Compile time = 5.767 ms
+ptxas info    : Compiling entry function '_Z15muon_batch_copyPP13__nv_bfloat16S1_ifb' for 'sm_89'
+ptxas info    : Function properties for _Z15muon_batch_copyPP13__nv_bfloat16S1_ifb
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 12 registers, used 0 barriers, 377 bytes cmem[0]
+ptxas info    : Compile time = 0.806 ms
+ptxas info    : Compiling entry function '_Z14muon_g_comparePK13__nv_bfloat16S1_PK9MuonGDescPji' for 'sm_89'
+ptxas info    : Function properties for _Z14muon_g_comparePK13__nv_bfloat16S1_PK9MuonGDescPji
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 22 registers, used 0 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 1.333 ms
+ptxas info    : Compiling entry function '_Z12muon_g_storeP13__nv_bfloat16PKS_PK9MuonGDesc' for 'sm_89'
+ptxas info    : Function properties for _Z12muon_g_storeP13__nv_bfloat16PKS_PK9MuonGDesc
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, used 0 barriers, 376 bytes cmem[0]
+ptxas info    : Compile time = 7.270 ms
+ptxas info    : Compiling entry function '_Z13muon_g_reducePK9MuonGDescPK4int4PKiPKfP13__nv_bfloat16' for 'sm_89'
+ptxas info    : Function properties for _Z13muon_g_reducePK9MuonGDescPK4int4PKiPKfP13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 28 registers, used 0 barriers, 392 bytes cmem[0]
+ptxas info    : Compile time = 2.488 ms
+ptxas info    : Compiling entry function '_Z11muon_g_loadPK13__nv_bfloat16PS_PK9MuonGDesc' for 'sm_89'
+ptxas info    : Function properties for _Z11muon_g_loadPK13__nv_bfloat16PS_PK9MuonGDesc
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 32 registers, used 0 barriers, 376 bytes cmem[0]
+ptxas info    : Compile time = 4.604 ms
+ptxas info    : Compiling entry function '_Z16muon_fused_smallP13__nv_bfloat16PK13MuonFusedDesc' for 'sm_89'
+ptxas info    : Function properties for _Z16muon_fused_smallP13__nv_bfloat16PK13MuonFusedDesc
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 1 barriers, 40960 bytes smem, 368 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 34.700 ms
+ptxas info    : Compiling entry function '_Z21muon_norm_batch_applyP13__nv_bfloat16PKfPK12MuonNormDesc' for 'sm_89'
+ptxas info    : Function properties for _Z21muon_norm_batch_applyP13__nv_bfloat16PKfPK12MuonNormDesc
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 18 registers, used 0 barriers, 376 bytes cmem[0]
+ptxas info    : Compile time = 2.794 ms
+ptxas info    : Compiling entry function '_Z22muon_norm_batch_reducePfPKfPK12MuonNormDesc' for 'sm_89'
+ptxas info    : Function properties for _Z22muon_norm_batch_reducePfPKfPK12MuonNormDesc
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 10 registers, used 1 barriers, 1024 bytes smem, 376 bytes cmem[0]
+ptxas info    : Compile time = 1.383 ms
+ptxas info    : Compiling entry function '_Z24muon_norm_batch_partialsPfPK13__nv_bfloat16PK12MuonNormDesc' for 'sm_89'
+ptxas info    : Function properties for _Z24muon_norm_batch_partialsPfPK13__nv_bfloat16PK12MuonNormDesc
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 15 registers, used 1 barriers, 1024 bytes smem, 376 bytes cmem[0]
+ptxas info    : Compile time = 1.741 ms
+ptxas info    : Compiling entry function '_Z18muon_weight_updatePfPK13__nv_bfloat16PKffi' for 'sm_89'
+ptxas info    : Function properties for _Z18muon_weight_updatePfPK13__nv_bfloat16PKffi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 14 registers, used 0 barriers, 384 bytes cmem[0]
+ptxas info    : Compile time = 0.578 ms
+ptxas info    : Compiling entry function '_Z15muon_apply_castPfP13__nv_bfloat16PKS0_PKffi' for 'sm_89'
+ptxas info    : Function properties for _Z15muon_apply_castPfP13__nv_bfloat16PKS0_PKffi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 16 registers, used 0 barriers, 392 bytes cmem[0]
+ptxas info    : Compile time = 0.650 ms
+ptxas info    : Compiling entry function '_Z21muon_store_apply_castP13__nv_bfloat16PKS_PfS0_PKfffi' for 'sm_89'
+ptxas info    : Function properties for _Z21muon_store_apply_castP13__nv_bfloat16PKS_PfS0_PKfffi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 16 registers, used 0 barriers, 404 bytes cmem[0]
+ptxas info    : Compile time = 0.731 ms
+ptxas info    : Compiling entry function '_Z17muon_store_updateP13__nv_bfloat16PKS_fi' for 'sm_89'
+ptxas info    : Function properties for _Z17muon_store_updateP13__nv_bfloat16PKS_fi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 8 registers, used 0 barriers, 376 bytes cmem[0]
+ptxas info    : Compile time = 0.510 ms
+ptxas info    : Compiling entry function '_Z17muon_l2_normalizeP13__nv_bfloat16PKffi' for 'sm_89'
+ptxas info    : Function properties for _Z17muon_l2_normalizeP13__nv_bfloat16PKffi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 15 registers, used 0 barriers, 376 bytes cmem[0]
+ptxas info    : Compile time = 2.322 ms
+ptxas info    : Compiling entry function '_Z18muon_clip_nesterovPfP13__nv_bfloat16PKffffi' for 'sm_89'
+ptxas info    : Function properties for _Z18muon_clip_nesterovPfP13__nv_bfloat16PKffffi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 20 registers, used 0 barriers, 392 bytes cmem[0]
+ptxas info    : Compile time = 3.482 ms
+ptxas info    : Compiling entry function '_Z18muon_sum_sq_reducePfPKfi' for 'sm_89'
+ptxas info    : Function properties for _Z18muon_sum_sq_reducePfPKfi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 10 registers, used 1 barriers, 1024 bytes smem, 372 bytes cmem[0]
+ptxas info    : Compile time = 0.994 ms
+ptxas info    : Compiling entry function '_Z20muon_sum_sq_partialsPfPK13__nv_bfloat16i' for 'sm_89'
+ptxas info    : Function properties for _Z20muon_sum_sq_partialsPfPK13__nv_bfloat16i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 11 registers, used 1 barriers, 1024 bytes smem, 372 bytes cmem[0]
+ptxas info    : Compile time = 1.186 ms
+ptxas info    : Compiling entry function '_Z14nh_fill_kernelP13__nv_bfloat16fi' for 'sm_89'
+ptxas info    : Function properties for _Z14nh_fill_kernelP13__nv_bfloat16fi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 6 registers, used 0 barriers, 368 bytes cmem[0]
+ptxas info    : Compile time = 0.443 ms
+ptxas info    : Compiling entry function '_Z20nh_ptr3_dkmat_kernelP13__nv_bfloat16PKS_S2_S2_S2_S2_S2_i' for 'sm_89'
+ptxas info    : Function properties for _Z20nh_ptr3_dkmat_kernelP13__nv_bfloat16PKS_S2_S2_S2_S2_S2_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 26 registers, used 0 barriers, 412 bytes cmem[0]
+ptxas info    : Compile time = 8.696 ms
+ptxas info    : Compiling entry function '_Z17nh_spq_bwd_kernelP13__nv_bfloat16S0_PKS_S2_S2_i' for 'sm_89'
+ptxas info    : Function properties for _Z17nh_spq_bwd_kernelP13__nv_bfloat16S0_PKS_S2_S2_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 28 registers, used 0 barriers, 396 bytes cmem[0]
+ptxas info    : Compile time = 1.647 ms
+ptxas info    : Compiling entry function '_Z17nh_ptr3_dq_kernelP13__nv_bfloat16PxPKS_S3_S3_S3_S3_S3_i' for 'sm_89'
+ptxas info    : Function properties for _Z17nh_ptr3_dq_kernelP13__nv_bfloat16PxPKS_S3_S3_S3_S3_S3_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 61 registers, used 0 barriers, 420 bytes cmem[0]
+ptxas info    : Compile time = 14.005 ms
+ptxas info    : Compiling entry function '_Z18nh_dec_dtmp_kernelP13__nv_bfloat16PKS_i' for 'sm_89'
+ptxas info    : Function properties for _Z18nh_dec_dtmp_kernelP13__nv_bfloat16PKS_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 10 registers, used 0 barriers, 372 bytes cmem[0]
+ptxas info    : Compile time = 0.756 ms
+ptxas info    : Compiling entry function '_Z18nh_ptr3_cos_kernelP13__nv_bfloat16PKS_S2_S2_S2_i' for 'sm_89'
+ptxas info    : Function properties for _Z18nh_ptr3_cos_kernelP13__nv_bfloat16PKS_S2_S2_S2_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 37 registers, used 0 barriers, 396 bytes cmem[0]
+ptxas info    : Compile time = 4.470 ms
+ptxas info    : Compiling entry function '_Z21nh_ptr_rownorm_kernelP13__nv_bfloat16PKS_i' for 'sm_89'
+ptxas info    : Function properties for _Z21nh_ptr_rownorm_kernelP13__nv_bfloat16PKS_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 22 registers, used 0 barriers, 372 bytes cmem[0]
+ptxas info    : Compile time = 1.767 ms
+ptxas info    : Compiling entry function '_Z22nh_dec_assemble_kernelP13__nv_bfloat16PKS_S2_S2_S2_i' for 'sm_89'
+ptxas info    : Function properties for _Z22nh_dec_assemble_kernelP13__nv_bfloat16PKS_S2_S2_S2_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 0 barriers, 396 bytes cmem[0]
+ptxas info    : Compile time = 2.580 ms
+ptxas info    : Compiling entry function '_Z15nh_front_kernelPfS_P13__nv_bfloat16PKS0_PKhS1_S5_S5_S_S_S1_S1_S3_S3_S3_S3_S1_S_S1_S3_S1_S_S1_S_S3_S5_S1_S1_S_S3_S1_S_S3_S3_S3_S3_iiS5_iPKi' for 'sm_89'
+ptxas info    : Function properties for _Z15nh_front_kernelPfS_P13__nv_bfloat16PKS0_PKhS1_S5_S5_S_S_S1_S1_S3_S3_S3_S3_S1_S_S1_S3_S1_S_S1_S_S3_S5_S1_S1_S_S3_S1_S_S3_S3_S3_S3_iiS5_iPKi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 63 registers, used 1 barriers, 2512 bytes smem, 672 bytes cmem[0], 72 bytes cmem[2]
+ptxas info    : Compile time = 62.336 ms
+ptxas info    : Compiling entry function '_Z29nh_loc3_scatter_shared_kernelPxPK13__nv_bfloat16PKfPKhi' for 'sm_89'
+ptxas info    : Function properties for _Z29nh_loc3_scatter_shared_kernelPxPK13__nv_bfloat16PKfPKhi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 14 registers, used 1 barriers, 576 bytes smem, 388 bytes cmem[0]
+ptxas info    : Compile time = 2.005 ms
+ptxas info    : Compiling entry function '_Z29nh_ekind_grad_parallel_kernelP13__nv_bfloat16PKS_' for 'sm_89'
+ptxas info    : Function properties for _Z29nh_ekind_grad_parallel_kernelP13__nv_bfloat16PKS_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 16 registers, used 1 barriers, 32 bytes smem, 368 bytes cmem[0]
+ptxas info    : Compile time = 2.864 ms
+ptxas info    : Compiling entry function '_Z29nh_idemb_grad_parallel_kernelP13__nv_bfloat16S0_S0_S0_PKS_PKfi' for 'sm_89'
+ptxas info    : Function properties for _Z29nh_idemb_grad_parallel_kernelP13__nv_bfloat16S0_S0_S0_PKS_PKfi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 18 registers, used 1 barriers, 32 bytes smem, 404 bytes cmem[0]
+ptxas info    : Compile time = 3.959 ms
+ptxas info    : Compiling entry function '_Z20nh_idemb_warp_kernelP13__nv_bfloat16PfPKhPKS_S5_S5_S5_i' for 'sm_89'
+ptxas info    : Function properties for _Z20nh_idemb_warp_kernelP13__nv_bfloat16PfPKhPKS_S5_S5_S5_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 34 registers, used 0 barriers, 412 bytes cmem[0]
+ptxas info    : Compile time = 4.617 ms
+ptxas info    : Compiling entry function '_Z20nh_idemb_grad_kernelP13__nv_bfloat16S0_S0_S0_PKS_PKfi' for 'sm_89'
+ptxas info    : Function properties for _Z20nh_idemb_grad_kernelP13__nv_bfloat16S0_S0_S0_PKS_PKfi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 0 barriers, 404 bytes cmem[0]
+ptxas info    : Compile time = 6.137 ms
+ptxas info    : Compiling entry function '_Z15nh_idemb_kernelP13__nv_bfloat16PfPKhPKS_S5_S5_S5_i' for 'sm_89'
+ptxas info    : Function properties for _Z15nh_idemb_kernelP13__nv_bfloat16PfPKhPKS_S5_S5_S5_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 412 bytes cmem[0]
+ptxas info    : Compile time = 4.885 ms
+ptxas info    : Compiling entry function '_Z19nh_count_pad_kernelPiii' for 'sm_89'
+ptxas info    : Function properties for _Z19nh_count_pad_kernelPiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 8 registers, used 0 barriers, 368 bytes cmem[0]
+ptxas info    : Compile time = 0.458 ms
+ptxas info    : Compiling entry function '_Z22nh_fxp_add_rows_kernelP13__nv_bfloat16PxPKiS3_ii' for 'sm_89'
+ptxas info    : Function properties for _Z22nh_fxp_add_rows_kernelP13__nv_bfloat16PxPKiS3_ii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 12 registers, used 0 barriers, 392 bytes cmem[0]
+ptxas info    : Compile time = 1.242 ms
+ptxas info    : Compiling entry function '_Z17nh_col_sum_kernelPxPK13__nv_bfloat16li' for 'sm_89'
+ptxas info    : Function properties for _Z17nh_col_sum_kernelPxPK13__nv_bfloat16li
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 22 registers, used 1 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 3.755 ms
+ptxas info    : Compiling entry function '_Z26nh_dT_patch_scatter_kernelPxPK13__nv_bfloat16PKfPKiS6_S6_ii' for 'sm_89'
+ptxas info    : Function properties for _Z26nh_dT_patch_scatter_kernelPxPK13__nv_bfloat16PKfPKiS6_S6_ii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 22 registers, used 1 barriers, 408 bytes cmem[0]
+ptxas info    : Compile time = 12.206 ms
+ptxas info    : Compiling entry function '_Z20nh_dE_scatter_kernelPxPK13__nv_bfloat16PKfPKiS6_S6_l' for 'sm_89'
+ptxas info    : Function properties for _Z20nh_dE_scatter_kernelPxPK13__nv_bfloat16PKfPKiS6_S6_l
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 18 registers, used 1 barriers, 408 bytes cmem[0]
+ptxas info    : Compile time = 2.379 ms
+ptxas info    : Compiling entry function '_Z20nh_hot_select_kernelPiS_S_S_i' for 'sm_89'
+ptxas info    : Function properties for _Z20nh_hot_select_kernelPiS_S_S_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 18 registers, used 1 barriers, 8192 bytes smem, 388 bytes cmem[0]
+ptxas info    : Compile time = 1.602 ms
+ptxas info    : Compiling entry function '_Z14nh_hist_kernelPiPKfi' for 'sm_89'
+ptxas info    : Function properties for _Z14nh_hist_kernelPiPKfi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 9 registers, used 1 barriers, 23920 bytes smem, 372 bytes cmem[0]
+ptxas info    : Compile time = 1.521 ms
+ptxas info    : Compiling entry function '_Z20nh_bias_flush_kernelPKxP13__nv_bfloat16iS2_iS2_iS2_iS2_iS2_iS2_i' for 'sm_89'
+ptxas info    : Function properties for _Z20nh_bias_flush_kernelPKxP13__nv_bfloat16iS2_iS2_iS2_iS2_iS2_iS2_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 8 registers, used 0 barriers, 468 bytes cmem[0]
+ptxas info    : Compile time = 1.235 ms
+ptxas info    : Compiling entry function '_Z18nh_bias_bwd_kernelP13__nv_bfloat16PKS_Pxli' for 'sm_89'
+ptxas info    : Function properties for _Z18nh_bias_bwd_kernelP13__nv_bfloat16PKS_Pxli
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 22 registers, used 1 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 3.744 ms
+ptxas info    : Compiling entry function '_Z30nh_relu_bias_bwd_direct_kernelP13__nv_bfloat16PKS_Pxli' for 'sm_89'
+ptxas info    : Function properties for _Z30nh_relu_bias_bwd_direct_kernelP13__nv_bfloat16PKS_Pxli
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 18 registers, used 0 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 3.195 ms
+ptxas info    : Compiling entry function '_Z23nh_relu_bias_bwd_kernelP13__nv_bfloat16PKS_Pxli' for 'sm_89'
+ptxas info    : Function properties for _Z23nh_relu_bias_bwd_kernelP13__nv_bfloat16PKS_Pxli
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 22 registers, used 1 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 4.062 ms
+ptxas info    : Compiling entry function '_Z21nh_add_inplace_kernelP13__nv_bfloat16PKS_i' for 'sm_89'
+ptxas info    : Function properties for _Z21nh_add_inplace_kernelP13__nv_bfloat16PKS_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 8 registers, used 0 barriers, 372 bytes cmem[0]
+ptxas info    : Compile time = 0.539 ms
+ptxas info    : Compiling entry function '_Z23nh_dTinv_scatter_kernelPxPK13__nv_bfloat16PKfli' for 'sm_89'
+ptxas info    : Function properties for _Z23nh_dTinv_scatter_kernelPxPK13__nv_bfloat16PKfli
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 10 registers, used 0 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 0.850 ms
+ptxas info    : Compiling entry function '_Z21nh_inv_max_bwd_kernelP13__nv_bfloat16PxPKS_S3_S3_PKii' for 'sm_89'
+ptxas info    : Function properties for _Z21nh_inv_max_bwd_kernelP13__nv_bfloat16PxPKS_S3_S3_PKii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 1 barriers, 23424 bytes smem, 404 bytes cmem[0]
+ptxas info    : Compile time = 7.096 ms
+ptxas info    : Compiling entry function '_Z17nh_inv_max_kernelP13__nv_bfloat16PiPKS_S3_S3_i' for 'sm_89'
+ptxas info    : Function properties for _Z17nh_inv_max_kernelP13__nv_bfloat16PiPKS_S3_S3_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 44 registers, used 1 barriers, 11712 bytes smem, 396 bytes cmem[0]
+ptxas info    : Compile time = 21.509 ms
+ptxas info    : Compiling entry function '_Z20nh_inv_gather_kernelP13__nv_bfloat16PKS_S2_S2_S2_PKfS2_S4_i' for 'sm_89'
+ptxas info    : Function properties for _Z20nh_inv_gather_kernelP13__nv_bfloat16PKS_S2_S2_S2_PKfS2_S4_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 420 bytes cmem[0]
+ptxas info    : Compile time = 2.949 ms
+ptxas info    : Compiling entry function '_Z24nh_inv_sfeat_flat_kernelP13__nv_bfloat16PKhi' for 'sm_89'
+ptxas info    : Function properties for _Z24nh_inv_sfeat_flat_kernelP13__nv_bfloat16PKhi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 12 registers, used 0 barriers, 372 bytes cmem[0]
+ptxas info    : Compile time = 2.050 ms
+ptxas info    : Compiling entry function '_Z26nh_inv_sfeat_packed_kernelP13__nv_bfloat16PKhi' for 'sm_89'
+ptxas info    : Function properties for _Z26nh_inv_sfeat_packed_kernelP13__nv_bfloat16PKhi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 22 registers, used 0 barriers, 372 bytes cmem[0]
+ptxas info    : Compile time = 2.322 ms
+ptxas info    : Compiling entry function '_Z19nh_inv_sfeat_kernelP13__nv_bfloat16PKhi' for 'sm_89'
+ptxas info    : Function properties for _Z19nh_inv_sfeat_kernelP13__nv_bfloat16PKhi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 21 registers, used 0 barriers, 372 bytes cmem[0]
+ptxas info    : Compile time = 2.862 ms
+ptxas info    : Compiling entry function '_Z19nh_inv_table_kernelP13__nv_bfloat16PKS_S2_' for 'sm_89'
+ptxas info    : Function properties for _Z19nh_inv_table_kernelP13__nv_bfloat16PKS_S2_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 0 barriers, 376 bytes cmem[0]
+ptxas info    : Compile time = 2.716 ms
+ptxas info    : Compiling entry function '_Z20nh_inv_decode_kernelPfPKhii' for 'sm_89'
+ptxas info    : Function properties for _Z20nh_inv_decode_kernelPfPKhii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 14 registers, used 0 barriers, 376 bytes cmem[0]
+ptxas info    : Compile time = 0.946 ms
+ptxas info    : Compiling entry function '_Z15nh_slice_kernelP13__nv_bfloat16PKS_iiii' for 'sm_89'
+ptxas info    : Function properties for _Z15nh_slice_kernelP13__nv_bfloat16PKS_iiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 10 registers, used 0 barriers, 384 bytes cmem[0]
+ptxas info    : Compile time = 0.986 ms
+ptxas info    : Compiling entry function '_Z16nh_concat_kernelP13__nv_bfloat16PKS_S2_S2_S2_S2_S2_i' for 'sm_89'
+ptxas info    : Function properties for _Z16nh_concat_kernelP13__nv_bfloat16PKS_S2_S2_S2_S2_S2_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 10 registers, used 0 barriers, 412 bytes cmem[0]
+ptxas info    : Compile time = 1.358 ms
+ptxas info    : Compiling entry function '_Z18nh_spkey_dE_kernelPxPK13__nv_bfloat16S2_PKfi' for 'sm_89'
+ptxas info    : Function properties for _Z18nh_spkey_dE_kernelPxPK13__nv_bfloat16S2_PKfi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 0 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 1.681 ms
+ptxas info    : Compiling entry function '_Z19nh_spk2_grad_kernelP13__nv_bfloat16S0_PKS_S2_PKiS2_i' for 'sm_89'
+ptxas info    : Function properties for _Z19nh_spk2_grad_kernelP13__nv_bfloat16S0_PKS_S2_PKiS2_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, used 0 barriers, 404 bytes cmem[0]
+ptxas info    : Compile time = 3.385 ms
+ptxas info    : Compiling entry function '_Z18nh_spkey_dk_kernelP13__nv_bfloat16PKS_S2_PKiS2_S2_S2_i' for 'sm_89'
+ptxas info    : Function properties for _Z18nh_spkey_dk_kernelP13__nv_bfloat16PKS_S2_PKiS2_S2_S2_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 0 barriers, 412 bytes cmem[0]
+ptxas info    : Compile time = 3.691 ms
+ptxas info    : Compiling entry function '_Z16nh_sp2_dk_kernelP13__nv_bfloat16PKS_S2_i' for 'sm_89'
+ptxas info    : Function properties for _Z16nh_sp2_dk_kernelP13__nv_bfloat16PKS_S2_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 12 registers, used 0 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 0.824 ms
+ptxas info    : Compiling entry function '_Z21nh_sp_doorstep_kernelP13__nv_bfloat16PKhi' for 'sm_89'
+ptxas info    : Function properties for _Z21nh_sp_doorstep_kernelP13__nv_bfloat16PKhi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, used 0 barriers, 372 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 2.297 ms
+ptxas info    : Compiling entry function '_Z16nh_sppool_kernelP13__nv_bfloat16S0_PiPKS_S3_S3_i' for 'sm_89'
+ptxas info    : Function properties for _Z16nh_sppool_kernelP13__nv_bfloat16S0_PiPKS_S3_S3_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 0 barriers, 404 bytes cmem[0]
+ptxas info    : Compile time = 2.218 ms
+ptxas info    : Compiling entry function '_Z15nh_spkey_kernelP13__nv_bfloat16S0_PfPKS_S3_PKhi' for 'sm_89'
+ptxas info    : Function properties for _Z15nh_spkey_kernelP13__nv_bfloat16S0_PfPKS_S3_PKhi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 0 barriers, 404 bytes cmem[0]
+ptxas info    : Compile time = 7.138 ms
+ptxas info    : Compiling entry function '_Z27nh_msg_reduce_shards_kernelP13__nv_bfloat16PKxi' for 'sm_89'
+ptxas info    : Function properties for _Z27nh_msg_reduce_shards_kernelP13__nv_bfloat16PKxi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 372 bytes cmem[0]
+ptxas info    : Compile time = 2.856 ms
+ptxas info    : Compiling entry function '_Z24nh_msg_bwd_shards_kernelPxPK13__nv_bfloat16PKfii' for 'sm_89'
+ptxas info    : Function properties for _Z24nh_msg_bwd_shards_kernelPxPK13__nv_bfloat16PKfii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 384 bytes cmem[0]
+ptxas info    : Compile time = 5.374 ms
+ptxas info    : Compiling entry function '_Z17nh_msg_bwd_kernelPxPK13__nv_bfloat16PKfi' for 'sm_89'
+ptxas info    : Function properties for _Z17nh_msg_bwd_kernelPxPK13__nv_bfloat16PKfi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 5.384 ms
+ptxas info    : Compiling entry function '_Z18nh_msg_pool_kernelP13__nv_bfloat16PKS_PKfi' for 'sm_89'
+ptxas info    : Function properties for _Z18nh_msg_pool_kernelP13__nv_bfloat16PKS_PKfi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 16 registers, used 0 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 2.172 ms
+ptxas info    : Compiling entry function '_Z17nh_msg_ids_kernelPfPKhi' for 'sm_89'
+ptxas info    : Function properties for _Z17nh_msg_ids_kernelPfPKhi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 12 registers, used 0 barriers, 372 bytes cmem[0]
+ptxas info    : Compile time = 1.314 ms
+ptxas info    : Compiling entry function '_Z17nh_blstats_kernelP13__nv_bfloat16PKhi' for 'sm_89'
+ptxas info    : Function properties for _Z17nh_blstats_kernelP13__nv_bfloat16PKhi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 29 registers, used 0 barriers, 372 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 9.130 ms
+ptxas info    : Compiling entry function '_Z23nh_patch_max_bwd_kernelP13__nv_bfloat16PxPKS_S3_PKiS3_S3_i' for 'sm_89'
+ptxas info    : Function properties for _Z23nh_patch_max_bwd_kernelP13__nv_bfloat16PxPKS_S3_PKiS3_S3_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 19 registers, used 1 barriers, 39936 bytes smem, 412 bytes cmem[0]
+ptxas info    : Compile time = 9.374 ms
+ptxas info    : Compiling entry function '_Z22nh_passbwd_fast_kernelP13__nv_bfloat16PKS_S2_PKfiii' for 'sm_89'
+ptxas info    : Function properties for _Z22nh_passbwd_fast_kernelP13__nv_bfloat16PKS_S2_PKfiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 31 registers, used 1 barriers, 272 bytes smem, 396 bytes cmem[0]
+ptxas info    : Compile time = 12.051 ms
+ptxas info    : Compiling entry function '_Z19nh_pass_fast_kernelP13__nv_bfloat16PKS_S2_PKfiii' for 'sm_89'
+ptxas info    : Function properties for _Z19nh_pass_fast_kernelP13__nv_bfloat16PKS_S2_PKfiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 27 registers, used 1 barriers, 272 bytes smem, 396 bytes cmem[0]
+ptxas info    : Compile time = 12.961 ms
+ptxas info    : Compiling entry function '_Z17nh_passbwd_kernelP13__nv_bfloat16PKS_S2_PKfiii' for 'sm_89'
+ptxas info    : Function properties for _Z17nh_passbwd_kernelP13__nv_bfloat16PKS_S2_PKfiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, used 0 barriers, 396 bytes cmem[0]
+ptxas info    : Compile time = 8.626 ms
+ptxas info    : Compiling entry function '_Z14nh_pass_kernelP13__nv_bfloat16PKS_S2_PKfiii' for 'sm_89'
+ptxas info    : Function properties for _Z14nh_pass_kernelP13__nv_bfloat16PKS_S2_PKfiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 31 registers, used 0 barriers, 396 bytes cmem[0]
+ptxas info    : Compile time = 10.508 ms
+ptxas info    : Compiling entry function '_Z23nh_min_sgate_bwd_kernelP13__nv_bfloat16PKS_S2_PKfiii' for 'sm_89'
+ptxas info    : Function properties for _Z23nh_min_sgate_bwd_kernelP13__nv_bfloat16PKS_S2_PKfiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 31 registers, used 0 barriers, 396 bytes cmem[0]
+ptxas info    : Compile time = 3.638 ms
+ptxas info    : Compiling entry function '_Z19nh_min_sgate_kernelP13__nv_bfloat16PKS_S2_PKfiii' for 'sm_89'
+ptxas info    : Function properties for _Z19nh_min_sgate_kernelP13__nv_bfloat16PKS_S2_PKfiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 29 registers, used 0 barriers, 396 bytes cmem[0]
+ptxas info    : Compile time = 3.170 ms
+ptxas info    : Compiling entry function '_Z16nh_min_dv_kernelP13__nv_bfloat16PKS_PKfS4_fiiii' for 'sm_89'
+ptxas info    : Function properties for _Z16nh_min_dv_kernelP13__nv_bfloat16PKS_PKfS4_fiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 18 registers, used 0 barriers, 404 bytes cmem[0]
+ptxas info    : Compile time = 5.025 ms
+ptxas info    : Compiling entry function '_Z20nh_min_summax_kernelP13__nv_bfloat16PfPKS_PKffiiii' for 'sm_89'
+ptxas info    : Function properties for _Z20nh_min_summax_kernelP13__nv_bfloat16PfPKS_PKffiiii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, used 0 barriers, 404 bytes cmem[0]
+ptxas info    : Compile time = 4.775 ms
+ptxas info    : Compiling entry function '_Z19nh_patch_max_kernelP13__nv_bfloat16S0_S0_PiPKS_S3_S3_S3_S3_PKfPKhii' for 'sm_89'
+ptxas info    : Function properties for _Z19nh_patch_max_kernelP13__nv_bfloat16S0_S0_PiPKS_S3_S3_S3_S3_PKfPKhii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 1 barriers, 13328 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 41.138 ms
+ptxas info    : Compiling entry function '_Z22nh_unpermute_g1_kernelP13__nv_bfloat16PKS_' for 'sm_89'
+ptxas info    : Function properties for _Z22nh_unpermute_g1_kernelP13__nv_bfloat16PKS_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 16 registers, used 0 barriers, 368 bytes cmem[0]
+ptxas info    : Compile time = 0.747 ms
+ptxas info    : Compiling entry function '_Z20nh_permute_g1_kernelP13__nv_bfloat16PKS_' for 'sm_89'
+ptxas info    : Function properties for _Z20nh_permute_g1_kernelP13__nv_bfloat16PKS_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 10 registers, used 0 barriers, 368 bytes cmem[0]
+ptxas info    : Compile time = 0.621 ms
+ptxas info    : Compiling entry function '_Z19nh_esub_grad_kernelP13__nv_bfloat16PKS_' for 'sm_89'
+ptxas info    : Function properties for _Z19nh_esub_grad_kernelP13__nv_bfloat16PKS_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, used 0 barriers, 368 bytes cmem[0]
+ptxas info    : Compile time = 1.972 ms
+ptxas info    : Compiling entry function '_Z20nh_ekind_grad_kernelP13__nv_bfloat16PKS_' for 'sm_89'
+ptxas info    : Function properties for _Z20nh_ekind_grad_kernelP13__nv_bfloat16PKS_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, used 0 barriers, 368 bytes cmem[0]
+ptxas info    : Compile time = 1.956 ms
+ptxas info    : Compiling entry function '_Z19nh_eff_embed_kernelP13__nv_bfloat16PKS_S2_S2_' for 'sm_89'
+ptxas info    : Function properties for _Z19nh_eff_embed_kernelP13__nv_bfloat16PKS_S2_S2_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 16 registers, used 0 barriers, 384 bytes cmem[0]
+ptxas info    : Compile time = 0.967 ms
+ptxas info    : Compiling entry function '_Z22nh_local_gather_kernelP13__nv_bfloat16PKS_PKfi' for 'sm_89'
+ptxas info    : Function properties for _Z22nh_local_gather_kernelP13__nv_bfloat16PKS_PKfi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 10 registers, used 0 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 0.693 ms
+ptxas info    : Compiling entry function '_Z14nh_crop_kernelPfPKfPKhi' for 'sm_89'
+ptxas info    : Function properties for _Z14nh_crop_kernelPfPKfPKhi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 17 registers, used 0 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 1.478 ms
+ptxas info    : Compiling entry function '_Z16nh_decode_kernelPfPKhi' for 'sm_89'
+ptxas info    : Function properties for _Z16nh_decode_kernelPfPKhi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 12 registers, used 0 barriers, 372 bytes cmem[0]
+ptxas info    : Compile time = 0.924 ms
+ptxas info    : Compiling entry function '_Z24nh_lab_dE_scatter_kernelPxPK13__nv_bfloat16PKfi' for 'sm_89'
+ptxas info    : Function properties for _Z24nh_lab_dE_scatter_kernelPxPK13__nv_bfloat16PKfi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 14 registers, used 0 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 0.894 ms
+ptxas info    : Compiling entry function '_Z17nh_lab_tok_kernelP13__nv_bfloat16PfPKhPKS_S3_iii' for 'sm_89'
+ptxas info    : Function properties for _Z17nh_lab_tok_kernelP13__nv_bfloat16PfPKhPKS_S3_iii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 22 registers, used 0 barriers, 404 bytes cmem[0], 56 bytes cmem[2]
+ptxas info    : Compile time = 4.151 ms
+ptxas info    : Compiling entry function '_Z19nh_isum_pool_kernelP13__nv_bfloat16PKS_PKfi' for 'sm_89'
+ptxas info    : Function properties for _Z19nh_isum_pool_kernelP13__nv_bfloat16PKS_PKfi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 18 registers, used 0 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 1.573 ms
+ptxas info    : Compiling entry function '_Z19nh_terr_feat_kernelP13__nv_bfloat16PKfPKhS4_S4_i' for 'sm_89'
+ptxas info    : Function properties for _Z19nh_terr_feat_kernelP13__nv_bfloat16PKfPKhS4_S4_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 19 registers, used 1 barriers, 2224 bytes smem, 396 bytes cmem[0]
+ptxas info    : Compile time = 3.765 ms
+ptxas info    : Compiling entry function '_Z22nh_loc3_scatter_kernelPxPK13__nv_bfloat16PKfPKhi' for 'sm_89'
+ptxas info    : Function properties for _Z22nh_loc3_scatter_kernelPxPK13__nv_bfloat16PKfPKhi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 10 registers, used 0 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 1.013 ms
+ptxas info    : Compiling entry function '_Z21nh_loc3_gather_kernelP13__nv_bfloat16PKS_PKfPKhi' for 'sm_89'
+ptxas info    : Function properties for _Z21nh_loc3_gather_kernelP13__nv_bfloat16PKS_PKfPKhi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 12 registers, used 0 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 1.120 ms
+ptxas info    : Compiling entry function '_Z22nh_secband_init_kernelPh' for 'sm_89'
+ptxas info    : Function properties for _Z22nh_secband_init_kernelPh
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 21 registers, used 0 barriers, 360 bytes cmem[0]
+ptxas info    : Compile time = 3.630 ms
+ptxas info    : Compiling entry function '_Z31nh_fxp_to_precision_rows_kernelP13__nv_bfloat16PxPKiS3_ii' for 'sm_89'
+ptxas info    : Function properties for _Z31nh_fxp_to_precision_rows_kernelP13__nv_bfloat16PxPKiS3_ii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 12 registers, used 0 barriers, 392 bytes cmem[0]
+ptxas info    : Compile time = 1.257 ms
+ptxas info    : Compiling entry function '_Z26nh_fxp_to_precision_kernelP13__nv_bfloat16PKxi' for 'sm_89'
+ptxas info    : Function properties for _Z26nh_fxp_to_precision_kernelP13__nv_bfloat16PKxi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 10 registers, used 0 barriers, 372 bytes cmem[0]
+ptxas info    : Compile time = 0.529 ms
+ptxas info    : Compiling entry function '_Z26nh_f32_to_precision_kernelP13__nv_bfloat16PKfi' for 'sm_89'
+ptxas info    : Function properties for _Z26nh_f32_to_precision_kernelP13__nv_bfloat16PKfi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 8 registers, used 0 barriers, 372 bytes cmem[0]
+ptxas info    : Compile time = 0.505 ms
+ptxas info    : Compiling entry function '_Z15nh_scale_kernelP13__nv_bfloat16fl' for 'sm_89'
+ptxas info    : Function properties for _Z15nh_scale_kernelP13__nv_bfloat16fl
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 8 registers, used 0 barriers, 376 bytes cmem[0]
+ptxas info    : Compile time = 0.544 ms
+ptxas info    : Compiling entry function '_Z14nh_bias_kernelP13__nv_bfloat16PKS_ii' for 'sm_89'
+ptxas info    : Function properties for _Z14nh_bias_kernelP13__nv_bfloat16PKS_ii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 10 registers, used 0 barriers, 376 bytes cmem[0]
+ptxas info    : Compile time = 0.949 ms
+ptxas info    : Compiling entry function '_Z19nh_bias_relu_kernelP13__nv_bfloat16PKS_ii' for 'sm_89'
+ptxas info    : Function properties for _Z19nh_bias_relu_kernelP13__nv_bfloat16PKS_ii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 10 registers, used 0 barriers, 376 bytes cmem[0]
+ptxas info    : Compile time = 0.968 ms
+ptxas info    : Compiling entry function '_Z24mingru_scan_backward_rowILi32EEv10PrefixScanPK13__nv_bfloat16S3_' for 'sm_89'
+ptxas info    : Function properties for _Z24mingru_scan_backward_rowILi32EEv10PrefixScanPK13__nv_bfloat16S3_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 1 barriers, 32768 bytes smem, 848 bytes cmem[0]
+ptxas info    : Compile time = 9.581 ms
+ptxas info    : Compiling entry function '_Z24mingru_scan_backward_rowILi16EEv10PrefixScanPK13__nv_bfloat16S3_' for 'sm_89'
+ptxas info    : Function properties for _Z24mingru_scan_backward_rowILi16EEv10PrefixScanPK13__nv_bfloat16S3_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 1 barriers, 16384 bytes smem, 848 bytes cmem[0]
+ptxas info    : Compile time = 9.495 ms
+ptxas info    : Compiling entry function '_Z24mingru_scan_backward_rowILi8EEv10PrefixScanPK13__nv_bfloat16S3_' for 'sm_89'
+ptxas info    : Function properties for _Z24mingru_scan_backward_rowILi8EEv10PrefixScanPK13__nv_bfloat16S3_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 1 barriers, 8192 bytes smem, 848 bytes cmem[0]
+ptxas info    : Compile time = 9.487 ms
+ptxas info    : Compiling entry function '_Z24mingru_scan_backward_rowILi4EEv10PrefixScanPK13__nv_bfloat16S3_' for 'sm_89'
+ptxas info    : Function properties for _Z24mingru_scan_backward_rowILi4EEv10PrefixScanPK13__nv_bfloat16S3_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 1 barriers, 4096 bytes smem, 848 bytes cmem[0]
+ptxas info    : Compile time = 9.490 ms
+ptxas info    : Compiling entry function '_Z25mingru_scan_backward_regsILi8EEv10PrefixScanPK13__nv_bfloat16S3_' for 'sm_89'
+ptxas info    : Function properties for _Z25mingru_scan_backward_regsILi8EEv10PrefixScanPK13__nv_bfloat16S3_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 0 barriers, 848 bytes cmem[0]
+ptxas info    : Compile time = 27.534 ms
+ptxas info    : Compiling entry function '_Z25mingru_scan_backward_regsILi4EEv10PrefixScanPK13__nv_bfloat16S3_' for 'sm_89'
+ptxas info    : Function properties for _Z25mingru_scan_backward_regsILi4EEv10PrefixScanPK13__nv_bfloat16S3_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 56 registers, used 0 barriers, 848 bytes cmem[0]
+ptxas info    : Compile time = 15.420 ms
+ptxas info    : Compiling entry function '_Z25mingru_scan_backward_regsILi2EEv10PrefixScanPK13__nv_bfloat16S3_' for 'sm_89'
+ptxas info    : Function properties for _Z25mingru_scan_backward_regsILi2EEv10PrefixScanPK13__nv_bfloat16S3_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 848 bytes cmem[0]
+ptxas info    : Compile time = 9.728 ms
+ptxas info    : Compiling entry function '_Z10add_kernelP13__nv_bfloat16PKS_i' for 'sm_89'
+ptxas info    : Function properties for _Z10add_kernelP13__nv_bfloat16PKS_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 10 registers, used 0 barriers, 372 bytes cmem[0]
+ptxas info    : Compile time = 0.724 ms
+ptxas info    : Compiling entry function '_Z23mingru_scan_forward_rowILi32EEv10PrefixScan' for 'sm_89'
+ptxas info    : Function properties for _Z23mingru_scan_forward_rowILi32EEv10PrefixScan
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 37 registers, used 1 barriers, 20480 bytes smem, 832 bytes cmem[0]
+ptxas info    : Compile time = 9.305 ms
+ptxas info    : Compiling entry function '_Z23mingru_scan_forward_rowILi16EEv10PrefixScan' for 'sm_89'
+ptxas info    : Function properties for _Z23mingru_scan_forward_rowILi16EEv10PrefixScan
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 37 registers, used 1 barriers, 10240 bytes smem, 832 bytes cmem[0]
+ptxas info    : Compile time = 9.329 ms
+ptxas info    : Compiling entry function '_Z23mingru_scan_forward_rowILi8EEv10PrefixScan' for 'sm_89'
+ptxas info    : Function properties for _Z23mingru_scan_forward_rowILi8EEv10PrefixScan
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 37 registers, used 1 barriers, 5120 bytes smem, 832 bytes cmem[0]
+ptxas info    : Compile time = 9.175 ms
+ptxas info    : Compiling entry function '_Z23mingru_scan_forward_rowILi4EEv10PrefixScan' for 'sm_89'
+ptxas info    : Function properties for _Z23mingru_scan_forward_rowILi4EEv10PrefixScan
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 37 registers, used 1 barriers, 2560 bytes smem, 832 bytes cmem[0]
+ptxas info    : Compile time = 8.960 ms
+ptxas info    : Compiling entry function '_Z24mingru_scan_forward_regsILi8EEv10PrefixScan' for 'sm_89'
+ptxas info    : Function properties for _Z24mingru_scan_forward_regsILi8EEv10PrefixScan
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 77 registers, used 0 barriers, 832 bytes cmem[0]
+ptxas info    : Compile time = 22.513 ms
+ptxas info    : Compiling entry function '_Z24mingru_scan_forward_regsILi4EEv10PrefixScan' for 'sm_89'
+ptxas info    : Function properties for _Z24mingru_scan_forward_regsILi4EEv10PrefixScan
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 47 registers, used 0 barriers, 832 bytes cmem[0]
+ptxas info    : Compile time = 12.669 ms
+ptxas info    : Compiling entry function '_Z24mingru_scan_forward_regsILi2EEv10PrefixScan' for 'sm_89'
+ptxas info    : Function properties for _Z24mingru_scan_forward_regsILi2EEv10PrefixScan
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 35 registers, used 0 barriers, 832 bytes cmem[0]
+ptxas info    : Compile time = 8.258 ms
+ptxas info    : Compiling entry function '_Z16wmma_gemm_kernelPK13__nv_bfloat16S1_PS_S1_iiiiPKi' for 'sm_89'
+ptxas info    : Function properties for _Z16wmma_gemm_kernelPK13__nv_bfloat16S1_PS_S1_iiiiPKi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 24576 bytes smem, 408 bytes cmem[0]
+ptxas info    : Compile time = 17.302 ms
+ptxas info    : Compiling entry function '_Z21assemble_decoder_gradP13__nv_bfloat16PKfS2_iii' for 'sm_89'
+ptxas info    : Function properties for _Z21assemble_decoder_gradP13__nv_bfloat16PKfS2_iii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 10 registers, used 0 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 1.102 ms
+ptxas info    : Compiling entry function '_Z28sum_rows_to_precision_kernelP13__nv_bfloat16PKfii' for 'sm_89'
+ptxas info    : Function properties for _Z28sum_rows_to_precision_kernelP13__nv_bfloat16PKfii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 376 bytes cmem[0]
+ptxas info    : Compile time = 2.267 ms
+ptxas info    : Compiling entry function '_Z20mingru_scan_backward10PrefixScanPK13__nv_bfloat16S2_' for 'sm_89'
+ptxas info    : Function properties for _Z20mingru_scan_backward10PrefixScanPK13__nv_bfloat16S2_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 0 barriers, 848 bytes cmem[0]
+ptxas info    : Compile time = 6.838 ms
+ptxas info    : Compiling entry function '_Z19mingru_scan_forward10PrefixScan' for 'sm_89'
+ptxas info    : Function properties for _Z19mingru_scan_forward10PrefixScan
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 28 registers, used 0 barriers, 832 bytes cmem[0]
+ptxas info    : Compile time = 6.017 ms
+ptxas info    : Compiling entry function '_Z11mingru_gateP13__nv_bfloat16S0_PKS_S2_S2_ii' for 'sm_89'
+ptxas info    : Function properties for _Z11mingru_gateP13__nv_bfloat16S0_PKS_S2_S2_ii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 21 registers, used 0 barriers, 400 bytes cmem[0]
+ptxas info    : Compile time = 4.641 ms
+ptxas info    : Compiling entry function '_Z20uniform_scale_kernelPffi' for 'sm_89'
+ptxas info    : Function properties for _Z20uniform_scale_kernelPffi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 8 registers, used 0 barriers, 368 bytes cmem[0]
+ptxas info    : Compile time = 0.483 ms
+ptxas info    : Compiling entry function '_Z13cast_rew_termP13__nv_bfloat16PKfS0_S2_i' for 'sm_89'
+ptxas info    : Function properties for _Z13cast_rew_termP13__nv_bfloat16PKfS0_S2_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 12 registers, used 0 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 0.565 ms
+ptxas info    : Compiling entry function '_Z4castPhP13__nv_bfloat16i' for 'sm_89'
+ptxas info    : Function properties for _Z4castPhP13__nv_bfloat16i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 10 registers, used 0 barriers, 372 bytes cmem[0]
+ptxas info    : Compile time = 0.520 ms
+ptxas info    : Compiling entry function '_Z4castP13__nv_bfloat16Phi' for 'sm_89'
+ptxas info    : Function properties for _Z4castP13__nv_bfloat16Phi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 8 registers, used 0 barriers, 372 bytes cmem[0]
+ptxas info    : Compile time = 0.533 ms
+ptxas info    : Compiling entry function '_Z4castPfP13__nv_bfloat16i' for 'sm_89'
+ptxas info    : Function properties for _Z4castPfP13__nv_bfloat16i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 8 registers, used 0 barriers, 372 bytes cmem[0]
+ptxas info    : Compile time = 0.479 ms
+ptxas info    : Compiling entry function '_Z4castP13__nv_bfloat16S0_i' for 'sm_89'
+ptxas info    : Function properties for _Z4castP13__nv_bfloat16S0_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 8 registers, used 0 barriers, 372 bytes cmem[0]
+ptxas info    : Compile time = 0.448 ms
+ptxas info    : Compiling entry function '_Z4castP13__nv_bfloat16Pfi' for 'sm_89'
+ptxas info    : Function properties for _Z4castP13__nv_bfloat16Pfi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 10 registers, used 0 barriers, 372 bytes cmem[0]
+ptxas info    : Compile time = 0.628 ms
+nvlink warning : Skipping incompatible '/usr/lib/x86_64-linux-gnu/libdl.a' when searching for -ldl
+Built: ./puffer_sched_v52m3

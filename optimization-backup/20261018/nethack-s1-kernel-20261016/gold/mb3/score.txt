@@ -1,0 +1,55 @@
+== mb3: fast moves in the callgrind window 3782548, 115.4 per step
+phase                                instr/fast move  cycles %  misp/step  dsb/step  l1i/step
+elig                                            96.6         -         -         -         -
+dispatch                                       226.4         -         -         -         -
+entry                                          183.0         -         -         -         -
+search                                         242.0         -         -         -         -
+window+selection                               237.8         -         -         -         -
+execution                                       39.0         -         -         -         -
+post-move                                      198.4         -         -         -         -
+slow path                                      156.7         -         -         -         -
+movemon                                        173.6         -         -         -         -
+upkeep (mcalcdistress, mcalcmove)              236.6         -         -         -         -
+RNG refill                                     102.2         -         -         -         -
+monster subsystem total                       1892.3
+top lines by instructions per fast move (self, or a callee called from the line):
+   1965 post-move            50.2                               nh_newsym_moved_far(mtmp->mx, mtmp->my);
+   1843 post-move            44.1                               nh_newsym_moved_far(omx, omy); /* update the old position */
+   1440 window+selection     22.9                               unsigned long long bd = nh_move_neighbours2(nh_move_pair(&cols[0], 1), nh_move_p
+   1458 window+selection     20.7                               unsigned long long nw = nh_move_neighbours2(nh_move_pair(&cols[0], 0), nh_move_p
+   1192 entry                19.3                               if (!should_see && ((uwep && uwep->oartifact == ART_EXCALIBUR) || (spw & SPW_HAS
+   1451 window+selection     19.0                               && distmin(omx, omy, mtmp->mux, mtmp->muy) > 1; /* k4: distmin to the hero > 1 s
+   2301 search               18.1                               cols |= (unsigned int) (b != 0) << (x - lx);
+    989 elig                 17.1                               int ddx = abs(m->mx - u.ux), ddy = abs(m->my - u.uy); /* v2.3d: all terms pure, 
+   1049 entry                15.8                               int dx = m->mux - m->mx, dy = m->muy - m->my, ax = abs(dx), ay = abs(dy);
+   1238 search               15.6                               if (distmin(mtmp->mux, mtmp->muy, omx, omy) < SQSRCHRADIUS
+   3254 dispatch             14.6                               if (mx == u.ux && my == u.uy)
+    990 elig                 14.0                               return mt2_status_ok(m) & (m != u.ustuck) & !(nh_spw[m->mnum] & SPW_MT2_NOFAST) 
+   2299 search               13.3                               unsigned int b = (~(unsigned int) _mm_movemask_epi8(_mm_cmpeq_epi8(v, z))) & rma
+    422 elig                 12.2                               {
+   2130 dispatch             12.0                               if (dist2(mtmp->mx, mtmp->my, u.ux, u.uy) <= 49
+   1494 window+selection     11.3                               unsigned int squeeze_n = (((R >> 1) & 0x41U) | ((R << 1) & 0x104U)) & (((R >> 3)
+   2313 search               11.3                               if (!(nh_objcat(o) & mm)) continue;
+   1495 window+selection     11.2                               unsigned int worm_n = (((O >> 1) & 0x41U) | ((O << 1) & 0x104U)) & (((O >> 3) & 
+   2048 dispatch             11.0                               if (dist2(mtmp->mx, mtmp->my, mtmp->mux, mtmp->muy) > (BOLT_LIM * BOLT_LIM)) { /
+    991 elig                 11.0                               & ((ddx > ddy ? ddx : ddy) > 1);
+   2150 dispatch             11.0                               if (dist2(mtmp->mx, mtmp->my, mtmp->mux, mtmp->muy) > (BOLT_LIM * BOLT_LIM)) {
+   2297 search               10.9                               for (x = lx; x <= hx; x++) { /* v2.3a: cells whose category byte meets mm, one c
+   1826 execution            10.5                               remove_monster(omx, omy);
+   1050 entry                10.2                               return ((dx | dy) != 0) & ((dx == 0) | (dy == 0) | (ax == ay)) & ((ax > ay ? ax 
+   2177 dispatch             10.2                               if (!nearby && (SPWQ(mdat, SPW_RANGED, ranged_attk(mdat))
+   1201 entry                10.2                               if ((!mtmp->mpeaceful || !rn2(10)) && !Is_rogue_level(&u.uz)) { /* the draw prec
+   1579 window+selection      9.4                               if (rn2(4 * (cnt - jh))) { v &= ~bb; break; }
+   3249 dispatch              9.3                               if (mtmp->mtame || mtmp == u.ustuck)
+   2034 post-move             9.0                               }
+   2022 post-move             8.8                               if (SPWQ(ptr, SPW_HIDESUNDER, hides_under(ptr)) || ptr->mlet == S_EEL) {
+   1450 window+selection      8.5                               plain = !bad && !((((cols[1].special & ~(cols[1].door & dmask)) | cols[1].gas) >
+   2040 dispatch              8.0                               {
+   2213 dispatch              8.0                               }
+   1136 entry                 8.0                               {
+   1242 search                7.6                               if (!mtmp->mpeaceful && SPWQ(ptr, SPW_MERC, is_mercenary(ptr)))
+    438 elig                  7.3                               if (nh_mt2_fast && mt2_eligible(mtmp))
+   2055 dispatch              7.3                               if (dist2(mtmp->mx, mtmp->my, mtmp->mux, mtmp->muy) <= 36) {
+   1844 post-move             7.3                               if (NH_SUMMARY(mtmp->mx, mtmp->my).move_trap_present) { /* mintrap() without a t
+   1828 execution             7.2                               NH_SET_MON(nix, niy, mtmp);
+   1151 entry                 7.0                               int omx = mtmp->mx, omy = mtmp->my;

@@ -1,0 +1,19 @@
+ref_r1: SPS 708.5K epoch 370.0 ms dashboard Train 714 ms Evaluate 755 ms 
+pf32_r1: SPS 717.6K epoch 364.4 ms dashboard Train 713 ms Evaluate 730 ms 
+ref_r2: SPS 703.5K epoch 373.4 ms dashboard Train 714 ms Evaluate 764 ms 
+pf32_r2: SPS 715.5K epoch 366.0 ms dashboard Train 714 ms Evaluate 730 ms 
+pf16: SPS 673.7K epoch 386.4 ms dashboard Train 717 ms Evaluate 772 ms 
+pf64: SPS 718.0K epoch 365.3 ms dashboard Train 715 ms Evaluate 732 ms 
+pf32_det: SPS 700.3K epoch 366.7 ms dashboard Train 714 ms Evaluate 734 ms 
+pf_ref_r1   forwards/epoch 1197 rows 219 forward_us 473 
+pf_pf32_r1  forwards/epoch 1162 rows 226 forward_us 361 streamed_frac=0.926
+
+pf_ref_r2   forwards/epoch 1210 rows 217 forward_us 476 
+pf_pf32_r2  forwards/epoch 1172 rows 224 forward_us 364 streamed_frac=0.927
+
+pf_pf16     forwards/epoch 1253 rows 209 forward_us 438 streamed_frac=0.954
+
+pf_pf64     forwards/epoch 1165 rows 225 forward_us 362 streamed_frac=0.871
+
+normal vs prefetch-32 live digest: diffs 0 of 150
+PF_DONE

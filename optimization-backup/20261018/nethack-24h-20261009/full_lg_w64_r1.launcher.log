@@ -1,0 +1,11 @@
+usage: run_scale.py [-h] [--workload {score,depth}] [--width {512,1024}]
+                    [--batch-file BATCH_FILE] [--lanes {1,2,4}]
+                    [--trials TRIALS] [--epochs EPOCHS] [--start START]
+                    [--update] [--buffers {4,8,16,32,64}]
+                    [--variant {baseline,balanced,cache,batched,balanced_cache,balanced_order,batched_small,batch_16x32,batch_64x16,batch_64x64,batch_16x48}]
+                    [--profile-matrices] [--binary BINARY]
+                    [--profile {node,graph}] [--end END] [--env ENV]
+                    [--agents AGENTS] [--horizon HORIZON]
+                    [--minibatch MINIBATCH] [--extra EXTRA] [--source SOURCE]
+                    {capture,proof,time,full,encoder,inference} label
+run_scale.py: error: argument --width: invalid choice: 64 (choose from 512, 1024)

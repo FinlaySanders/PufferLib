@@ -1,0 +1,304 @@
+# engines/lay_k4cflmb3_a64 vs fast-nle backup 1c0656e47 (4 files)
+--- a/include/nh_ctx_gen.h
++++ b/include/nh_ctx_gen.h
+@@ -510,7 +510,7 @@
+     unsigned char g_nh_no_hero_gold; /* global: nh_no_hero_gold */
+     struct nh_tile_summary g_nh_move_summary[COLNO][ROWNO]; /* global: nh_move_summary */
+     unsigned char g_nh_move_objcat[COLNO][ROWNO]; /* v2.1: per-cell OR of nh_objcat() over the floor objects */
+-    struct monst *g_nh_movers[129]; int g_nh_movers_n, g_nh_movers_valid; /* v2.2c: this turn's possible movers, fmon order */
++    struct monst *g_nh_movers[129]; int g_nh_movers_n, g_nh_movers_valid; int g_nh_any_worm; /* mb */ /* v2.2c: this turn's possible movers, fmon order */
+     /* lazily-allocated per-env blobs whose types are private to one
+      * .c file (e.g. options.c boolopt copy); freed by nh_ctx_free.
+      * Slot assignments are documented at the allocation sites. */
+@@ -713,5 +713,6 @@
+ #define nh_movers (nh_cur->g_nh_movers)
+ #define nh_movers_n (nh_cur->g_nh_movers_n)
+ #define nh_movers_valid (nh_cur->g_nh_movers_valid)
++#define nh_any_worm (nh_cur->g_nh_any_worm)
+ 
+ #endif /* NH_CTX_GEN_H */
+--- a/src/mon.c
++++ b/src/mon.c
+@@ -851,6 +851,13 @@
+     int nh_arr = nh_movers_valid, nh_ai = 0, nh_keep = 0; /* v2.2b: array mode while the movers invariant holds */
+ 
+     nh_display_sense_recalc();
++    { /* mb: does any long worm have segments on this level */
++        int wi;
++        unsigned long long acc = 0;
++        for (wi = 1; wi < MAX_NUM_WORMS; wi++) /* an OR reduction the vectorizer turns into a few wide loads */
++            acc |= (unsigned long long) (size_t) nh_cur->g_worm_c_wheads[wi];
++        nh_any_worm = acc != 0;
++    }
+     nh_mt2_hero_valid = 0; /* hero actions since the last pass may have changed the cached hero-state word */
+ 
+     /*
+--- a/src/monmove.c
++++ b/src/monmove.c
+@@ -1047,7 +1047,7 @@
+ nh_lined_geom(const struct monst *m)
+ {
+     int dx = m->mux - m->mx, dy = m->muy - m->my, ax = abs(dx), ay = abs(dy);
+-    return (dx || dy) && (!dx || !dy || ax == ay) && (ax > ay ? ax : ay) < BOLT_LIM;
++    return ((dx | dy) != 0) & ((dx == 0) | (dy == 0) | (ax == ay)) & ((ax > ay ? ax : ay) < BOLT_LIM); /* mb */
+ }
+ 
+ /* *in_rooms(x, y, SHOPBASE) != '\0' */
+@@ -1055,9 +1055,9 @@
+ mt2_in_shop(int x, int y)
+ {
+     int rno = NH_TILE(x, y).roomno;
+-    if (rno == NO_ROOM) return 0;
+-    if (rno >= ROOMOFFSET) return rooms[rno - ROOMOFFSET].rtype >= SHOPBASE;
+-    return *in_rooms(x, y, SHOPBASE) != '\0';
++    if (__builtin_expect((unsigned) (rno - 1) < (unsigned) (ROOMOFFSET - 1), 0)) /* mb: shared cells keep in_rooms() */
++        return *in_rooms(x, y, SHOPBASE) != '\0';
++    return (rno >= ROOMOFFSET) & (rooms[rno >= ROOMOFFSET ? rno - ROOMOFFSET : 0].rtype >= SHOPBASE);
+ }
+ 
+ /* any floor object inside the search box: the search loop body has no effect when it never runs */
+@@ -1128,6 +1128,8 @@
+             && sengr_at("Elbereth", x, y, TRUE));
+ }
+ 
++static const unsigned int nh_k4_lane[5][4] __attribute__((aligned(16))) = { /* k4: track entries j < min(MTSZ, cnt - 1) */
++    { 0, 0, 0, 0 }, { ~0U, 0, 0, 0 }, { ~0U, ~0U, 0, 0 }, { ~0U, ~0U, ~0U, 0 }, { ~0U, ~0U, ~0U, ~0U } };
+ static int
+ m_move_fast(mtmp)
+ register struct monst *mtmp;
+@@ -1150,6 +1152,7 @@
+     struct nh_move_column *cols = &level.move_columns[omx];
+     coord poss[9];
+     unsigned int nh_red = 0; /* v2.3c: window bits handled by the selection reduction */
++    int k4done = 0; /* k4: a plain window's selection already made */
+     unsigned char cbit[9]; /* neighbourhood bit of each candidate: the track test needs no coordinate arithmetic */
+     unsigned int door_n, origin_door;
+     boolean unlock_known = 0; /* can_unlock is three inventory walks: computed only when a locked door is in reach */
+@@ -1167,9 +1170,9 @@
+     gx = mtmp->mux;
+     gy = mtmp->muy;
+     appr = mtmp->mflee ? -1 : 1; /* mflee/mconf were 0 at the eligibility test but distfleeck()/item use in this dochug may set them */
+-    should_see = (couldsee(omx, omy)
+-                  && (NH_TILE(gx, gy).lit || !NH_TILE(omx, omy).lit)
+-                  && (dist2(omx, omy, gx, gy) <= 36));
++    should_see = ((dist2(omx, omy, gx, gy) <= 36) /* fl: pure terms, the cheap one first */
++                  && couldsee(omx, omy)
++                  && (NH_TILE(gx, gy).lit || !NH_TILE(omx, omy).lit));
+     if (mtmp->mconf || (u.uswallow && mtmp == u.ustuck)) {
+         appr = 0;
+     } else {
+@@ -1312,7 +1315,7 @@
+                                   && touch_petrifies(&mons[otmp->corpsenm]))))
+                         && (otmp->oartifact ? touch_artifact(otmp, mtmp) : (nh_cur->g_artifact_c_touch_blasted = FALSE, 1))) { /* sc */
+                         if (can_carry(mtmp, otmp) > 0
+-                            && (SPWQ(ptr, SPW_THROWSROCKS, throws_rocks(ptr)) || !sobj_at(BOULDER, xx, yy))
++                            && (SPWQ(ptr, SPW_THROWSROCKS, throws_rocks(ptr)) || !(NH_SUMMARY(xx, yy).move_pile & 1U)) /* fl: boulder pile bit */
+                             && (!SPWQ(ptr, SPW_UNICORN, is_unicorn(ptr))
+                                 || objects[otmp->otyp].oc_material == GEMSTONE)
+                             /* Don't get stuck circling an Elbereth */
+@@ -1383,7 +1386,7 @@
+                                   && touch_petrifies(&mons[otmp->corpsenm]))))
+                         && (otmp->oartifact ? touch_artifact(otmp, mtmp) : (nh_cur->g_artifact_c_touch_blasted = FALSE, 1))) { /* sc */
+                         if (can_carry(mtmp, otmp) > 0
+-                            && (SPWQ(ptr, SPW_THROWSROCKS, throws_rocks(ptr)) || !sobj_at(BOULDER, xx, yy))
++                            && (SPWQ(ptr, SPW_THROWSROCKS, throws_rocks(ptr)) || !(NH_SUMMARY(xx, yy).move_pile & 1U)) /* fl: boulder pile bit */
+                             && (!SPWQ(ptr, SPW_UNICORN, is_unicorn(ptr))
+                                 || objects[otmp->otyp].oc_material == GEMSTONE)
+                             /* Don't get stuck circling an Elbereth */
+@@ -1445,7 +1448,10 @@
+         }
+         origin_door = ((cols[1].door & dmask) >> omy) & 1U;
+         plain = !bad && !((((cols[1].special & ~(cols[1].door & dmask)) | cols[1].gas) >> omy) & 1U) && !level.lflags.has_temple && !Sokoban
+-                && distmin(omx, omy, u.ux, u.uy) > 1 && distmin(omx, omy, mtmp->mux, mtmp->muy) > 1;
++                && distmin(omx, omy, mtmp->mux, mtmp->muy) > 1; /* k4: distmin to the hero > 1 since eligibility */
++#ifdef NH_MT2_CG
++        if (distmin(omx, omy, u.ux, u.uy) <= 1) fprintf(stderr, "K4_ORACLE hero adjacent at %d,%d\n", omx, omy);
++#endif
+     }
+     if (plain) {
+         /* mfndpos() for a window of plain floor: every per-cell test of the original is decided by the masks */
+@@ -1483,13 +1489,23 @@
+                     cand &= ~(1U << b);
+             }
+         }
+-        if (cand & 0x145U) { /* v2.3d: NODIAG species have no diagonal candidates here */
++        { /* mb: no guard on diagonal candidates; the squeeze and worm tests fire on their own bits */
+             unsigned int R = ~nonrock_n & 0xAAU, O = occ & 0xAAU; /* win: a diagonal bit when both its orthogonal neighbours are set */
+             unsigned int squeeze_n = (((R >> 1) & 0x41U) | ((R << 1) & 0x104U)) & (((R >> 3) & 0x5U) | ((R << 3) & 0x140U));
+             unsigned int worm_n = (((O >> 1) & 0x41U) | ((O << 1) & 0x104U)) & (((O >> 3) & 0x5U) | ((O << 3) & 0x140U));
+             if ((cand & squeeze_n) && cant_squeeze_thru(mtmp))
+                 cand &= ~squeeze_n;
+-            worm_n &= cand;
++#ifdef NH_MT2_CG
++            if (!nh_any_worm) {
++                unsigned int wv = worm_n & cand;
++                while (wv) {
++                    int wb = __builtin_ctz(wv);
++                    wv &= wv - 1;
++                    if (worm_cross(omx, omy, omx - 1 + wb / 3, omy - 1 + wb % 3)) fprintf(stderr, "MB_ORACLE worm_cross true without a worm\n");
++                }
++            }
++#endif
++            worm_n &= cand & (0U - (unsigned int) nh_any_worm); /* mb: no long worm on the level, worm_cross() is FALSE everywhere */
+             while (worm_n) {
+                 int b = __builtin_ctz(worm_n);
+                 worm_n &= worm_n - 1;
+@@ -1498,11 +1514,110 @@
+             }
+         }
+ #ifndef NH_MT2_TRACE
+-        if (appr != 0 && !(cand & 0x10U)
+-            && !(appr == 1 && !mtmp->mpeaceful && level.lflags.shortsighted && dist2(omx, omy, gx, gy) > (couldsee(omx, omy) ? 144 : 36))) {
+-            nh_red = cand; /* v2.3c: no candidate list; the choice is a reduction over these bits */
++        { /* k4 */
++            int k4a = appr, best = -1;
++            unsigned int v = cand;
++            k4done = 1;
+             cnt = __builtin_popcount(cand);
+-        } else
++            if (level.lflags.shortsighted && k4a == 1 && !mtmp->mpeaceful && dist2(omx, omy, gx, gy) > (couldsee(omx, omy) ? 144 : 36))
++                k4a = 0; /* k4c: the never-true level flag first (appr == 1 first mispredicted ~17 times per step) */
++            if (cand && !k4a) { /* the original reservoir: one draw per candidate, in candidate order */
++                unsigned int c;
++                int k = 0;
++                for (c = cand; c; c &= c - 1) { int bt = __builtin_ctz(c); k++; if (!rn2(k)) best = bt; }
++            } else if (cand) {
++                if (cnt > 1) { /* track entries j < min(MTSZ, cnt - 1); on-track candidates draw in candidate order, entries in order */
++                    unsigned int th, tm;
++#ifdef __AVX2__
++                    unsigned long long mt;
++                    __m128i D, in8, bits;
++                    memcpy(&mt, &mtmp->mtrack[0], 8);
++                    D = _mm_sub_epi8(_mm_cvtsi64_si128((long long) mt), _mm_set1_epi16((short) ((((omy - 1) & 0xff) << 8) | ((omx - 1) & 0xff))));
++                    in8 = _mm_cmpeq_epi8(_mm_subs_epu8(D, _mm_set1_epi8(2)), _mm_setzero_si128());
++                    bits = _mm_sllv_epi32(_mm_set1_epi32(1), _mm_cvtepu16_epi32(_mm_maddubs_epi16(D, _mm_set1_epi16(0x0103))));
++                    bits = _mm_and_si128(bits, _mm_and_si128(_mm_cvtepi16_epi32(_mm_cmpeq_epi16(in8, _mm_set1_epi16(-1))),
++                                                             _mm_load_si128((const __m128i *) nh_k4_lane[cnt - 1 < MTSZ ? cnt - 1 : MTSZ])));
++                    {
++                        __m128i t2 = _mm_or_si128(bits, _mm_shuffle_epi32(bits, _MM_SHUFFLE(1, 0, 3, 2)));
++                        tm = (unsigned int) _mm_cvtsi128_si32(_mm_or_si128(t2, _mm_shuffle_epi32(t2, _MM_SHUFFLE(2, 3, 0, 1))));
++                    }
++#else
++                    unsigned int pb[MTSZ];
++                    int jj, jc = min(MTSZ, cnt - 1);
++                    tm = 0;
++                    for (jj = 0; jj < MTSZ; jj++) {
++                        pb[jj] = nh_move_position_bit(omx, omy, mtmp->mtrack[jj].x, mtmp->mtrack[jj].y) & (0U - (unsigned int) (jj < jc));
++                        tm |= pb[jj];
++                    }
++#endif
++#ifdef NH_MT2_CG
++                    {
++                        unsigned int rtm = 0; int jj, jc = min(MTSZ, cnt - 1);
++                        for (jj = 0; jj < jc; jj++) rtm |= nh_move_position_bit(omx, omy, mtmp->mtrack[jj].x, mtmp->mtrack[jj].y);
++                        if (rtm != tm) fprintf(stderr, "K4_ORACLE track mask %x vs %x\n", tm, rtm);
++                    }
++#endif
++                    th = cand & tm;
++                    while (th) {
++                        unsigned int bb = th & (0U - th), hits;
++#ifdef __AVX2__
++                        hits = (unsigned int) _mm_movemask_ps(_mm_castsi128_ps(_mm_cmpeq_epi32(bits, _mm_set1_epi32((int) bb))));
++#else
++                        hits = (pb[0] == bb) | ((pb[1] == bb) << 1) | ((pb[2] == bb) << 2) | ((pb[3] == bb) << 3);
++#endif
++#ifdef NH_MT2_CG
++                        {
++                            unsigned int rh = 0; int jj, jc = min(MTSZ, cnt - 1);
++                            for (jj = 0; jj < jc; jj++) rh |= (unsigned int) (nh_move_position_bit(omx, omy, mtmp->mtrack[jj].x, mtmp->mtrack[jj].y) == bb) << jj;
++                            if (rh != hits) fprintf(stderr, "K4_ORACLE hits %x vs %x\n", hits, rh);
++                        }
++#endif
++                        th &= th - 1;
++                        while (hits) {
++                            int jh = __builtin_ctz(hits);
++                            hits &= hits - 1;
++                            if (rn2(4 * (cnt - jh))) { v &= ~bb; break; }
++                        }
++                    }
++                }
++                if (v & (v - 1)) { /* first minimum (approach) or last maximum (flee) of dist2 over the remaining bits */
++                    __m128i X = _mm_add_epi16(_mm_set1_epi16((short) (omx - 1 - gx)), _mm_load_si128((const __m128i *) nh_sel_dx));
++                    __m128i Y = _mm_add_epi16(_mm_set1_epi16((short) (omy - 1 - gy)), _mm_load_si128((const __m128i *) nh_sel_dy));
++                    __m128i Dd = _mm_add_epi16(_mm_mullo_epi16(X, X), _mm_mullo_epi16(Y, Y));
++                    __m128i LB = _mm_set_epi16(128, 64, 32, 16, 8, 4, 2, 1), VM;
++                    unsigned int lm = (v & 0xFU) | ((v >> 1) & 0xF0U);
++                    int l, l1, l2; /* mb: both reductions, the approach/flee choice by cmov */
++                    __m128i K1, K2;
++                    VM = _mm_cmpeq_epi16(_mm_and_si128(_mm_set1_epi16((short) lm), LB), LB);
++                    K1 = _mm_or_si128(_mm_and_si128(VM, Dd), _mm_andnot_si128(VM, _mm_set1_epi16(0x7fff)));
++                    K2 = _mm_or_si128(_mm_and_si128(VM, Dd), _mm_andnot_si128(VM, _mm_set1_epi16(-1)));
++                    l1 = __builtin_ctz((unsigned int) _mm_movemask_epi8(_mm_cmpeq_epi16(K1, nh_hmin16(K1)))) >> 1;
++                    l2 = (31 - __builtin_clz((unsigned int) _mm_movemask_epi8(_mm_cmpeq_epi16(K2, nh_hmax16(K2))))) >> 1;
++                    l = k4a > 0 ? l1 : l2;
++                    best = nh_sel_bit[l];
++                } else if (v)
++                    best = __builtin_ctz(v);
++#ifdef NH_MT2_CG
++                {
++                    unsigned int c = v; int rb = -1, rd = 0;
++                    while (c) {
++                        int bt = __builtin_ctz(c), nd = dist2(omx - 1 + bt / 3, omy - 1 + bt % 3, gx, gy);
++                        c &= c - 1;
++                        if (rb < 0 || (k4a > 0 ? nd < rd : nd >= rd)) { rb = bt; rd = nd; }
++                    }
++                    if (rb != best) fprintf(stderr, "K4_ORACLE choice %d vs %d (cand %x v %x appr %d)\n", best, rb, cand, v, k4a);
++                }
++#endif
++            }
++            if (best >= 0) {
++                nix = (xchar) (omx - 1 + best / 3);
++                niy = (xchar) (omy - 1 + best % 3);
++                chi = __builtin_popcount(cand & ((1U << best) - 1U));
++                info[chi] = 0L;
++                mmoved = 1;
++            }
++        }
++        if (0)
+ #endif
+         {
+         cnt = 0;
+@@ -1544,7 +1659,7 @@
+         for (chi = 0; chi < cnt; chi++)
+             cbit[chi] = 3 * (poss[chi].x - omx + 1) + (poss[chi].y - omy + 1);
+     }
+-    {
++    if (!k4done) {
+         register int i, j, nx, ny, nearer;
+         unsigned int trackmask;
+         int jcnt;
+@@ -1930,7 +2045,11 @@
+     if (head_engr) /* wipe_engr_at() is a no-op without an engraving on the level */
+         wipe_engr_at(mtmp->mx, mtmp->my, 1, FALSE);
+     set_apparxy(mtmp); /* believed hero position (original function: exact for Invis/Displaced) */
+-    distfleeck(mtmp, &inrange, &nearby, &scared); /* not adjacent: nearby = scared = 0; inrange feeds the wield block */
++    if (dist2(mtmp->mx, mtmp->my, mtmp->mux, mtmp->muy) > (BOLT_LIM * BOLT_LIM)) { /* fl: out of range, distfleeck() is its draw and three zeros */
++        (void) rn2(5);
++        inrange = nearby = scared = 0;
++    } else
++        distfleeck(mtmp, &inrange, &nearby, &scared); /* not adjacent: nearby = scared = 0; inrange feeds the wield block */
+     if (inrange)
+         nh_mt2_hero_valid = 0; /* items, spells and attacks below may change hero properties */
+     if (dist2(mtmp->mx, mtmp->my, mtmp->mux, mtmp->muy) <= 36) {
+@@ -1947,7 +2066,7 @@
+     /* If monster is nearby you, and has to wield a weapon, do so.   This
+      * costs the monster a move, of course.
+      */
+-    if ((!mtmp->mpeaceful || Conflict) && inrange
++    if (inrange && (!mtmp->mpeaceful || Conflict) /* mb: the rarely true term first */
+         && dist2(mtmp->mx, mtmp->my, mtmp->mux, mtmp->muy) <= 8
+         && SPWQ(mdat, SPW_WEAPATTK, attacktype(mdat, AT_WEAP))) {
+         struct obj *mw_tmp;
+--- a/src/worm.c
++++ b/src/worm.c
+@@ -124,8 +124,10 @@
+         for (seg = new_tail; seg->nseg; seg = seg->nseg)
+             ;
+         wheads[wnum] = seg;
++        nh_any_worm = 1; /* mb */
+     } else {
+         wtails[wnum] = wheads[wnum] = seg = newseg();
++        nh_any_worm = 1; /* mb */
+         seg->nseg = (struct wseg *) 0;
+         seg->wx = worm->mx;
+         seg->wy = worm->my;

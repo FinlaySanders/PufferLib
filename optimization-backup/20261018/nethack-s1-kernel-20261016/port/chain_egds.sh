@@ -1,0 +1,8 @@
+#!/bin/bash
+until grep -q FE_DONE /puffertank/experiments/nethack-s1-kernel-20261016/port/LOG.txt; do sleep 10; done
+S=/puffertank/experiments/nethack-engine-lines-20261014/engines/pk_k4cflmb2hd/source; T=/tmp/claude-0/-puffertank-pufferlib/6445c370-8cc3-4880-b660-5f83a21b200b/scratchpad/tds
+rm -rf $T; mkdir -p $T; cp -a $S/src $S/include $S/win $T/; python3 /puffertank/experiments/nethack-s1-kernel-20261016/port/patch_ds.py $T > /dev/null
+DEF='-DDEFAULT_WINDOW_SYS="rl" -DDLB -DGCC_WARN -DHACKDIR="/root/nethackdir.nle" -DNLE_OBJECTS_GLOBAL -DNOCLIPPING -DNOCWD_ASSUMPTIONS -DNOMAIL -DNOTPARMDECL'
+EXTRA=""; if cc -fsyntax-only -march=x86-64-v3 $DEF -I$T/include -I/puffertank/experiments/nethack-engine-lines-20261014/engines/mb_all/build/include -I$S/win/share $T/src/detect.c 2>&1 | grep -q "error"; then echo "[$(date -u +%T)] ds syntax error: run without it" >> /puffertank/experiments/nethack-s1-kernel-20261016/port/LOG.txt; else EXTRA="/puffertank/experiments/nethack-s1-kernel-20261016/port/patch_ds.py"; fi
+cd /puffertank/experiments/nethack-s1-kernel-20261016/port && BASELIB=/puffertank/experiments/nethack-engine-lines-20261014/engines/pk_k4cflmb2hd/build PATCHES="/puffertank/experiments/nethack-s1-kernel-20261016/port/patch_k4c.py /puffertank/experiments/nethack-s1-kernel-20261016/port/patch_fl.py /puffertank/experiments/nethack-s1-kernel-20261016/port/patch_mb2.py /puffertank/experiments/nethack-s1-kernel-20261016/port/patch_hd.py /puffertank/experiments/nethack-s1-kernel-20261016/port/patch_em.py /puffertank/experiments/nethack-s1-kernel-20261016/port/patch_gs.py $EXTRA" ./run3.sh k4cflmb2hdeg
+echo EG_DONE >> /puffertank/experiments/nethack-s1-kernel-20261016/port/LOG.txt

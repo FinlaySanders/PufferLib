@@ -1,0 +1,9 @@
+a1024_m16k: SPS 587.1K epoch 890.4 ms dashboard Train 480 ms Evaluate 891 ms 
+b1024_m32k: SPS 575.1K epoch 909.1 ms dashboard Train 449 ms Evaluate 912 ms 
+c2048_m16k: SPS 583.7K epoch 1792.3 ms dashboard Train 0 ms Evaluate 0 ms 
+d2048_m32k: SPS 583.5K epoch 1794.3 ms dashboard Train 982 ms Evaluate 0 ms 
+   a1024_m16k  74 sched_v67r: src/pufferl.cu:4532: run_train(Ini*, TrainContext*)::<lambda(const char*, void*, size_t) epochs; mean_turn end 21441; mean epoch(2nd half) 910.9 ms
+   b1024_m32k  74 sched_v67r: src/pufferl.cu:4532: run_train(Ini*, TrainContext*)::<lambda(const char*, void*, size_t) epochs; mean_turn end 21441; mean epoch(2nd half) 932.4 ms
+   c2048_m16k  36 sched_v67r: src/pufferl.cu:4532: run_train(Ini*, TrainContext*)::<lambda(const char*, void*, size_t) epochs; mean_turn end 20755; mean epoch(2nd half) 1817.1 ms
+   d2048_m32k  36 sched_v67r: src/pufferl.cu:4532: run_train(Ini*, TrainContext*)::<lambda(const char*, void*, size_t) epochs; mean_turn end 20755; mean epoch(2nd half) 1824.6 ms
+CX_DONE

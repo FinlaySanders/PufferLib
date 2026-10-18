@@ -1,0 +1,29 @@
+dram8: SPS 346.7K epoch 755.5 ms dashboard Train 278 ms Evaluate 489 ms 
+   dram8      forwards/epoch 1699 rows 156 forward_us 384
+      INTERFERE type=dram8 sms=96
+dram24: SPS 269.7K epoch 971.4 ms dashboard Train 278 ms Evaluate 699 ms 
+   dram24     forwards/epoch 1784 rows 147 forward_us 1392
+      INTERFERE type=dram24 sms=96
+l2fit32: SPS 313.1K epoch 836.8 ms dashboard Train 279 ms Evaluate 563 ms 
+   l2fit32    forwards/epoch 1884 rows 140 forward_us 741
+      INTERFERE type=l2fit32 sms=96
+l2fit16: SPS 316.1K epoch 828.1 ms dashboard Train 279 ms Evaluate 558 ms 
+   l2fit16    forwards/epoch 1854 rows 142 forward_us 719
+      INTERFERE type=l2fit16 sms=96
+pf_r1: SPS 715.0K epoch 366.6 ms dashboard Train 715 ms Evaluate 729 ms 
+   pf_r1      forwards/epoch 1168 rows 224 forward_us 365
+ac16_r1: SPS 715.3K epoch 366.3 ms dashboard Train 712 ms Evaluate 730 ms 
+   ac16_r1    forwards/epoch 1168 rows 224 forward_us 362
+      ACTOR_CACHE requested=16777216 actual=18874368 bytes=2221712 ratio=1.000000000
+pf_r2: SPS 713.0K epoch 367.1 ms dashboard Train 711 ms Evaluate 794 ms 
+   pf_r2      forwards/epoch 1177 rows 223 forward_us 360
+ac16_r2: SPS 715.9K epoch 365.4 ms dashboard Train 713 ms Evaluate 732 ms 
+   ac16_r2    forwards/epoch 1176 rows 223 forward_us 355
+      ACTOR_CACHE requested=16777216 actual=18874368 bytes=2221712 ratio=1.000000000
+ac8: SPS 716.1K epoch 365.1 ms dashboard Train 711 ms Evaluate 726 ms 
+   ac8        forwards/epoch 1162 rows 226 forward_us 358
+      ACTOR_CACHE requested=8388608 actual=9437184 bytes=2221712 ratio=1.000000000
+ac32: SPS 711.8K epoch 368.1 ms dashboard Train 717 ms Evaluate 736 ms 
+   ac32       forwards/epoch 1170 rows 224 forward_us 365
+      ACTOR_CACHE requested=33554432 actual=37748736 bytes=2221712 ratio=1.000000000
+IC_DONE

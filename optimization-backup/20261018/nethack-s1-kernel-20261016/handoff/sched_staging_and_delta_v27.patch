@@ -1,0 +1,431 @@
+--- source/src/env_sched.h	2026-10-14 11:30:54.037479384 +0000
++++ source_cs/src/env_sched.h	2026-10-17 12:11:54.382988502 +0000
+@@ -12,8 +12,8 @@
+ #include <time.h>
+ #include <immintrin.h>
+ 
+-typedef struct { int owner; int t; int active; double sent; } ESAgent;
+-typedef struct { int* items; double* times; int head, tail, cap, count; volatile int lock; } ESRing;
++typedef struct { int owner; int t; int active; double sent; double t_pop, t_back, w_ring, w_fwd, w_ready, w_step, t_done; } ESAgent; /* w_*: per-segment waits (PUF_SCHED_TRACE) */
++typedef struct { int* items; double* times; int head, tail, cap, count; volatile int lock; unsigned char* ready; unsigned char* rel; int rh; } ESRing; /* rh: oldest popped position not yet released (staging) */
+ 
+ static inline void es_lock(volatile int* l) { while (__atomic_exchange_n(l, 1, __ATOMIC_ACQUIRE)) _mm_pause(); }
+ static inline void es_unlock(volatile int* l) { __atomic_store_n(l, 0, __ATOMIC_RELEASE); }
+@@ -21,7 +21,7 @@
+ 
+ static void es_ring_init(ESRing* r, int cap, int timed) {
+     r->items = (int*)calloc(cap, sizeof(int)); r->times = timed ? (double*)calloc(cap, sizeof(double)) : NULL;
+-    r->head = r->tail = r->count = 0; r->cap = cap; r->lock = 0;
++    r->head = r->tail = r->count = 0; r->cap = cap; r->lock = 0; r->ready = (unsigned char*)calloc(cap, 1); r->rel = (unsigned char*)calloc(cap, 1); r->rh = 0;
+ }
+ static inline void es_push(ESRing* r, int x, double now) {
+     es_lock(&r->lock);
+@@ -46,6 +46,21 @@
+     return ok;
+ }
+ 
++/* least-progress-first: take the queued game with the fewest steps this segment (games in a ready queue are not being stepped) */
++static inline int es_pop_min(ESRing* r, const ESAgent* ag, int* x) {
++    if (!__atomic_load_n(&r->count, __ATOMIC_RELAXED)) return 0;
++    es_lock(&r->lock);
++    int ok = r->count > 0;
++    if (ok) {
++        int best = r->head, bt = ag[r->items[r->head]].t;
++        for (int i = 1; i < r->count; i++) { int pos = (r->head + i) % r->cap, t = ag[r->items[pos]].t; if (t < bt) { bt = t; best = pos; } }
++        int tmp = r->items[best]; r->items[best] = r->items[r->head]; r->items[r->head] = tmp;
++        *x = r->items[r->head]; r->head = (r->head + 1) % r->cap; r->count--;
++    }
++    es_unlock(&r->lock);
++    return ok;
++}
++
+ typedef struct EnvSched EnvSched;
+ typedef struct { EnvSched* s; int id; } ESWorker;
+ struct EnvSched {
+@@ -57,9 +72,15 @@
+     ESRing infer;           // global: games whose observation is ready for inference (timed)
+     pthread_mutex_t infer_mu; pthread_cond_t infer_cv; int infer_waiters;  // slot threads can sleep until the first push into an empty ring
+     volatile long done_count;
++    double seg_t0; int trace; long seg_no; int lpf;
++    double *t_busy, *t_stage, *t_idle;  /* per worker, per segment (PUF_SCHED_TRACE): stepping, staging hook, no work found (scan + pause) */
+     volatile int running, stop;
+     void (*step)(void*, int); void* ctx;
+     void (*before_step)(void*, int, int); // optional hook (recorded-action replay): (ctx, agent, t)
++    void (*stage)(void*, int, int); // optional (contiguous staging): copy the agent's observation to its inference ring position (ctx, agent, pos)
++    int (*stage_size)(void*, int);              // optional (delta staging): build the agent's record in thread-local scratch, return its bytes
++    void (*stage_put)(void*, int, long, int);   // (ctx, pos, byte offset, bytes): copy that record into the byte arena
++    long a_cap, a_tail; long* a_off; int* a_len; // byte arena parallel to the inference ring: records of consecutive positions are contiguous
+     pthread_t* threads; ESWorker* args;
+     long *steps_own, *steps_borrow, *activations; double *busy, *idle; long *steps_own_w, *steps_borrow_w, *borrowed_from_w; double* busy_w;
+     int* inrot; double* inrot_sum;  /* own games active and not yet done this segment; summed per step for the mean hot set */
+@@ -68,18 +89,52 @@
+     double borrow_delay; double* idle_start; /* PUF_SCHED_BORROW_US: a worker idles this long before borrowing another core's game */
+ };
+ 
++/* Contiguous staging: reserve the ring position, copy the observation there outside the lock, then mark it ready. */
++static inline void es_push_infer(EnvSched* s, int a, double now) {
++    ESRing* r = &s->infer;
++    if (s->stage_size) {
++        int sz = s->stage_size(s->ctx, a);
++        for (;;) { /* a popped record stays reserved until its forward has read it (es_infer_release) */
++            es_lock(&r->lock);
++            int occ = (r->tail - r->rh + r->cap) % r->cap;
++            long afree = occ ? (s->a_off[r->rh] - s->a_tail + s->a_cap) % s->a_cap : s->a_cap;
++            if (occ < r->cap - 1 && sz < afree) break;
++            es_unlock(&r->lock); for (int i = 0; i < 16; i++) _mm_pause();
++        }
++        int pos = r->tail; long off = s->a_tail; r->items[pos] = a; r->times[pos] = now; r->tail = (pos + 1) % r->cap; r->count++;
++        s->a_off[pos] = off; s->a_len[pos] = sz; s->a_tail = (off + sz) % s->a_cap;
++        es_unlock(&r->lock);
++        s->stage_put(s->ctx, pos, off, sz);
++        __atomic_store_n(&r->ready[pos], 1, __ATOMIC_RELEASE);
++        return;
++    }
++    if (!s->stage) { es_push(r, a, now); return; }
++    for (;;) { /* a popped staging row stays reserved until its forward has read it (es_infer_release) */
++        es_lock(&r->lock);
++        if ((r->tail - r->rh + r->cap) % r->cap < r->cap - 1) break;
++        es_unlock(&r->lock); for (int i = 0; i < 16; i++) _mm_pause();
++    }
++    int pos = r->tail; r->items[pos] = a; r->times[pos] = now; r->tail = (pos + 1) % r->cap; r->count++;
++    es_unlock(&r->lock);
++    s->stage(s->ctx, a, pos);
++    __atomic_store_n(&r->ready[pos], 1, __ATOMIC_RELEASE);
++}
++
+ static inline void es_step_agent(EnvSched* s, int w, int a, int borrowed) {
+     s->idle_start[w] = 0;
+     ESAgent* g = &s->agent[a];
+     double t0 = es_now();
++    if (s->trace && g->t_back > 0) g->w_ready += t0 - g->t_back;
+     if (s->before_step) s->before_step(s->ctx, a, g->t);
+     s->step(s->ctx, a);
+     double dt = es_now() - t0; s->busy[w] += dt; s->busy_w[w] += dt; s->step_ewma[w] = s->step_ewma[w] > 0 ? 0.98 * s->step_ewma[w] + 0.02 * dt : dt;
+     if (borrowed) { s->steps_borrow[w]++; s->steps_borrow_w[w]++; s->borrowed_from_w[g->owner]++; } else { s->steps_own[w]++; s->steps_own_w[w]++; }
++    if (s->trace) g->w_step += dt;
++    if (s->trace) s->t_busy[w] += dt;
+     int t = ++g->t;
+     s->inrot_sum[w] += s->inrot[g->owner];
+-    if (t >= s->horizon) { if (g->active) __atomic_fetch_sub(&s->inrot[g->owner], 1, __ATOMIC_RELAXED); __atomic_fetch_add(&s->done_count, 1, __ATOMIC_ACQ_REL); }
+-    else { double now = es_now(); g->sent = now; int was_empty = __atomic_load_n(&s->infer.count, __ATOMIC_RELAXED) == 0; es_push(&s->infer, a, now);
++    if (t >= s->horizon) { g->t_done = es_now(); if (g->active) __atomic_fetch_sub(&s->inrot[g->owner], 1, __ATOMIC_RELAXED); __atomic_fetch_add(&s->done_count, 1, __ATOMIC_ACQ_REL); }
++    else { double now = es_now(); g->sent = now; int was_empty = __atomic_load_n(&s->infer.count, __ATOMIC_RELAXED) == 0; es_push_infer(s, a, now); if (s->trace) s->t_stage[w] += es_now() - now;
+            if (was_empty && __atomic_load_n(&s->infer_waiters, __ATOMIC_RELAXED)) { pthread_mutex_lock(&s->infer_mu); pthread_cond_broadcast(&s->infer_cv); pthread_mutex_unlock(&s->infer_mu); } }
+ }
+ 
+@@ -94,9 +149,10 @@
+     for (;;) {
+         if (__atomic_load_n(&s->stop, __ATOMIC_ACQUIRE)) return NULL;
+         if (!__atomic_load_n(&s->running, __ATOMIC_ACQUIRE)) { for (int i = 0; i < 64; i++) _mm_pause(); continue; }
++        double lt0 = s->trace ? es_now() : 0;
+         int a;
+-        if (es_pop_front(&s->ready_active[w], &a)) { es_step_agent(s, w, a, 0); continue; }
+-        if (__atomic_load_n(&s->inrot[w], __ATOMIC_RELAXED) < s->cap[w] && es_pop_front(&s->ready_parked[w], &a)) { s->agent[a].active = 1; s->active_count[w]++; s->activations[w]++; __atomic_fetch_add(&s->inrot[w], 1, __ATOMIC_RELAXED); es_step_agent(s, w, a, 0); continue; }
++        if (s->lpf ? es_pop_min(&s->ready_active[w], s->agent, &a) : es_pop_front(&s->ready_active[w], &a)) { es_step_agent(s, w, a, 0); continue; }
++        if (__atomic_load_n(&s->inrot[w], __ATOMIC_RELAXED) < s->cap[w] && (s->lpf ? es_pop_min(&s->ready_parked[w], s->agent, &a) : es_pop_front(&s->ready_parked[w], &a))) { s->agent[a].active = 1; s->active_count[w]++; s->activations[w]++; __atomic_fetch_add(&s->inrot[w], 1, __ATOMIC_RELAXED); es_step_agent(s, w, a, 0); continue; }
+         if (s->borrow_delay > 0) { /* stay idle up to borrow_delay before borrowing: a borrowed game is a cold game for this core */
+             double now = es_now(); if (s->idle_start[w] == 0) s->idle_start[w] = now;
+             if (now - s->idle_start[w] < s->borrow_delay) { for (int i = 0; i < 32; i++) _mm_pause(); s->idle[w] += es_now() - now; continue; }
+@@ -113,8 +169,10 @@
+             int c = __atomic_load_n(&s->ready_parked[u].count, __ATOMIC_RELAXED) + __atomic_load_n(&s->ready_active[u].count, __ATOMIC_RELAXED);
+             if (c > most) { most = c; v = u; }
+         }
+-        if (v >= 0 && (es_pop_back(&s->ready_parked[v], &a) || es_pop_back(&s->ready_active[v], &a))) { es_step_agent(s, w, a, 1); continue; }
++        if (v >= 0 && (s->lpf ? (es_pop_min(&s->ready_parked[v], s->agent, &a) || es_pop_min(&s->ready_active[v], s->agent, &a))
++                              : (es_pop_back(&s->ready_parked[v], &a) || es_pop_back(&s->ready_active[v], &a)))) { es_step_agent(s, w, a, 1); continue; }
+         double t0 = es_now(); for (int i = 0; i < 32; i++) _mm_pause(); s->idle[w] += es_now() - t0;
++        if (s->trace) s->t_idle[w] += es_now() - lt0;
+     }
+ }
+ 
+@@ -129,7 +187,7 @@
+       if (pw != 1.0) fprintf(stderr, "SCHED ownership: P-core workers own %d games each, E-core workers %d\n", given[0], given[workers - 1]); }
+     s->ready_active = (ESRing*)calloc(workers, sizeof(ESRing)); s->ready_parked = (ESRing*)calloc(workers, sizeof(ESRing));
+     for (int w = 0; w < workers; w++) { es_ring_init(&s->ready_active[w], agents + 1, 0); es_ring_init(&s->ready_parked[w], agents + 1, 0); }
+-    es_ring_init(&s->infer, agents + 1, 1); pthread_mutex_init(&s->infer_mu, NULL); pthread_cond_init(&s->infer_cv, NULL); s->infer_waiters = 0;
++    es_ring_init(&s->infer, 2 * agents + 1, 1); /* staging slack: popped rows stay reserved until released */ pthread_mutex_init(&s->infer_mu, NULL); pthread_cond_init(&s->infer_cv, NULL); s->infer_waiters = 0;
+     s->active_count = (int*)calloc(workers, sizeof(int));
+     s->steps_own = (long*)calloc(workers, sizeof(long)); s->steps_borrow = (long*)calloc(workers, sizeof(long)); s->activations = (long*)calloc(workers, sizeof(long));
+     s->busy = (double*)calloc(workers, sizeof(double)); s->idle = (double*)calloc(workers, sizeof(double));
+@@ -143,6 +201,8 @@
+     s->hot_cap_fixed = getenv("PUF_SCHED_HOT_CAP") ? atoi(getenv("PUF_SCHED_HOT_CAP")) : 0;
+     for (int w = 0; w < workers; w++) s->cap[w] = s->hot_cap_fixed ? s->hot_cap_fixed : 1 << 30; /* unknown until the first round trips are measured */
+     s->done_count = agents; s->running = 0; s->stop = 0;
++    s->lpf = getenv("PUF_SCHED_LPF") ? atoi(getenv("PUF_SCHED_LPF")) : 0;
++    s->t_busy = (double*)calloc(workers, sizeof(double)); s->t_stage = (double*)calloc(workers, sizeof(double)); s->t_idle = (double*)calloc(workers, sizeof(double));
+     s->threads = (pthread_t*)calloc(workers, sizeof(pthread_t)); s->args = (ESWorker*)calloc(workers, sizeof(ESWorker));
+     for (int w = 0; w < workers; w++) { s->args[w].s = s; s->args[w].id = w; pthread_create(&s->threads[w], NULL, es_worker, &s->args[w]); }
+     return s;
+@@ -155,11 +215,32 @@
+     assert(s->infer.count == 0);
+     __atomic_store_n(&s->done_count, 0, __ATOMIC_RELEASE);
+     double now = es_now();
+-    for (int a = 0; a < s->agents; a++) { s->agent[a].t = 0; s->agent[a].active = 0; es_push(&s->infer, a, now); }
++    s->seg_t0 = now; s->trace = getenv("PUF_SCHED_TRACE") != NULL;
++    for (int a = 0; a < s->agents; a++) { ESAgent* g = &s->agent[a]; g->t = 0; g->active = 0; g->sent = now; g->t_back = 0; g->w_ring = g->w_fwd = g->w_ready = g->w_step = 0; es_push_infer(s, a, now); }
+     __atomic_store_n(&s->running, 1, __ATOMIC_RELEASE);
+ }
+ static int es_segment_done(EnvSched* s) { return __atomic_load_n(&s->done_count, __ATOMIC_ACQUIRE) == s->agents; }
+-static void es_segment_finish(EnvSched* s) { while (!es_segment_done(s)) { struct timespec ts = {0, 50000}; nanosleep(&ts, NULL); } __atomic_store_n(&s->running, 0, __ATOMIC_RELEASE); }
++static int es_cmp_d(const void* x, const void* y) { double a = *(const double*)x, b = *(const double*)y; return (a > b) - (a < b); }
++static void es_segment_finish(EnvSched* s) {
++    while (!es_segment_done(s)) { struct timespec ts = {0, 50000}; nanosleep(&ts, NULL); }
++    __atomic_store_n(&s->running, 0, __ATOMIC_RELEASE);
++    if (!s->trace) return;
++    double end = es_now(), dur = end - s->seg_t0, r = 0, f = 0, q = 0, st = 0, tail = 0; int A = s->agents;
++    double* fin = (double*)malloc(A * sizeof(double));
++    for (int a = 0; a < A; a++) { ESAgent* g = &s->agent[a]; r += g->w_ring; f += g->w_fwd; q += g->w_ready; st += g->w_step; tail += end - g->t_done; fin[a] = g->t_done - s->seg_t0; }
++    qsort(fin, A, sizeof(double), es_cmp_d);
++    double wb = 0, ws = 0, wi = 0, wbP = 0, wiP = 0, wbE = 0, wiE = 0; int nP = 0, nE = 0;
++    for (int w = 0; w < s->workers; w++) { wb += s->t_busy[w]; ws += s->t_stage[w]; wi += s->t_idle[w];
++        if (s->pin && s->workers == 24 && w < 8) { wbP += s->t_busy[w]; wiP += s->t_idle[w]; nP++; } else { wbE += s->t_busy[w]; wiE += s->t_idle[w]; nE++; }
++        s->t_busy[w] = s->t_stage[w] = s->t_idle[w] = 0; }
++    fprintf(stderr, "SCHED_WORKERS seg=%ld dur_ms=%.1f per_worker_ms: step=%.1f stage=%.1f idle=%.1f other=%.1f | P step=%.1f idle=%.1f | E step=%.1f idle=%.1f\n",
++        s->seg_no, dur * 1e3, wb / s->workers * 1e3, ws / s->workers * 1e3, wi / s->workers * 1e3, (dur - (wb + ws + wi) / s->workers) * 1e3,
++        nP ? wbP / nP * 1e3 : 0.0, nP ? wiP / nP * 1e3 : 0.0, nE ? wbE / nE * 1e3 : 0.0, nE ? wiE / nE * 1e3 : 0.0);
++    double per = 1e3 / A; /* ms per game per segment */
++    fprintf(stderr, "SCHED_GAME seg=%ld dur_ms=%.1f per_game_ms: ring=%.1f fwd=%.1f ready=%.1f step=%.1f tail_idle=%.1f | finish_ms first=%.1f p10=%.1f median=%.1f p90=%.1f last=%.1f\n",
++        s->seg_no++, dur * 1e3, r * per, f * per, q * per, st * per, tail * per, fin[0] * 1e3, fin[A / 10] * 1e3, fin[A / 2] * 1e3, fin[A * 9 / 10] * 1e3, fin[A - 1] * 1e3);
++    free(fin);
++}
+ 
+ /* Slot thread: sleep until something is pushed into the empty inference ring, or until timeout_ns elapses. */
+ static void es_infer_wait(EnvSched* s, long timeout_ns) {
+@@ -184,6 +265,34 @@
+     es_unlock(&r->lock);
+     return n;
+ }
++/* Contiguous staging: as es_infer_pop, but only the run of staged (ready) positions from the head; *first_pos = its ring position. */
++static int es_infer_pop_staged(EnvSched* s, int* ids, int max, double window_s, int* first_pos) {
++    ESRing* r = &s->infer;
++    int c = __atomic_load_n(&r->count, __ATOMIC_RELAXED);
++    if (!c) return 0;
++    if (c < max && es_now() - r->times[r->head] < window_s) return 0;
++    es_lock(&r->lock);
++    int n = r->count < max ? r->count : max;
++    if (n < max && es_now() - r->times[r->head] < window_s) n = 0;
++    int k = 0;
++    while (k < n && __atomic_load_n(&r->ready[(r->head + k) % r->cap], __ATOMIC_ACQUIRE)) k++;
++    n = k; int h = r->head; *first_pos = h;
++    r->head = (h + n) % r->cap; r->count -= n;
++    es_unlock(&r->lock);
++    /* outside the lock: positions [h, h + n) cannot be reused before these games return from this forward */
++    double tp = s->trace ? es_now() : 0;
++    for (int i = 0; i < n; i++) { int pos = (h + i) % r->cap; ids[i] = r->items[pos]; r->ready[pos] = 0;
++        if (s->trace) { ESAgent* g = &s->agent[ids[i]]; g->t_pop = tp; g->w_ring += tp - g->sent; } }
++    return n;
++}
++/* Staging: the forward that read ring positions [first, first + n) has completed; their rows / records may be reused. */
++static void es_infer_release(EnvSched* s, int first, int n) {
++    ESRing* r = &s->infer;
++    es_lock(&r->lock);
++    for (int i = 0; i < n; i++) r->rel[(first + i) % r->cap] = 1;
++    while (r->rh != r->head && r->rel[r->rh]) { r->rel[r->rh] = 0; r->rh = (r->rh + 1) % r->cap; }
++    es_unlock(&r->lock);
++}
+ /* Pop whatever is in the inference ring now (up to max), ignoring the window; *first_time = push time of the first popped item. */
+ static int es_infer_pop_any(EnvSched* s, int* ids, int max, double* first_time) {
+     ESRing* r = &s->infer;
+@@ -201,6 +310,7 @@
+     double now = es_now();
+     for (int i = 0; i < n; i++) {
+         int a = ids[i]; ESAgent* g = &s->agent[a]; int w = g->owner;
++        if (s->trace) { g->w_fwd += now - g->t_pop; g->t_back = now; }
+         if (g->sent > 0 && g->t > 0) { double rt = now - g->sent; s->rt_ewma[w] = s->rt_ewma[w] > 0 ? 0.95 * s->rt_ewma[w] + 0.05 * rt : rt; } /* t==0 returns are the segment-start burst, not a steady round trip */
+         if (!s->hot_cap_fixed && s->step_ewma[w] > 0 && s->rt_ewma[w] > 0) { int c = (int)(s->hot_k * s->rt_ewma[w] / s->step_ewma[w]) + 1; s->cap[w] = c < 2 ? 2 : c; }
+         if (g->active && __atomic_load_n(&s->inrot[w], __ATOMIC_RELAXED) > s->cap[w]) { g->active = 0; __atomic_fetch_sub(&s->inrot[w], 1, __ATOMIC_RELAXED); s->parked_back[w]++; }
+--- source/src/pufferl.cu	2026-10-14 11:30:54.038219785 +0000
++++ source_cs/src/pufferl.cu	2026-10-17 12:12:05.753400501 +0000
+@@ -461,6 +461,10 @@
+ #endif
+     // cache-affine scheduler path (PUF_SCHED=1): per-game ownership + windowed inference slots
+     EnvSched* sched; int sched_on, sched_slots, sched_write_slot; long sched_segments; double sched_window;
++    obs_t* stg_obs; unsigned char* stg_mask; /* PUF_SCHED_ZERO_COPY=3: one row per inference ring position */
++    /* PUF_SCHED_ZERO_COPY=4 (delta): host shadow of what the device holds, pinned record arena, device rows, per-slot record buffers */
++    unsigned char *dl_prev, *dl_arena, *dl_rows; long dl_arena_cap; int dl_obsp, dl_row, dl_nblk, dl_maxrec, dl_verify;
++    unsigned char** dl_dbuf; int **dl_doff, **dl_hoff; unsigned long long dl_bytes, dl_nrows; unsigned long long* dl_dbad; obs_t** dl_vobs; unsigned char** dl_vmask;
+     pthread_t* sched_threads; obs_t** st_obs; float **st_rew, **st_term, **st_act; unsigned char** st_mask; int **st_idx, **st_tt, **d_idx, **d_tt;
+     long *sched_forwards, *sched_rows; double* sched_fwd_sum; const unsigned char* replay[4]; size_t replay_size;
+     int sched_zero_copy; obs_t* dh_obs; float *dh_rew, *dh_term; unsigned char* dh_mask;  /* device pointers to the mapped host arrays */
+@@ -1023,6 +1027,9 @@
+     int r = blockIdx.x * blockDim.x + threadIdx.x; if (r >= R) return; int a = idx[r]; if (a < 0) return; dst[a] = src[r];
+ }
+ // Slot rows → rollouts[(tt[r], idx[r])]; tt is the absolute time row (write_slot*horizon + t). Padded rows (idx < 0) are skipped.
++__global__ void sched_delta_apply(const unsigned char* buf, const int* off, unsigned char* rows, int row, int obsp, int obs_size, int mask,
++                                  obs_t* obs_out, unsigned char* mask_out);
++__global__ void sched_delta_check(const obs_t* a, const obs_t* b, const unsigned char* am, const unsigned char* bm, int n, int obs_size, int mask, unsigned long long* bad);
+ __global__ void sched_record_scatter(StepRecord dst, StepRecord src, const int* idx, const int* tt, int R, int B, int Op, int Mp, int Ap) {
+     int maxp = max(Op, max(Mp, Ap)); long total = (long)R * maxp;
+     for (long i = blockIdx.x * (long)blockDim.x + threadIdx.x; i < total; i += (long)gridDim.x * blockDim.x) {
+@@ -1168,7 +1175,7 @@
+     for (;;) {
+         if (__atomic_load_n(&vec->shutdown, __ATOMIC_SEQ_CST)) return NULL;
+         if (!__atomic_load_n(&es->running, __ATOMIC_ACQUIRE)) { struct timespec ts = {0, 50000}; nanosleep(&ts, NULL); continue; }
+-        int n, wslot;
++        int n, wslot, fpos = 0;
+         if (stream_mode) {
+             double window = vec->sched_window > 0 ? vec->sched_window : fwd_ewma; double first_t = 0;
+             int k = es_infer_pop_any(es, idx + n_acc, R - n_acc, &first_t);
+@@ -1193,7 +1200,8 @@
+             cudaMemcpyAsync(e->terminals.data + start, sterm, R * sizeof(float), cudaMemcpyHostToDevice, stream);
+         } else {
+         double window = vec->sched_window > 0 ? vec->sched_window : fwd_ewma;
+-        n = es_infer_pop(es, idx, R, window);
++        fpos = 0;
++        n = vec->sched_zero_copy >= 3 ? es_infer_pop_staged(es, idx, R, window, &fpos) : es_infer_pop(es, idx, R, window);
+         if (!n) {
+             if (slot_wait_cv) { /* sleep: on an empty ring until the first push (or 200 us); on a partial window until it closes */
+                 double age = es_infer_oldest_age(es);
+@@ -1203,7 +1211,43 @@
+             else if (sleep_ns) { struct timespec ts = {0, sleep_ns}; nanosleep(&ts, NULL); } else for (int i = 0; i < 16; i++) _mm_pause();
+             continue; }
+         wslot = vec->sched_write_slot;
+-        if (vec->sched_zero_copy == 2) {
++        if (vec->sched_zero_copy == 4) { /* delta staging: records of ring positions [fpos, fpos + n) are one contiguous arena range */
++            for (int r = 0; r < n; r++) { int g = idx[r]; tt[r] = wslot * H + es->agent[g].t; srew[r] = vec->rewards[g]; sterm[r] = vec->terminals[g]; }
++            for (int r = n; r < R; r++) { idx[r] = -1; tt[r] = wslot * H; srew[r] = 0; sterm[r] = 0; }
++            int cap = es->infer.cap, last = (fpos + n - 1) % cap; long acap = vec->dl_arena_cap, off0 = es->a_off[fpos];
++            long total = (es->a_off[last] + es->a_len[last] - off0 + acap) % acap; if (total == 0) total = acap;
++            int* hoff = vec->dl_hoff[s];
++            for (int r = 0; r < n; r++) hoff[r] = (int)((es->a_off[(fpos + r) % cap] - off0 + acap) % acap);
++            long t1 = total < acap - off0 ? total : acap - off0;
++            cudaMemcpyAsync(vec->dl_dbuf[s], vec->dl_arena + off0, t1, cudaMemcpyHostToDevice, stream);
++            if (total > t1) cudaMemcpyAsync(vec->dl_dbuf[s] + t1, vec->dl_arena, total - t1, cudaMemcpyHostToDevice, stream);
++            cudaMemcpyAsync(vec->dl_doff[s], hoff, n * sizeof(int), cudaMemcpyHostToDevice, stream);
++            sched_delta_apply<<<n, 128, 0, stream>>>(vec->dl_dbuf[s], vec->dl_doff[s], vec->dl_rows, vec->dl_row, vec->dl_obsp, OBS_SIZE, (int)mask,
++                e->obs.data + (size_t)start * OBS_SIZE, e->action_mask.data + (size_t)start * mask);
++            __atomic_fetch_add(&vec->dl_bytes, (unsigned long long)total, __ATOMIC_RELAXED); __atomic_fetch_add(&vec->dl_nrows, (unsigned long long)n, __ATOMIC_RELAXED);
++            if (vec->dl_verify) { /* full rows the scattered way into a side buffer, compared on the device */
++                for (int r = 0; r < n; r++) { int g = idx[r];
++                    bdst[2 * r] = vec->dl_vobs[s] + (size_t)r * OBS_SIZE; bsrc[2 * r] = vec->observations + (size_t)g * OBS_SIZE; bsz[2 * r] = (size_t)OBS_SIZE * sizeof(obs_t);
++                    bdst[2 * r + 1] = vec->dl_vmask[s] + (size_t)r * mask; bsrc[2 * r + 1] = vec->action_mask + (size_t)g * mask; bsz[2 * r + 1] = (size_t)mask; }
++                size_t aidx = 0;
++                assert(cudaMemcpyBatchAsync(bdst, bsrc, bsz, (size_t)2 * n, &battr, &aidx, 1, stream) == cudaSuccess);
++                sched_delta_check<<<n, 128, 0, stream>>>(e->obs.data + (size_t)start * OBS_SIZE, vec->dl_vobs[s], e->action_mask.data + (size_t)start * mask, vec->dl_vmask[s], n, OBS_SIZE, (int)mask, vec->dl_dbad);
++            }
++            cudaMemcpyAsync(e->rewards.data + start, srew, R * sizeof(float), cudaMemcpyHostToDevice, stream);
++            cudaMemcpyAsync(e->terminals.data + start, sterm, R * sizeof(float), cudaMemcpyHostToDevice, stream);
++        } else if (vec->sched_zero_copy == 3) { /* contiguous staging: rows [fpos, fpos + n) of the ring, at most two copies */
++            for (int r = 0; r < n; r++) { int g = idx[r]; tt[r] = wslot * H + es->agent[g].t; srew[r] = vec->rewards[g]; sterm[r] = vec->terminals[g]; }
++            for (int r = n; r < R; r++) { idx[r] = -1; tt[r] = wslot * H; srew[r] = 0; sterm[r] = 0; }
++            int cap = es->infer.cap, n1 = n < cap - fpos ? n : cap - fpos;
++            cudaMemcpyAsync(e->obs.data + (size_t)start * OBS_SIZE, vec->stg_obs + (size_t)fpos * OBS_SIZE, (size_t)n1 * OBS_SIZE * sizeof(obs_t), cudaMemcpyHostToDevice, stream);
++            cudaMemcpyAsync(e->action_mask.data + (size_t)start * mask, vec->stg_mask + (size_t)fpos * mask, (size_t)n1 * mask, cudaMemcpyHostToDevice, stream);
++            if (n > n1) {
++                cudaMemcpyAsync(e->obs.data + (size_t)(start + n1) * OBS_SIZE, vec->stg_obs, (size_t)(n - n1) * OBS_SIZE * sizeof(obs_t), cudaMemcpyHostToDevice, stream);
++                cudaMemcpyAsync(e->action_mask.data + (size_t)(start + n1) * mask, vec->stg_mask, (size_t)(n - n1) * mask, cudaMemcpyHostToDevice, stream);
++            }
++            cudaMemcpyAsync(e->rewards.data + start, srew, R * sizeof(float), cudaMemcpyHostToDevice, stream);
++            cudaMemcpyAsync(e->terminals.data + start, sterm, R * sizeof(float), cudaMemcpyHostToDevice, stream);
++        } else if (vec->sched_zero_copy == 2) {
+             for (int r = 0; r < n; r++) { int g = idx[r]; tt[r] = wslot * H + es->agent[g].t; srew[r] = vec->rewards[g]; sterm[r] = vec->terminals[g];
+                 bdst[2 * r] = e->obs.data + (size_t)(start + r) * OBS_SIZE; bsrc[2 * r] = vec->observations + (size_t)g * OBS_SIZE; bsz[2 * r] = (size_t)OBS_SIZE * sizeof(obs_t);
+                 bdst[2 * r + 1] = e->action_mask.data + (size_t)(start + r) * mask; bsrc[2 * r + 1] = vec->action_mask + (size_t)g * mask; bsz[2 * r + 1] = (size_t)mask; }
+@@ -1257,11 +1301,59 @@
+         }
+         double dt = es_now() - f0; fwd_ewma = 0.9 * fwd_ewma + 0.1 * dt; vec->sched_fwd_sum[s] += dt;
+         for (int r = 0; r < n; r++) memcpy(vec->actions + (size_t)idx[r] * NUM_ATNS, sact + (size_t)r * NUM_ATNS, NUM_ATNS * sizeof(float));
++        if (vec->sched_zero_copy >= 3) es_infer_release(es, fpos, n); /* this forward's staged rows / records have been read */
+         es_actions_back(es, idx, n);
+         vec->sched_forwards[s]++; vec->sched_rows[s] += n;
+     }
+ }
+ static void env_restart(PuffeRL* p);
++static void sched_stage_row(void* ctx, int a, int pos) { /* worker, right after stepping agent a: its observation is hot in this core's cache */
++    VecEnv* vec = ((PuffeRL*)ctx)->vec; long mask = vec->mask_size;
++    memcpy(vec->stg_obs + (size_t)pos * OBS_SIZE, vec->observations + (size_t)a * OBS_SIZE, OBS_SIZE * sizeof(obs_t));
++    memcpy(vec->stg_mask + (size_t)pos * mask, vec->action_mask + (size_t)a * mask, mask);
++}
++/* delta staging: the record of agent a = changed 32-byte blocks of [obs padded | mask padded] against the host shadow */
++static __thread unsigned char *dl_tls_cur = NULL, *dl_tls_rec = NULL;
++static int sched_delta_size(void* ctx, int a) {
++    VecEnv* vec = ((PuffeRL*)ctx)->vec; long mask = vec->mask_size; int row = vec->dl_row, obsp = vec->dl_obsp;
++    if (!dl_tls_cur) { dl_tls_cur = (unsigned char*)aligned_alloc(64, row); dl_tls_rec = (unsigned char*)aligned_alloc(64, vec->dl_maxrec); memset(dl_tls_cur, 0, row); }
++    unsigned char* cur = dl_tls_cur; unsigned char* prev = vec->dl_prev + (size_t)a * row;
++    memcpy(cur, vec->observations + (size_t)a * OBS_SIZE, OBS_SIZE * sizeof(obs_t));
++    memcpy(cur + obsp, vec->action_mask + (size_t)a * mask, mask);
++    unsigned char* e = dl_tls_rec + 8; int k = 0;
++    for (int b = 0; b < vec->dl_nblk; b++) {
++        const unsigned long long* c = (const unsigned long long*)(cur + 32 * b); unsigned long long* q = (unsigned long long*)(prev + 32 * b);
++        if ((c[0] ^ q[0]) | (c[1] ^ q[1]) | (c[2] ^ q[2]) | (c[3] ^ q[3])) {
++            *(unsigned int*)e = (unsigned int)b; memcpy(e + 4, c, 32); q[0] = c[0]; q[1] = c[1]; q[2] = c[2]; q[3] = c[3]; e += 36; k++;
++        }
++    }
++    ((int*)dl_tls_rec)[0] = a; ((int*)dl_tls_rec)[1] = k;
++    return 8 + 36 * k;
++}
++static void sched_delta_put(void* ctx, int pos, long off, int sz) {
++    VecEnv* vec = ((PuffeRL*)ctx)->vec; long cap = vec->dl_arena_cap; long n1 = sz < cap - off ? sz : cap - off;
++    memcpy(vec->dl_arena + off, dl_tls_rec, n1);
++    if (sz > n1) memcpy(vec->dl_arena, dl_tls_rec + n1, sz - n1);
++}
++__global__ void sched_delta_apply(const unsigned char* buf, const int* off, unsigned char* rows, int row, int obsp, int obs_size, int mask,
++                                  obs_t* obs_out, unsigned char* mask_out) {
++    int r = blockIdx.x; const unsigned char* rec = buf + off[r];
++    int a = ((const int*)rec)[0], k = ((const int*)rec)[1];
++    unsigned char* dst = rows + (size_t)a * row;
++    for (int i = threadIdx.x; i < k * 8; i += blockDim.x) {
++        const unsigned char* ent = rec + 8 + 36 * (i >> 3); int b = *(const unsigned int*)ent;
++        ((unsigned int*)(dst + 32 * b))[i & 7] = ((const unsigned int*)(ent + 4))[i & 7];
++    }
++    __syncthreads();
++    for (int i = threadIdx.x; i < obs_size; i += blockDim.x) obs_out[(size_t)r * obs_size + i] = dst[i];
++    for (int i = threadIdx.x; i < mask; i += blockDim.x) mask_out[(size_t)r * mask + i] = dst[obsp + i];
++}
++__global__ void sched_delta_check(const obs_t* a, const obs_t* b, const unsigned char* am, const unsigned char* bm, int n, int obs_size, int mask, unsigned long long* bad) {
++    int r = blockIdx.x; if (r >= n) return; __shared__ int diff; if (threadIdx.x == 0) diff = 0; __syncthreads();
++    for (int i = threadIdx.x; i < obs_size; i += blockDim.x) if (a[(size_t)r * obs_size + i] != b[(size_t)r * obs_size + i]) diff = 1;
++    for (int i = threadIdx.x; i < mask; i += blockDim.x) if (am[(size_t)r * mask + i] != bm[(size_t)r * mask + i]) diff = 1;
++    __syncthreads(); if (threadIdx.x == 0 && diff) atomicAdd(bad, 1ULL);
++}
+ static void sched_setup(PuffeRL* p) {
+     VecEnv* vec = p->vec; Hypers* h = &p->hypers;
+     assert(vec->size == vec->total_agents && "PUF_SCHED assumes one agent per env");
+@@ -1316,6 +1408,35 @@
+         }
+     }
+     vec->sched = es_create(workers, A, h->horizon, sched_env_step, p, pin);
++    if (vec->sched_zero_copy == 3) {
++        unsigned stg_flags = cudaHostAllocPortable | (getenv("PUF_SCHED_STAGE_WC") && atoi(getenv("PUF_SCHED_STAGE_WC")) ? cudaHostAllocWriteCombined : 0); /* staging is only written by the CPU and read by DMA */
++        int rc_ = vec->sched->infer.cap;
++        assert(cudaHostAlloc((void**)&vec->stg_obs, (size_t)rc_ * OBS_SIZE * sizeof(obs_t), stg_flags) == cudaSuccess);
++        assert(cudaHostAlloc((void**)&vec->stg_mask, (size_t)rc_ * mask, stg_flags) == cudaSuccess);
++        vec->sched->stage = sched_stage_row;
++        fprintf(stderr, "SCHED contiguous staging: %d ring rows x %d obs bytes%s\n", vec->sched->infer.cap, (int)OBS_SIZE, (stg_flags & cudaHostAllocWriteCombined) ? " (write-combined)" : "");
++    }
++    if (vec->sched_zero_copy == 4) {
++        EnvSched* es = vec->sched; int obsp = ((int)OBS_SIZE + 31) / 32 * 32, maskp = ((int)mask + 31) / 32 * 32;
++        vec->dl_obsp = obsp; vec->dl_row = obsp + maskp; vec->dl_nblk = vec->dl_row / 32; vec->dl_maxrec = 8 + 36 * vec->dl_nblk;
++        vec->dl_prev = (unsigned char*)aligned_alloc(64, (size_t)A * vec->dl_row); memset(vec->dl_prev, 0, (size_t)A * vec->dl_row);
++        vec->dl_arena_cap = (long)vec->sched->infer.cap * vec->dl_maxrec;
++        assert(cudaHostAlloc((void**)&vec->dl_arena, vec->dl_arena_cap, cudaHostAllocPortable) == cudaSuccess);
++        assert(cudaMalloc((void**)&vec->dl_rows, (size_t)A * vec->dl_row) == cudaSuccess); cudaMemset(vec->dl_rows, 0, (size_t)A * vec->dl_row);
++        vec->dl_dbuf = (unsigned char**)calloc(S, sizeof(void*)); vec->dl_doff = (int**)calloc(S, sizeof(int*)); vec->dl_hoff = (int**)calloc(S, sizeof(int*));
++        vec->dl_vobs = (obs_t**)calloc(S, sizeof(void*)); vec->dl_vmask = (unsigned char**)calloc(S, sizeof(void*));
++        vec->dl_verify = getenv("PUF_SCHED_DELTA_VERIFY") ? atoi(getenv("PUF_SCHED_DELTA_VERIFY")) : 0;
++        assert(cudaMalloc((void**)&vec->dl_dbad, sizeof(unsigned long long)) == cudaSuccess); cudaMemset(vec->dl_dbad, 0, sizeof(unsigned long long));
++        for (int s = 0; s < S; s++) {
++            assert(cudaMalloc((void**)&vec->dl_dbuf[s], (size_t)R * vec->dl_maxrec) == cudaSuccess);
++            assert(cudaMalloc((void**)&vec->dl_doff[s], R * sizeof(int)) == cudaSuccess);
++            assert(cudaHostAlloc((void**)&vec->dl_hoff[s], R * sizeof(int), cudaHostAllocPortable) == cudaSuccess);
++            if (vec->dl_verify) { assert(cudaMalloc((void**)&vec->dl_vobs[s], (size_t)R * OBS_SIZE) == cudaSuccess); assert(cudaMalloc((void**)&vec->dl_vmask[s], (size_t)R * mask) == cudaSuccess); }
++        }
++        es->a_cap = vec->dl_arena_cap; es->a_tail = 0; es->a_off = (long*)calloc(es->infer.cap, sizeof(long)); es->a_len = (int*)calloc(es->infer.cap, sizeof(int));
++        es->stage_put = sched_delta_put; es->stage_size = sched_delta_size;
++        fprintf(stderr, "SCHED delta staging: row %d bytes (%d blocks of 32), max record %d, arena %ld bytes, verify %d\n", vec->dl_row, vec->dl_nblk, vec->dl_maxrec, vec->dl_arena_cap, vec->dl_verify);
++    }
+     vec->sched->before_step = vec->replay[0] ? sched_before_step : NULL;
+     vec->sched_threads = (pthread_t*)calloc(S, sizeof(pthread_t));
+     SchedSlotArg* args = (SchedSlotArg*)calloc(S, sizeof(SchedSlotArg));
+@@ -1334,6 +1455,11 @@
+         char tag[64]; snprintf(tag, sizeof(tag), "epoch=%ld", (long)p->epoch); es_print_stats(vec->sched, stderr, tag);
+         long f = 0, rows = 0; double fs = 0; for (int s = 0; s < vec->sched_slots; s++) { f += vec->sched_forwards[s]; rows += vec->sched_rows[s]; fs += vec->sched_fwd_sum[s]; vec->sched_forwards[s] = vec->sched_rows[s] = 0; vec->sched_fwd_sum[s] = 0; }
+         fprintf(stderr, "SCHED_INFER epoch=%ld forwards=%ld rows_per_forward=%.1f forward_us=%.0f\n", (long)p->epoch, f, f ? (double)rows / f : 0.0, f ? 1e6 * fs / f : 0.0);
++        if (vec->sched_zero_copy == 4) {
++            unsigned long long b = __atomic_exchange_n(&vec->dl_bytes, 0ULL, __ATOMIC_RELAXED), nr = __atomic_exchange_n(&vec->dl_nrows, 0ULL, __ATOMIC_RELAXED), bad = 0;
++            if (vec->dl_verify) { cudaDeviceSynchronize(); cudaMemcpy(&bad, vec->dl_dbad, sizeof bad, cudaMemcpyDeviceToHost); }
++            fprintf(stderr, "SCHED_DELTA epoch=%ld bytes_per_row=%.0f full_row=%d verify_bad_rows=%llu\n", (long)p->epoch, nr ? (double)b / nr : 0.0, vec->dl_row, bad);
++        }
+     }
+ }
+ 
