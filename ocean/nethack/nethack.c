@@ -814,7 +814,7 @@ static int nethack_net_forward(NethackNet* net, const unsigned char* obs) { // f
       sp[2*DEMO_SPM + 2] = e2 < 0.f ? 0.f : (e2 > 1.f ? 1.f : e2);
       sp[2*DEMO_SPM + 3] = e3 < 0.f ? 0.f : (e3 > 1.f ? 1.f : e3);
     }
-    { // identity table tail; mirrors nh_idemb_kernel (last set bit wins)
+    { // identity table tail; mirrors nh_idemb_warp_kernel (last set bit wins)
       float* ide = net->concat + DEMO_IDE_CONCAT_OFF;
       int r = 0, rc = 0, g = 0;
       for (int k = 0; k < 13; k++) if (demo_i32(ex + 4*(NETHACK_EXTRA_ROLEOH + k))) r = k;
@@ -1079,7 +1079,7 @@ static void demo_note_message(Nethack* env) {
 // menucolor-style BUC tint
 static const char* demo_inv_clr(Nethack* env, int i) {
     if (env->inv_oclasses[i] == 12) return "\x1b[33m"; // COIN_CLASS (objclass.h)
-    int buc = env->inv_state[i * NLE_INV_STATE_FIELDS];
+    int buc = env->obs.inv_state[i * NLE_INV_STATE_FIELDS];
     return buc == 1 ? "\x1b[31m" : buc == 3 ? "\x1b[32m"
          : buc == 2 ? "\x1b[37m" : "\x1b[36m";
 }

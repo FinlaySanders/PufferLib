@@ -1,7 +1,7 @@
 # NetHack
 
 PufferLib environment for NetHack 3.6.6 over
-[fast-nle](https://github.com/FinlaySanders/fast-nle): 26-verb factored
+[PufferHack](https://github.com/FinlaySanders/PufferHack): 26-verb factored
 action space (verb, item slot, direction, spell slot), legality masking,
 decomposed-score reward, custom CUDA encoder/decoder (`ocean/nethack/nethack.cu`).
 
@@ -9,11 +9,11 @@ decomposed-score reward, custom CUDA encoder/decoder (`ocean/nethack/nethack.cu`
 
 ```bash
 pip install -e .
-./build.sh nethack    # clones + builds vendor/fast-nle, then the training backend
+./build.sh nethack    # clones + builds vendor/pufferhack, then the training backend
 ```
 
 Run from the repo root — the engine finds its data at
-`vendor/fast-nle/build/dat` (override with `NETHACKDIR`).
+`vendor/pufferhack/build/dat` (override with `NETHACKDIR`).
 
 ## Train
 

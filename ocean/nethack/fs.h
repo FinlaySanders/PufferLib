@@ -9,6 +9,7 @@
 #include <unistd.h>
 #include <errno.h>
 #include <dirent.h>
+#include <pthread.h>
 #include <signal.h>
 
 // helpers
@@ -37,9 +38,10 @@ static void nethack_rm_rf(const char* path, int depth) {
 // vardirs
 
 // per-process parent on tmpfs; first use sweeps parents whose owner pid died
-static const char* nethack_vardir_base(void) {
-    static char base[256] = "";
-    if (base[0]) return base;
+static char nethack_vardir_base_buf[256] = "";
+static pthread_once_t nethack_vardir_once = PTHREAD_ONCE_INIT;
+static void nethack_vardir_base_init(void) { // once per process: threads creating envs concurrently used to race on the lazy static
+    char* base = nethack_vardir_base_buf;
     const char* root = access("/dev/shm", W_OK) == 0 ? "/dev/shm" : "/tmp";
     DIR* d = opendir(root);
     if (d) {
@@ -55,9 +57,12 @@ static const char* nethack_vardir_base(void) {
         }
         closedir(d);
     }
-    snprintf(base, sizeof(base), "%s/nle-run-%ld", root, (long)getpid());
+    snprintf(base, sizeof(nethack_vardir_base_buf), "%s/nle-run-%ld", root, (long)getpid());
     mkdir(base, 0755);
-    return base;
+}
+static const char* nethack_vardir_base(void) {
+    pthread_once(&nethack_vardir_once, nethack_vardir_base_init);
+    return nethack_vardir_base_buf;
 }
 
 static int nethack_make_vardir(const char* source_hackdir, char* out_buf, size_t out_cap) {
@@ -87,7 +92,7 @@ static int nethack_make_vardir(const char* source_hackdir, char* out_buf, size_t
         fprintf(stderr,
                 "nethack: NETHACKDIR misconfigured — no readable nhdat at %s (%s).\n"
                 "Set NETHACKDIR to an absolute dir containing nhdat, e.g. "
-                "<repo>/vendor/fast-nle/build/dat.\n", src, strerror(errno));
+                "<repo>/vendor/pufferhack/build/dat.\n", src, strerror(errno));
         exit(1);
     }
     if (symlink(src, dst) != 0) return -1;
@@ -112,20 +117,23 @@ static void nethack_rm_vardir(const char* dir) {
 // one rc per process (the options string becomes "@<this file>"); written atomically (tmp + rename),
 // concurrent env inits write identical content
 // content-addressed rc: distinct options content never shares a file
-static const char* nethack_rc_path_opts(char* buf, size_t bufsz, const char* options) {
-    unsigned h = 2166136261u;
-    for (const char* c = options; *c; c++) h = (h ^ (unsigned char)*c) * 16777619u;
-    snprintf(buf, bufsz, "%s/nhrc_%08x", nethack_vardir_base(), h);
-    if (access(buf, R_OK) != 0) {
+static void nethack_rc_ensure(const char* path, const char* options) { // written when missing
+    if (access(path, R_OK) != 0) {
         char tmp[560];
-        snprintf(tmp, sizeof(tmp), "%s.%p", buf, (void*)&tmp);
+        snprintf(tmp, sizeof(tmp), "%s.%p", path, (void*)&tmp);
         FILE* f = fopen(tmp, "w");
         if (f) {
             fprintf(f, "OPTIONS=%s\n", options);
             fclose(f);
-            rename(tmp, buf);
+            rename(tmp, path);
         }
     }
+}
+static const char* nethack_rc_path_opts(char* buf, size_t bufsz, const char* options) {
+    unsigned h = 2166136261u;
+    for (const char* c = options; *c; c++) h = (h ^ (unsigned char)*c) * 16777619u;
+    snprintf(buf, bufsz, "%s/nhrc_%08x", nethack_vardir_base(), h);
+    nethack_rc_ensure(buf, options);
     return buf;
 }
 

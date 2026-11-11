@@ -84,7 +84,7 @@ if [ "$PLATFORM" = "Linux" ]; then
     RAYLIB_NAME='raylib-5.5_linux_amd64'
     OMP_FLAGS=(-fopenmp)
     OMP_LIB=-lomp5
-    SANITIZE_FLAGS=(-fsanitize=address,undefined,bounds,pointer-overflow -fno-omit-frame-pointer)
+    SANITIZE_FLAGS=(-fsanitize=address,undefined,bounds,pointer-overflow,leak -fno-omit-frame-pointer)
     STANDALONE_LDFLAGS=(-lGL)
 else
     RAYLIB_NAME='raylib-5.5_macos'
@@ -182,21 +182,20 @@ elif [ "$ENV" = "impulse_wars" ]; then
 elif [ "$ENV" = "nethack" ]; then
     SRC_DIR="ocean/$ENV"
     EXTRA_CFLAGS+=(-DPUFFER_NETHACK)
-    NLE_DIR="vendor/fast-nle"
-    NLE_REPO="https://github.com/FinlaySanders/fast-nle.git"
+    NLE_DIR="vendor/pufferhack"
+    NLE_REPO="${PUFFERHACK_REPO:-https://github.com/FinlaySanders/PufferHack.git}"
     if [ ! -d "$NLE_DIR/src" ]; then
-        echo "Cloning fast-nle from $NLE_REPO ..."
+        echo "Cloning PufferHack from $NLE_REPO ..."
         git clone --depth 1 "$NLE_REPO" "$NLE_DIR"
     fi
     NETHACK_LIB_DIR="$(pwd)/$NLE_DIR/build"
-    if [ ! -f "$NETHACK_LIB_DIR/libnethack.so" ]; then
-        echo "Building libnethack.so ..."
-        cmake -S "$NLE_DIR" -B "$NETHACK_LIB_DIR" -DCMAKE_BUILD_TYPE=Release
-        cmake --build "$NETHACK_LIB_DIR" --target nethack -j$(nproc)
+    if [ ! -f "$NETHACK_LIB_DIR/libpufferhack.so" ]; then
+        echo "Building libpufferhack.so ..."
+        make -C "$NLE_DIR" -j$(nproc)
     fi
     INCLUDES+=(-I./$NLE_DIR/include
-               -I./$NLE_DIR/build/_deps/deboost_context-src/include)
-    EXTRA_LDFLAGS+=(-L"$NETHACK_LIB_DIR" -lnethack
+               -I./$NLE_DIR/src/third_party/fcontext/include)
+    EXTRA_LDFLAGS+=(-L"$NETHACK_LIB_DIR" -lpufferhack
                     -Xlinker -rpath -Xlinker "$NETHACK_LIB_DIR" -ldl)
 elif [ -d "ocean/$ENV" ]; then
     SRC_DIR="ocean/$ENV"
@@ -227,8 +226,10 @@ SRC_FILE=${SRC_FILE:-$SRC_DIR/$ENV.c}
 
 if [ "$(uname -m)" = "x86_64" ]; then
     SIMD_FLAGS=(-mavx2 -mfma)
+    NVCC_HOST_SIMD=(-Xcompiler=-mavx2) # env code in the trainer gets its AVX2 paths; no FMA (contraction changes reward rounding)
 else
     SIMD_FLAGS=()
+    NVCC_HOST_SIMD=()
 fi
 if [ -n "$DEBUG" ] || [ "$MODE" = "local" ]; then
     CLANG_OPT=(-g -O0 "${CLANG_WARN[@]}" "${SANITIZE_FLAGS[@]}" "${SIMD_FLAGS[@]}")
@@ -513,6 +514,7 @@ if [ "$MODE" = "native" ]; then
 	    -DPUFFERLIB_BUILD_MAIN \
 	    -Xcompiler=-DPLATFORM_DESKTOP \
 	    -Xcompiler=-fopenmp \
+	    "${NVCC_HOST_SIMD[@]}" \
 	    "${NVCC_NARROW[@]}" \
 	    "${EXTRA_CFLAGS[@]}" \
 	    $PRECISION \

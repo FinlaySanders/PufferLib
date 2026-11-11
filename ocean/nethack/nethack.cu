@@ -1,3 +1,11 @@
+#ifdef PUF_BYTE_OBS
+using nh_obs_t=unsigned char;
+__device__ __forceinline__ float nh_obs_float(nh_obs_t v){return (float)v;}
+#else
+using nh_obs_t=precision_t;
+__device__ __forceinline__ float nh_obs_float(nh_obs_t v){return to_float(v);}
+#endif
+
 // NetHack CUDA encoder: one shared glyph embedding feeding two views of the
 // full 79x21 map — an egocentric 9x9 crop at per-cell detail (flatten-linear)
 // and a global 5x5-patch view (fused embed+flatten->16->128 max over 16x5 = 80 tokens) — plus
@@ -18,10 +26,138 @@ __global__ void nh_bias_kernel(
     if (idx >= total) return;
     data[idx] = from_float(to_float(data[idx]) + to_float(bias[idx % dim]));
 }
+
+#include <vector>
+struct NhEpiloguePlan {
+    int M, N, K;
+    cublasLtMatmulDesc_t desc;
+    cublasLtMatrixLayout_t weights, input, output;
+    cublasLtMatmulAlgo_t algo;
+    bool available;
+};
+thread_local std::vector<NhEpiloguePlan> nh_epilogue_plans;
+thread_local bool nh_fused_br_active = false;
+thread_local int nh_thread_no_splitk = 0; /* set on inference (slot) threads under NH_NO_SPLITK: every fused plan they create forbids split-K, whatever its M */
+static int nh_fused_br_mode = getenv("NH_FUSED_BR") ? atoi(getenv("NH_FUSED_BR")) : 0;
+
+#include "tile_gemm.h"
+static bool nh_fused_br(Prec* input, Prec* weights, Prec* output, Prec bias, cudaStream_t stream) {
+    if (!nh_fused_br_active) return false;
+    int M = batch_size(input->shape) * input->shape[ndim(input->shape)-2];
+    int K = input->shape[ndim(input->shape)-1];
+    int N = weights->shape[ndim(weights->shape)-2];
+    if (M > 512) { tiles::Op t = {0, 1, M, N, K, input->data, K, weights->data, K, NULL, N, output->data, N, 1.f, 0.f, bias.data, true, 0}; if (tiles::gemm(t, stream)) return true; }
+    static std::mutex plan_mu; std::lock_guard<std::mutex> plan_lock(plan_mu);
+    NhEpiloguePlan* p = NULL;
+    for (NhEpiloguePlan& plan : nh_epilogue_plans)
+        if (plan.M == M && plan.N == N && plan.K == K) { p = &plan; break; }
+    if (!p && g_fwd_rows && g_fwd_rows_ref && M % g_fwd_rows == 0 && M / g_fwd_rows * g_fwd_rows_ref != M) {
+        /* bucket forward: the full-size plan's algorithm (same kernel, same split-K) keeps every row bit-identical */
+        int Mref = M / g_fwd_rows * g_fwd_rows_ref, saved = g_fwd_rows; g_fwd_rows = 0;
+        NhEpiloguePlan* ref = NULL;
+        for (NhEpiloguePlan& plan : nh_epilogue_plans) if (plan.M == Mref && plan.N == N && plan.K == K) { ref = &plan; break; }
+        g_fwd_rows = saved;
+        NhEpiloguePlan plan = {};
+        plan.M=M; plan.N=N; plan.K=K;
+        cublasOperation_t trans = CUBLAS_OP_T; cublasLtEpilogue_t epilogue = CUBLASLT_EPILOGUE_RELU_BIAS;
+        assert(cublasLtMatmulDescCreate(&plan.desc, CUBLAS_COMPUTE, CUDA_R_32F) == CUBLAS_STATUS_SUCCESS);
+        assert(cublasLtMatmulDescSetAttribute(plan.desc, CUBLASLT_MATMUL_DESC_TRANSA, &trans, sizeof(trans)) == CUBLAS_STATUS_SUCCESS);
+        assert(cublasLtMatmulDescSetAttribute(plan.desc, CUBLASLT_MATMUL_DESC_EPILOGUE, &epilogue, sizeof(epilogue)) == CUBLAS_STATUS_SUCCESS);
+        assert(cublasLtMatmulDescSetAttribute(plan.desc, CUBLASLT_MATMUL_DESC_BIAS_DATA_TYPE, &CUBLAS_PRECISION, sizeof(CUBLAS_PRECISION)) == CUBLAS_STATUS_SUCCESS);
+        assert(cublasLtMatmulDescSetAttribute(plan.desc, CUBLASLT_MATMUL_DESC_BIAS_POINTER, &bias.data, sizeof(bias.data)) == CUBLAS_STATUS_SUCCESS);
+        assert(cublasLtMatrixLayoutCreate(&plan.weights,CUBLAS_PRECISION,K,N,K) == CUBLAS_STATUS_SUCCESS);
+        assert(cublasLtMatrixLayoutCreate(&plan.input,CUBLAS_PRECISION,K,M,K) == CUBLAS_STATUS_SUCCESS);
+        assert(cublasLtMatrixLayoutCreate(&plan.output,CUBLAS_PRECISION,N,M,N) == CUBLAS_STATUS_SUCCESS);
+        assert(ref && "bucket fused plan: the full-size plan must exist (capture the full forward first)");
+        plan.available = ref->available;
+        if (plan.available) {
+            cublasLtMatmulHeuristicResult_t chk; plan.algo = ref->algo;
+            plan.available = cublasLtMatmulAlgoCheck(g_nh_epilogue_handle, plan.desc, plan.weights, plan.input, plan.output, plan.output, &plan.algo, &chk) == CUBLAS_STATUS_SUCCESS;
+            assert(plan.available && "bucket fused plan: the full-size algorithm does not apply");
+            if (N == 512 && K == 1698 && M <= 256) { /* the projection's small buckets on another tile of the pinned algorithm (same split-K and order: smem/stages_h512) */
+                cublasLtMatmulAlgo_t algo = plan.algo; uint32_t t = 15, st = 12;
+                cublasLtMatmulAlgoConfigSetAttribute(&algo, CUBLASLT_ALGO_CONFIG_TILE_ID, &t, sizeof(t));
+                cublasLtMatmulAlgoConfigSetAttribute(&algo, CUBLASLT_ALGO_CONFIG_STAGES_ID, &st, sizeof(st));
+                if (cublasLtMatmulAlgoCheck(g_nh_epilogue_handle, plan.desc, plan.weights, plan.input, plan.output, plan.output, &algo, &chk) == CUBLAS_STATUS_SUCCESS && chk.workspaceSize <= (4UL << 20)) {
+                    plan.algo = algo; fprintf(stderr, "NH_FBR_EXACT M=%d tile=%u stages=%u\n", M, t, st);
+                } else fprintf(stderr, "NH_FBR_EXACT M=%d rejected\n", M);
+            }
+        }
+        fprintf(stderr,"NH_FUSED_PLAN M=%d N=%d K=%d available=%d pinned_from=%d\n",M,N,K,plan.available,Mref);
+        nh_epilogue_plans.push_back(plan);
+        p = &nh_epilogue_plans.back();
+    }
+    if (!p) {
+        NhEpiloguePlan plan = {};
+        plan.M=M; plan.N=N; plan.K=K;
+        assert(g_nh_epilogue_handle);
+        assert(cublasLtMatmulDescCreate(&plan.desc, CUBLAS_COMPUTE, CUDA_R_32F) == CUBLAS_STATUS_SUCCESS);
+        cublasOperation_t trans = CUBLAS_OP_T;
+        cublasLtEpilogue_t epilogue = CUBLASLT_EPILOGUE_RELU_BIAS;
+        assert(cublasLtMatmulDescSetAttribute(plan.desc, CUBLASLT_MATMUL_DESC_TRANSA, &trans, sizeof(trans)) == CUBLAS_STATUS_SUCCESS);
+        assert(cublasLtMatmulDescSetAttribute(plan.desc, CUBLASLT_MATMUL_DESC_EPILOGUE, &epilogue, sizeof(epilogue)) == CUBLAS_STATUS_SUCCESS);
+        assert(cublasLtMatmulDescSetAttribute(plan.desc, CUBLASLT_MATMUL_DESC_BIAS_DATA_TYPE, &CUBLAS_PRECISION, sizeof(CUBLAS_PRECISION)) == CUBLAS_STATUS_SUCCESS);
+        assert(cublasLtMatmulDescSetAttribute(plan.desc, CUBLASLT_MATMUL_DESC_BIAS_POINTER, &bias.data, sizeof(bias.data)) == CUBLAS_STATUS_SUCCESS);
+        assert(cublasLtMatrixLayoutCreate(&plan.weights,CUBLAS_PRECISION,K,N,K) == CUBLAS_STATUS_SUCCESS);
+        assert(cublasLtMatrixLayoutCreate(&plan.input,CUBLAS_PRECISION,K,M,K) == CUBLAS_STATUS_SUCCESS);
+        assert(cublasLtMatrixLayoutCreate(&plan.output,CUBLAS_PRECISION,N,M,N) == CUBLAS_STATUS_SUCCESS);
+        cublasLtMatmulPreference_t pref;
+        assert(cublasLtMatmulPreferenceCreate(&pref) == CUBLAS_STATUS_SUCCESS);
+        size_t workspace = 4UL << 20;
+        static int no_splitk = getenv("NH_NO_SPLITK") ? atoi(getenv("NH_NO_SPLITK")) : 0;
+        if (no_splitk && (M <= 1024 || nh_thread_no_splitk)) { /* inference plans: forbid split-K so each matmul is one kernel with one summation order */
+            workspace = 0; uint32_t red = CUBLASLT_REDUCTION_SCHEME_NONE;
+            assert(cublasLtMatmulPreferenceSetAttribute(pref,CUBLASLT_MATMUL_PREF_REDUCTION_SCHEME_MASK,&red,sizeof(red)) == CUBLAS_STATUS_SUCCESS);
+        }
+        assert(cublasLtMatmulPreferenceSetAttribute(pref,CUBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES,&workspace,sizeof(workspace)) == CUBLAS_STATUS_SUCCESS);
+        cublasLtMatmulHeuristicResult_t result;
+        int count=0;
+        assert(cublasLtMatmulAlgoGetHeuristic(g_nh_epilogue_handle,plan.desc,plan.weights,plan.input,
+            plan.output,plan.output,pref,1,&result,&count) == CUBLAS_STATUS_SUCCESS);
+        plan.available = count > 0 && result.state == CUBLAS_STATUS_SUCCESS;
+        if (plan.available) plan.algo=result.algo;
+        static const char* inf_cfg = getenv("NH_FUSED_INF_LT"); /* id,tile,stages: inference-sized plans on a small-smem config, no split-K */
+        if (inf_cfg && M <= 1024) {
+            int id = 21, tile = CUBLASLT_MATMUL_TILE_32x32, stages = CUBLASLT_MATMUL_STAGES_64x1;
+            sscanf(inf_cfg, "%d,%d,%d", &id, &tile, &stages);
+            cublasLtMatmulAlgo_t algo;
+            assert(cublasLtMatmulAlgoInit(g_nh_epilogue_handle, CUBLAS_COMPUTE, CUDA_R_32F, CUBLAS_PRECISION, CUBLAS_PRECISION, CUBLAS_PRECISION, CUBLAS_PRECISION, id, &algo) == CUBLAS_STATUS_SUCCESS);
+            uint32_t t = tile, st = stages, red = 0; int32_t sk = 1;
+            cublasLtMatmulAlgoConfigSetAttribute(&algo, CUBLASLT_ALGO_CONFIG_TILE_ID, &t, sizeof(t));
+            cublasLtMatmulAlgoConfigSetAttribute(&algo, CUBLASLT_ALGO_CONFIG_STAGES_ID, &st, sizeof(st));
+            cublasLtMatmulAlgoConfigSetAttribute(&algo, CUBLASLT_ALGO_CONFIG_SPLITK_NUM, &sk, sizeof(sk));
+            cublasLtMatmulAlgoConfigSetAttribute(&algo, CUBLASLT_ALGO_CONFIG_REDUCTION_SCHEME, &red, sizeof(red));
+            cublasLtMatmulHeuristicResult_t chk;
+            if (cublasLtMatmulAlgoCheck(g_nh_epilogue_handle, plan.desc, plan.weights, plan.input, plan.output, plan.output, &algo, &chk) == CUBLAS_STATUS_SUCCESS && chk.workspaceSize == 0) {
+                plan.algo = algo; plan.available = true;
+                fprintf(stderr, "NH_FUSED_INF_LT M=%d N=%d K=%d id=%d tile=%d stages=%d\n", M, N, K, id, tile, stages);
+            } else fprintf(stderr, "NH_FUSED_INF_LT M=%d N=%d K=%d config rejected, keeping heuristic\n", M, N, K);
+        }
+        cublasLtMatmulPreferenceDestroy(pref);
+        fprintf(stderr,"NH_FUSED_PLAN M=%d N=%d K=%d available=%d\n",M,N,K,plan.available);
+        nh_epilogue_plans.push_back(plan);
+        p = &nh_epilogue_plans.back();
+    }
+    if (!p->available) return false;
+    assert(cublasLtMatmulDescSetAttribute(p->desc,CUBLASLT_MATMUL_DESC_BIAS_POINTER,&bias.data,sizeof(bias.data)) == CUBLAS_STATUS_SUCCESS);
+    void* workspace = NULL;
+    for (int i=0;i<g_num_cublas_streams;i++)
+        if (g_cublas_streams[i].stream==stream) { workspace=g_cublas_streams[i].workspace; break; }
+    assert(workspace);
+    float alpha=1.0f,beta=0.0f;
+    assert(cublasLtMatmul(g_nh_epilogue_handle,p->desc,&alpha,weights->data,p->weights,
+        input->data,p->input,&beta,output->data,p->output,output->data,p->output,
+        &p->algo,workspace,4UL<<20,stream) == CUBLAS_STATUS_SUCCESS);
+    return true;
+}
+
 // GEMM + bias + relu (16 launches per forward)
-#define NH_MM_BR(A, W, O, BIAS) do { puf_mm((A), (W), (O), stream); \
-    int64_t nn_ = numel((O)->shape); int dd_ = (int)(O)->shape[ndim((O)->shape) - 1]; \
-    nh_bias_relu_kernel<<<grid_size(nn_), BLOCK_SIZE, 0, stream>>>((O)->data, (BIAS).data, (int)nn_, dd_); } while (0)
+#define NH_MM_BR(A, W, O, BIAS) do { \
+    if (!nh_fused_br((A), (W), (O), (BIAS), stream)) { \
+        puf_mm((A), (W), (O), stream); \
+        int64_t nn_ = numel((O)->shape); int dd_ = (int)(O)->shape[ndim((O)->shape) - 1]; \
+        nh_bias_relu_kernel<<<grid_size(nn_), BLOCK_SIZE, 0, stream>>>((O)->data, (BIAS).data, (int)nn_, dd_); \
+    } } while (0)
 // constants
 // Obs layout (must match ocean/nethack/nethack.h):
 //   [0, 2*NH_MGRID)  full 79x21 glyph grid, int16 LE (map memory included)
@@ -312,11 +448,18 @@ static constexpr int NH_NSUB = NH_GM_NSUB;
 // scatter/bias sums are bit-identical run to run (float atomicAdd ordering is
 // not). Quantization (6e-8) is below fp32 accumulation error at these counts.
 static constexpr float NH_FXP = 16777216.0f;
+__constant__ float g_nh_fxp = 16777216.0f; /* NH_FXP_BITS=n: 2^n fixed-point scale (default 24) */
+__constant__ double g_nh_fxp_inv = 1.0 / 16777216.0;
+static void nh_fxp_init() {
+    static bool done = false; if (done) return; done = true;
+    if (const char* e = getenv("NH_FXP_BITS")) { float f = ldexpf(1.0f, atoi(e)); double fi = 1.0 / f;
+        cudaMemcpyToSymbol(g_nh_fxp, &f, sizeof f); cudaMemcpyToSymbol(g_nh_fxp_inv, &fi, sizeof fi); fprintf(stderr, "NH_FXP_BITS %s\n", e); }
+}
 __device__ __forceinline__ void nh_fxp_atomic_add(long long* addr, float v) {
-    atomicAdd((unsigned long long*)addr, (unsigned long long)(long long)__float2ll_rn(v * NH_FXP));
+    atomicAdd((unsigned long long*)addr, (unsigned long long)(long long)__float2ll_rn(v * g_nh_fxp));
 }
 __device__ __forceinline__ float nh_fxp_to_float(long long v) {
-    return (float)((double)v * (1.0 / 16777216.0));
+    return (float)((double)v * g_nh_fxp_inv);
 }
 static precision_t* nh_msg_w0_dev = nullptr; // NH_MSG_FROZEN: pristine trigram table
 __global__ void nh_f32_to_precision_kernel(precision_t* __restrict__ dst, const float* __restrict__ src, int n) {
@@ -370,11 +513,11 @@ __constant__ int NH_BL_ISLOG[NH_BL_RAW] = {
 
 // kernels
 
-__device__ __forceinline__ int nh_bl_read_i32(const precision_t* p) {
-    return (int)((unsigned int)(int)to_float(p[0])
-               | ((unsigned int)(int)to_float(p[1]) << 8)
-               | ((unsigned int)(int)to_float(p[2]) << 16)
-               | ((unsigned int)(int)to_float(p[3]) << 24));
+__device__ __forceinline__ int nh_bl_read_i32(const nh_obs_t* p) {
+    return (int)((unsigned int)(int)nh_obs_float(p[0])
+               | ((unsigned int)(int)nh_obs_float(p[1]) << 8)
+               | ((unsigned int)(int)nh_obs_float(p[2]) << 16)
+               | ((unsigned int)(int)nh_obs_float(p[3]) << 24));
 }
 
 // Decode int16 LE glyph ids into an fp32 index buffer (full grid).
@@ -450,13 +593,13 @@ static void nh_haz_lut_init(void) {
 __global__ void nh_loc3_gather_kernel(precision_t* __restrict__ x,
     const precision_t* __restrict__ locc_w, const float* __restrict__ crop_glyph,
     const unsigned char* __restrict__ lut, int B) {
-    int t = blockIdx.x * blockDim.x + threadIdx.x;
-    if (t >= B * NH_LOC_IN) return;
+    for (int t = blockIdx.x * blockDim.x + threadIdx.x; t < B * NH_LOC_IN; t += gridDim.x * blockDim.x) {
     int b = t / NH_LOC_IN, j = t % NH_LOC_IN;
     int p = j / NH_LOCC_DIM, d = j % NH_LOCC_DIM;
     int g = (int)crop_glyph[(int64_t)b * NH_CGRID + p];
     int cls = p == (NH_CGRID / 2) ? 7 : (int)lut[g];
     x[t] = locc_w[cls * NH_LOCC_DIM + d];
+    }
 }
 __global__ void nh_loc3_scatter_kernel(long long* __restrict__ acc,
     const precision_t* __restrict__ dx, const float* __restrict__ crop_glyph,
@@ -474,8 +617,12 @@ __global__ void nh_loc3_scatter_kernel(long long* __restrict__ acc,
 // table (12x[seen,dx/78,dy/20,min(d,30)/30]) + sector radar (8x4x17,
 // log1p(c)/log1p(1660)). Mirrors terrlab2 exactly: bands digitize([3,7,15]),
 // hero cell counts as floor, all 17 classes counted incl. landmarks.
+__device__ __forceinline__ int nh_decode_cell(const nh_obs_t* __restrict__ obs, int b, int cell) {
+    const nh_obs_t* src = obs + (int64_t)b * NH_OBS_SIZE + 2 * cell;
+    return max(0, min((int)nh_obs_float(src[0]) | ((int)nh_obs_float(src[1]) << 8), NH_GLYPH_VOCAB - 1));
+}
 __global__ void nh_terr_feat_kernel(precision_t* __restrict__ tf,
-    const float* __restrict__ gidx, const precision_t* __restrict__ obs,
+    const float* __restrict__ gidx, const nh_obs_t* __restrict__ obs,
     const unsigned char* __restrict__ lut, const unsigned char* __restrict__ sblut,
     int B) {
     int b = blockIdx.x;
@@ -485,11 +632,11 @@ __global__ void nh_terr_feat_kernel(precision_t* __restrict__ tf,
     for (int i = threadIdx.x; i < 8 * 4 * 17; i += blockDim.x) sec[i] = 0;
     if (threadIdx.x < 12) lmkey[threadIdx.x] = 0xFFFFFFFFu;
     __syncthreads();
-    const precision_t* bl = obs + (int64_t)b * NH_OBS_SIZE + NH_BL_OFF;
+    const nh_obs_t* bl = obs + (int64_t)b * NH_OBS_SIZE + NH_BL_OFF;
     int hx = nh_bl_read_i32(bl), hy = nh_bl_read_i32(bl + 4);
     int hcell = hy * NH_MAPW + hx;
     for (int cell = threadIdx.x; cell < NH_MGRID; cell += blockDim.x) {
-        int g = (int)gidx[(int64_t)b * NH_MGRID + cell];
+        int g = gidx ? (int)gidx[(int64_t)b * NH_MGRID + cell] : nh_decode_cell(obs, b, cell);
         int tc = cell == hcell ? 13 : (int)lut[g];
         if (tc == 255) continue;
         int dy = cell / NH_MAPW - hy, dx = cell % NH_MAPW - hx;
@@ -522,6 +669,75 @@ __global__ void nh_terr_feat_kernel(precision_t* __restrict__ tf,
     for (int i = threadIdx.x; i < 8 * 4 * 17; i += blockDim.x)
         o[48 + i] = from_float(log1pf((float)sec[i]) * inv_log);
 }
+/* training path of nh_terr_feat_kernel: persistent blocks with both LUTs in shared memory, each thread decodes 8 consecutive cells from
+   aligned words and adds one count per run of equal bins; counts and first-hit keys are order-free, so outputs are bit-identical */
+__global__ void __launch_bounds__(256) nh_terr_feat2_kernel(precision_t* __restrict__ tf, const nh_obs_t* __restrict__ obs,
+    const unsigned char* __restrict__ lut, const unsigned char* __restrict__ sblut, int B) {
+    __shared__ unsigned char s_lut[NH_GLYPH_VOCAB], s_sb[157 * 41];
+    __shared__ int sec[8 * 4 * 17];
+    __shared__ unsigned int lmkey[12];
+    for (int i = threadIdx.x; i < NH_GLYPH_VOCAB; i += blockDim.x) s_lut[i] = lut[i];
+    for (int i = threadIdx.x; i < 157 * 41; i += blockDim.x) s_sb[i] = sblut[i];
+    float inv_log = 1.0f / logf(1660.0f);
+    for (int b = blockIdx.x; b < B; b += gridDim.x) {
+        for (int i = threadIdx.x; i < 8 * 4 * 17; i += blockDim.x) sec[i] = 0;
+        if (threadIdx.x < 12) lmkey[threadIdx.x] = 0xFFFFFFFFu;
+        __syncthreads();
+        const nh_obs_t* ob = obs + (int64_t)b * NH_OBS_SIZE;
+        int hx = nh_bl_read_i32(ob + NH_BL_OFF), hy = nh_bl_read_i32(ob + NH_BL_OFF + 4);
+        int hcell = hy * NH_MAPW + hx;
+        int sh = (int)((uintptr_t)ob & 3) / 2; /* rows are 2-byte aligned: cell c sits in aligned half-word c + sh */
+        const unsigned int* m32 = (const unsigned int*)(ob - 2 * sh);
+        constexpr int NW = (NH_MGRID + 2) / 2, WPT = 4;
+        for (int w0 = threadIdx.x * WPT; w0 < NW; w0 += blockDim.x * WPT) {
+            unsigned int vw[WPT];
+            #pragma unroll
+            for (int q = 0; q < WPT; q++) vw[q] = w0 + q < NW ? m32[w0 + q] : 0u;
+            int run_bin = -1, run_n = 0;
+            #pragma unroll
+            for (int q = 0; q < 2 * WPT; q++) {
+                int cell = 2 * w0 + q - sh, bin = -1;
+                if (cell >= 0 && cell < NH_MGRID) {
+                    int g = min((int)((vw[q / 2] >> (16 * (q % 2))) & 0xFFFFu), NH_GLYPH_VOCAB - 1);
+                    int tc = cell == hcell ? 13 : (int)s_lut[g];
+                    if (tc != 255) {
+                        int dy = cell / NH_MAPW - hy, dx = cell % NH_MAPW - hx;
+                        if (tc < 12) {
+                            int ady = dy < 0 ? -dy : dy, adx = dx < 0 ? -dx : dx;
+                            int cheb = adx > ady ? adx : ady;
+                            atomicMin(&lmkey[tc], ((unsigned int)cheb << 11) | (unsigned int)cell);
+                        }
+                        bin = (int)s_sb[(dy + 20) * 157 + (dx + 78)] * 17 + tc;
+                    }
+                }
+                if (bin == run_bin) run_n++;
+                else { if (run_bin >= 0) atomicAdd(&sec[run_bin], run_n); run_bin = bin; run_n = 1; }
+            }
+            if (run_bin >= 0) atomicAdd(&sec[run_bin], run_n);
+        }
+        __syncthreads();
+        precision_t* o = tf + (int64_t)b * NH_TERRF;
+        if (threadIdx.x < 12) {
+            int t = threadIdx.x;
+            unsigned int key = lmkey[t];
+            if (key == 0xFFFFFFFFu) {
+                o[t * 4 + 0] = from_float(0.0f); o[t * 4 + 1] = from_float(0.0f);
+                o[t * 4 + 2] = from_float(0.0f); o[t * 4 + 3] = from_float(0.0f);
+            } else {
+                int cell = (int)(key & 2047u);
+                int cheb = (int)(key >> 11);
+                int dy = cell / NH_MAPW - hy, dx = cell % NH_MAPW - hx;
+                o[t * 4 + 0] = from_float(1.0f);
+                o[t * 4 + 1] = from_float((float)dx * (1.0f / 78.0f));
+                o[t * 4 + 2] = from_float((float)dy * (1.0f / 20.0f));
+                o[t * 4 + 3] = from_float((float)(cheb < 30 ? cheb : 30) * (1.0f / 30.0f));
+            }
+        }
+        for (int i = threadIdx.x; i < 8 * 4 * 17; i += blockDim.x)
+            o[48 + i] = from_float(log1pf((float)sec[i]) * inv_log);
+        __syncthreads();
+    }
+}
 __global__ void nh_isum_pool_kernel(precision_t* __restrict__ concat,
     const precision_t* __restrict__ ih, const float* __restrict__ inv_idx, int B) {
     int t = blockIdx.x * blockDim.x + threadIdx.x;
@@ -537,17 +753,16 @@ __global__ void nh_isum_pool_kernel(precision_t* __restrict__ concat,
 // token builder: 48-dim = [e_eff(glyph) 32 | dx dy cheb rank | type flags |
 // diff speed | pad]. gid stores the mapped GLYPH id (shared embed table).
 __global__ void nh_lab_tok_kernel(precision_t* __restrict__ tok, float* __restrict__ gid,
-    const precision_t* __restrict__ obs, const precision_t* __restrict__ e_eff,
+    const nh_obs_t* __restrict__ obs, const precision_t* __restrict__ e_eff,
     const unsigned char* __restrict__ haz, int list_off, int is_mon, int B) {
     // thread per (b, token, out dim): pure independent writes -> bit-identical
     // to the serial per-token version by construction.
-    int t = blockIdx.x * blockDim.x + threadIdx.x;
-    if (t >= B * NH_LABK * NH_LAB_IN) return;
+    for (int t = blockIdx.x * blockDim.x + threadIdx.x; t < B * NH_LABK * NH_LAB_IN; t += gridDim.x * blockDim.x) {
     int d = t % NH_LAB_IN;
     int bk = t / NH_LAB_IN;
     int k = bk % NH_LABK;
-    const precision_t* e = obs + (int64_t)(bk / NH_LABK) * NH_OBS_SIZE + list_off + k * NH_V3_MONF;
-    int row = (int)to_float(e[0]) | ((int)to_float(e[1]) << 8);
+    const nh_obs_t* e = obs + (int64_t)(bk / NH_LABK) * NH_OBS_SIZE + list_off + k * NH_V3_MONF;
+    int row = (int)nh_obs_float(e[0]) | ((int)nh_obs_float(e[1]) << 8);
     int g = row <= 0 ? -1
           : is_mon ? row - 1
           : (row < 454 ? NH_OBJ_LO + row - 1 : NH_BODY_OFF + row - 454);
@@ -555,12 +770,12 @@ __global__ void nh_lab_tok_kernel(precision_t* __restrict__ tok, float* __restri
     precision_t* o = tok + (int64_t)bk * NH_LAB_IN;
     if (d < NH_EMBED_DIM) {
         o[d] = g >= 0 ? e_eff[(int64_t)g * NH_EMBED_DIM + d] : from_float(0.0f);
-        return;
+        continue;
     }
-    if (d >= 46) { o[d] = from_float(0.0f); return; }
-    int dx = (int)to_float(e[2]); if (dx >= 128) dx -= 256;
-    int dy = (int)to_float(e[3]); if (dy >= 128) dy -= 256;
-    int f4 = (int)to_float(e[4]), f5 = (int)to_float(e[5]), f6 = (int)to_float(e[6]);
+    if (d >= 46) { o[d] = from_float(0.0f); continue; }
+    int dx = (int)nh_obs_float(e[2]); if (dx >= 128) dx -= 256;
+    int dy = (int)nh_obs_float(e[3]); if (dy >= 128) dy -= 256;
+    int f4 = (int)nh_obs_float(e[4]), f5 = (int)nh_obs_float(e[5]), f6 = (int)nh_obs_float(e[6]);
     int cheb = abs(dx) > abs(dy) ? abs(dx) : abs(dy);
     float v = 0.0f;
     switch (d) {
@@ -582,6 +797,7 @@ __global__ void nh_lab_tok_kernel(precision_t* __restrict__ tok, float* __restri
     }
     }
     o[d] = from_float(v);
+    }
 }
 // embed-table scatter for a stream's dtok buffer (first 32 dims only)
 __global__ void nh_lab_dE_scatter_kernel(long long* __restrict__ dE_i,
@@ -596,28 +812,28 @@ __global__ void nh_lab_dE_scatter_kernel(long long* __restrict__ dE_i,
 }
 
 __global__ void nh_decode_kernel(
-    float* __restrict__ idx, const precision_t* __restrict__ obs, int B) {
-    int t = blockIdx.x * blockDim.x + threadIdx.x;
-    if (t >= B * NH_MGRID) return;
+    float* __restrict__ idx, const nh_obs_t* __restrict__ obs, int B) {
+    for (int t = blockIdx.x * blockDim.x + threadIdx.x; t < B * NH_MGRID; t += gridDim.x * blockDim.x) {
     int b = t / NH_MGRID, cell = t % NH_MGRID;
-    const precision_t* src = obs + (int64_t)b * NH_OBS_SIZE + 2 * cell;
-    int g = (int)to_float(src[0]) | ((int)to_float(src[1]) << 8);
+    const nh_obs_t* src = obs + (int64_t)b * NH_OBS_SIZE + 2 * cell;
+    int g = (int)nh_obs_float(src[0]) | ((int)nh_obs_float(src[1]) << 8);
     idx[t] = (float)max(0, min(g, NH_GLYPH_VOCAB - 1));
+    }
 }
 
 // Egocentric crop glyph ids: window centered on the hero (blstats x,y),
 // off-map cells get the pad glyph.
 __global__ void nh_crop_kernel(
     float* __restrict__ crop, const float* __restrict__ idx,
-    const precision_t* __restrict__ obs, int B) {
-    int t = blockIdx.x * blockDim.x + threadIdx.x;
-    if (t >= B * NH_CGRID) return;
+    const nh_obs_t* __restrict__ obs, int B) {
+    for (int t = blockIdx.x * blockDim.x + threadIdx.x; t < B * NH_CGRID; t += gridDim.x * blockDim.x) {
     int b = t / NH_CGRID, p = t % NH_CGRID;
-    const precision_t* bl = obs + (int64_t)b * NH_OBS_SIZE + NH_BL_OFF;
+    const nh_obs_t* bl = obs + (int64_t)b * NH_OBS_SIZE + NH_BL_OFF;
     int r = nh_bl_read_i32(bl + 4) - NH_CHALF + p / NH_CROP; // blstats[1] = y
     int c = nh_bl_read_i32(bl)     - NH_CHALF + p % NH_CROP; // blstats[0] = x
     crop[t] = (r < 0 || r >= NH_MAPH || c < 0 || c >= NH_MAPW)
-        ? (float)NH_PAD_GLYPH : idx[b * NH_MGRID + r * NH_MAPW + c];
+        ? (float)NH_PAD_GLYPH : idx ? idx[b * NH_MGRID + r * NH_MAPW + c] : (float)nh_decode_cell(obs, b, r * NH_MAPW + c);
+    }
 }
 
 // Local view: per-cell embedding gather, flattened (B, NH_CGRID*NH_EMBED_DIM).
@@ -639,12 +855,12 @@ __global__ void nh_local_gather_kernel(
 __global__ void nh_eff_embed_kernel(precision_t* __restrict__ out,
     const precision_t* __restrict__ E, const precision_t* __restrict__ K,
     const precision_t* __restrict__ S) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= NH_GLYPH_VOCAB * NH_EMBED_DIM) return;
+    for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < NH_GLYPH_VOCAB * NH_EMBED_DIM; i += gridDim.x * blockDim.x) {
     int g = i / NH_EMBED_DIM, d = i % NH_EMBED_DIM;
     out[i] = from_float(to_float(E[i])
         + to_float(K[nh_glyph_kind[g] * NH_EMBED_DIM + d])
         + to_float(S[nh_glyph_sub[g] * NH_EMBED_DIM + d]));
+    }
 }
 
 // Factor grads: dE_eff/dE_res is identity (embed_wgrad IS dE_res); the factor
@@ -703,14 +919,14 @@ __global__ void nh_patch_max_kernel(
     const precision_t* __restrict__ T, const precision_t* __restrict__ b1,
     const precision_t* __restrict__ w_xy, const precision_t* __restrict__ w2,
     const precision_t* __restrict__ b2, const float* __restrict__ idx,
-    const precision_t* __restrict__ obs, int pad, int B) {
+    const nh_obs_t* __restrict__ obs, int pad, int B) {
     __shared__ float w2s[NH_GLB_HID * NH_P1];
     __shared__ float t16s[NH_TOK * NH_P1];
     __shared__ float hero[2];
     int b = blockIdx.x;
     if (b >= B) return;
     if (threadIdx.x == 0) {
-        const precision_t* bl = obs + (int64_t)b * NH_OBS_SIZE + NH_BL_OFF;
+        const nh_obs_t* bl = obs + (int64_t)b * NH_OBS_SIZE + NH_BL_OFF;
         hero[0] = (float)nh_bl_read_i32(bl); // x
         hero[1] = (float)nh_bl_read_i32(bl + 4); // y
     }
@@ -883,88 +1099,18 @@ __device__ __forceinline__ int nh_acc_slot(const float* __restrict__ vid,
     return n < cap ? base + n : -1;
 }
 #endif
-__global__ void nh_pass_kernel(precision_t* __restrict__ concat,
-    const precision_t* __restrict__ inv_out, const precision_t* __restrict__ sfeat,
-    const float* __restrict__ vid, int nopass, int passoff, int B) {
-    int t = blockIdx.x * blockDim.x + threadIdx.x;
-    if (t >= B * NH_PASS_DIM) return;
-    int b = t / NH_PASS_DIM, d = t % NH_PASS_DIM;
-    precision_t* dst = concat + (int64_t)b * NH_CONCAT + passoff + d;
-    *dst = from_float(0.0f);
-    if (nopass == 7) return;
-#ifndef NH_NO_APANEL
-    if (d >= 80 + NH_PWORN_DIM) { // accessory panel: first slot owning index a
-        if (nopass & 4) return;
-        int j3 = d - 80 - NH_PWORN_DIM;
-        int a = j3 / (NH_INV_HID + NH_SFEAT), e = j3 % (NH_INV_HID + NH_SFEAT);
-        for (int k = 0; k < NH_INV; k++) {
-            if (nh_acc_slot(vid, sfeat, b, k) != a) continue;
-            const precision_t* f = sfeat + ((int64_t)b * NH_INV + k) * NH_SFEAT;
-            const precision_t* r = inv_out + ((int64_t)b * NH_INV + k) * NH_INV_HID;
-            *dst = e < NH_INV_HID ? r[e] : f[e - NH_INV_HID];
-            return;
-        }
-        return;
-    }
-#endif
-    int region = d < 40 ? 0 : d < 80 ? 1 : 2;   // wield | quiver | worn
-    int j = region == 0 ? d : region == 1 ? d - 40 : d - 80;
-    if (region == 0 && (nopass & 1)) return;
-    if (region == 1 && (nopass & 2)) return;
-    if (region == 2 && (nopass & 4)) return;
-    int fbit = region == 0 ? 10 : region == 1 ? 12 : 9;
-    float wsum = 0.0f; int nworn = 0;
-    for (int k = 0; k < NH_INV; k++) {
-        if ((int)vid[(int64_t)b * NH_INV + k] == NH_PAD_GLYPH) continue;
-        const precision_t* f = sfeat + ((int64_t)b * NH_INV + k) * NH_SFEAT;
-        if (to_float(f[fbit]) <= 0.5f) continue;
-        const precision_t* r = inv_out + ((int64_t)b * NH_INV + k) * NH_INV_HID;
-        if (region == 2) { nworn++; wsum += to_float(r[j]); }
-        else {
-            float v = j < NH_INV_HID ? to_float(r[j]) : to_float(f[j - NH_INV_HID]);
-            *dst = from_float(to_float(*dst) + v);
-        }
-    }
-    if (region == 2 && nworn > 0) *dst = from_float(wsum / (float)nworn);
+#include "pass_fast.cuh"
+static void nh_pass_launch(precision_t* dst, const precision_t* values,
+        const precision_t* features, const float* ids, int disabled, int offset,
+        int B, cudaStream_t stream) {
+    nh_pass_fast_kernel<<<B, 256, 0, stream>>>(dst, values, features, ids, disabled, offset, B);
 }
-// pass-through backward (runs AFTER the v-path GEMM's first write of inv_grad):
-// adds r-grads at flagged slots. One thread per sample; races impossible.
-// thread per (b, slot, dim): per-slot add order (wield, quiver, worn) matches
-// the serial version exactly per dim -> bit-identical.
-__global__ void nh_passbwd_kernel(precision_t* __restrict__ inv_grad,
-    const precision_t* __restrict__ grad_concat, const precision_t* __restrict__ sfeat,
-    const float* __restrict__ vid, int nopass, int passoff, int B) {
-    int t = blockIdx.x * blockDim.x + threadIdx.x;
-    if (t >= B * NH_INV * NH_INV_HID) return;
-    int d = t % NH_INV_HID;
-    int k = (t / NH_INV_HID) % NH_INV;
-    int b = t / (NH_INV * NH_INV_HID);
-    if ((int)vid[(int64_t)b * NH_INV + k] == NH_PAD_GLYPH) return;
-    const precision_t* gp = grad_concat + (int64_t)b * NH_CONCAT + passoff;
-    const precision_t* f = sfeat + ((int64_t)b * NH_INV + k) * NH_SFEAT;
-    precision_t* dr = inv_grad + ((int64_t)b * NH_INV + k) * NH_INV_HID + d;
-    if (!(nopass & 1) && to_float(f[10]) > 0.5f)
-        *dr = from_float(to_float(*dr) + to_float(gp[d]));
-    if (!(nopass & 2) && to_float(f[12]) > 0.5f)
-        *dr = from_float(to_float(*dr) + to_float(gp[40 + d]));
-    if (!(nopass & 4) && to_float(f[9]) > 0.5f) {
-        int nworn = 0;
-        for (int j = 0; j < NH_INV; j++) {
-            if ((int)vid[(int64_t)b * NH_INV + j] == NH_PAD_GLYPH) continue;
-            if (to_float(sfeat[((int64_t)b * NH_INV + j) * NH_SFEAT + 9]) > 0.5f) nworn++;
-        }
-        if (nworn > 0)
-            *dr = from_float(to_float(*dr) + to_float(gp[80 + d]) / (float)nworn);
-    }
-#ifndef NH_NO_APANEL
-    if (!(nopass & 4)) {
-        int a = nh_acc_slot(vid, sfeat, b, k);
-        if (a >= 0)
-            *dr = from_float(to_float(*dr)
-                + to_float(gp[80 + NH_PWORN_DIM + a * (NH_INV_HID + NH_SFEAT) + d]));
-    }
-#endif
+static void nh_passbwd_launch(precision_t* dst, const precision_t* gradient,
+        const precision_t* features, const float* ids, int disabled, int offset,
+        int B, cudaStream_t stream) {
+    nh_passbwd_fast_kernel<<<B, 256, 0, stream>>>(dst, gradient, features, ids, disabled, offset, B);
 }
+
 __global__ void nh_patch_max_bwd_kernel(
     precision_t* __restrict__ t16_io, long long* __restrict__ dw2_acc,
     const precision_t* __restrict__ dglb, const precision_t* __restrict__ w2,
@@ -993,11 +1139,11 @@ __global__ void nh_patch_max_bwd_kernel(
             float dt = g * w2s[o * NH_P1 + k];
             if (dt != 0.0f)
                 atomicAdd((unsigned long long*)&dt16s[m * NH_P1 + k],
-                          (unsigned long long)(long long)__float2ll_rn(dt * NH_FXP));
+                          (unsigned long long)(long long)__float2ll_rn(dt * g_nh_fxp));
             float dw = g * t16s[m * NH_P1 + k];
             if (dw != 0.0f)
                 atomicAdd((unsigned long long*)&dw2s[o * NH_P1 + k],
-                          (unsigned long long)(long long)__float2ll_rn(dw * NH_FXP));
+                          (unsigned long long)(long long)__float2ll_rn(dw * g_nh_fxp));
         }
     }
     __syncthreads();
@@ -1016,12 +1162,12 @@ __global__ void nh_patch_max_bwd_kernel(
 // features (block map = the NH_F_* offsets). Warp per sample: one serial
 // thread per sample is a 200-op latency chain.
 __global__ void nh_blstats_kernel(
-    precision_t* __restrict__ out, const precision_t* __restrict__ obs, int B) {
+    precision_t* __restrict__ out, const nh_obs_t* __restrict__ obs, int B) {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     int b = tid / 32, lane = tid % 32;
     if (b >= B) return;
-    const precision_t* src = obs + (int64_t)b * NH_OBS_SIZE + NH_BL_OFF;
-    const precision_t* ex = src + 4 * NH_BL_RAW;
+    const nh_obs_t* src = obs + (int64_t)b * NH_OBS_SIZE + NH_BL_OFF;
+    const nh_obs_t* ex = src + 4 * NH_BL_RAW;
     precision_t* dst = out + (int64_t)b * NH_BL_FEAT;
     for (int j = lane; j < NH_BL_FEAT; j += 32) {
         float f;
@@ -1098,21 +1244,21 @@ __device__ __forceinline__ int nh_msg_hash(int c0, int c1, int c2) {
 // stay contiguous because the topline is null-terminated, so consumers break
 // at the first -1.
 __global__ void nh_msg_ids_kernel(
-    float* __restrict__ ids, const precision_t* __restrict__ obs, int B) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= B * NH_MSG_LEN) return;
+    float* __restrict__ ids, const nh_obs_t* __restrict__ obs, int B) {
+    for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < B * NH_MSG_LEN; i += gridDim.x * blockDim.x) {
     int b = i / NH_MSG_LEN, t = i % NH_MSG_LEN;
     if (t > NH_MSG_LEN - 3) {
         ids[i] = -1.0f;
-        return;
+        continue;
     }
-    const precision_t* m = obs + (int64_t)b * NH_OBS_SIZE + NH_MSG_OFF;
-    int c0 = (int)to_float(m[t]), c1 = (int)to_float(m[t + 1]), c2 = (int)to_float(m[t + 2]);
+    const nh_obs_t* m = obs + (int64_t)b * NH_OBS_SIZE + NH_MSG_OFF;
+    int c0 = (int)nh_obs_float(m[t]), c1 = (int)nh_obs_float(m[t + 1]), c2 = (int)nh_obs_float(m[t + 2]);
     if (c0 == 0 || c1 == 0 || c2 == 0) {
         ids[i] = -1.0f;
-        return;
+        continue;
     }
     ids[i] = (float)nh_msg_hash(nh_msg_lc(c0), nh_msg_lc(c1), nh_msg_lc(c2));
+    }
 }
 // normalized-sum bag: block per sample, one warp = NH_MSG_HID lanes (lane d
 // owns output dim d). Each trigram is one coalesced read of msg_w[id]; sum
@@ -1156,44 +1302,144 @@ __global__ void nh_msg_bwd_kernel(
         nh_fxp_atomic_add(&dmsg_acc[(int64_t)(int)mi[t] * NH_MSG_HID + d], g);
 }
 
+
+/* NH_MSG_GEMM: message-table grad as one GEMM, dW = C^T G' with C[b][v] = occurrences of trigram v in sample b and
+   G'[b] = dout[b] / sqrt(count_b + 1). 1 = on, 2 = fixed-point scatter stays live, GEMM result compared (MSG_CHECK). */
+static int nh_msg_gemm_mode() { static int m = getenv("NH_MSG_GEMM") ? atoi(getenv("NH_MSG_GEMM")) : 1; return m; }
+static precision_t *g_msg_C = NULL, *g_msg_G = NULL, *g_msg_sc = NULL, *g_msg_ref = NULL, *g_msg_refcopy = NULL; static int g_msg_B = 0;
+__device__ float g_msg_stats[4];
+static void nh_msg_gemm_init(int B) { /* outside capture */
+    if (!nh_msg_gemm_mode() || g_msg_C) return;
+    assert(cudaMalloc(&g_msg_C, (size_t)B * NH_MSG_VOCAB * sizeof(precision_t)) == cudaSuccess);
+    assert(cudaMalloc(&g_msg_G, (size_t)B * NH_MSG_HID * sizeof(precision_t)) == cudaSuccess);
+    assert(cudaMalloc(&g_msg_sc, (size_t)NH_MSG_VOCAB * NH_MSG_HID * sizeof(precision_t)) == cudaSuccess);
+    assert(cudaMalloc(&g_msg_refcopy, (size_t)NH_MSG_VOCAB * NH_MSG_HID * sizeof(precision_t)) == cudaSuccess); g_msg_B = B;
+}
+__global__ void nh_msg_counts_kernel(precision_t* __restrict__ C, precision_t* __restrict__ G, const precision_t* __restrict__ grad_concat,
+        const float* __restrict__ ids, int B) {
+    static_assert(NH_MSG_LEN <= NH_MSG_HID && NH_MSG_VOCAB % 4 == 0, "one id per thread, four counts per store");
+    int b = blockIdx.x, d = threadIdx.x;
+    const float* mi = ids + (int64_t)b * NH_MSG_LEN;
+    __shared__ int cnt[NH_MSG_VOCAB], count;
+    for (int i = d; i < NH_MSG_VOCAB; i += blockDim.x) cnt[i] = 0;
+    if (d == 0) count = NH_MSG_LEN;
+    __syncthreads();
+    int id = d < NH_MSG_LEN ? (int)mi[d] : 0;
+    if (d < NH_MSG_LEN && id < 0) atomicMin(&count, d); /* the first terminator, as the serial scan found it */
+    __syncthreads();
+    int c = count;
+    G[(int64_t)b * NH_MSG_HID + d] = from_float(to_float(grad_concat[(int64_t)b * NH_CONCAT + NH_MSG_CONCAT_OFF + d]) * rsqrtf((float)c + 1.0f));
+    if (d < c) atomicAdd(&cnt[id], 1);
+    __syncthreads();
+    for (int i = 4 * d; i < NH_MSG_VOCAB; i += 4 * blockDim.x) {
+        precision_t v[4] = {from_float((float)cnt[i]), from_float((float)cnt[i + 1]), from_float((float)cnt[i + 2]), from_float((float)cnt[i + 3])};
+        if (sizeof(precision_t) == 2) *(uint2*)(C + (int64_t)b * NH_MSG_VOCAB + i) = *(const uint2*)v;
+        else for (int k = 0; k < 4; k++) C[(int64_t)b * NH_MSG_VOCAB + i + k] = v[k];
+    }
+}
+__global__ void nh_msg_compare_kernel(const precision_t* __restrict__ ref, const precision_t* __restrict__ got, int n) {
+    float s2 = 0, d2 = 0, mr = 0, md = 0;
+    for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += gridDim.x * blockDim.x) {
+        float a = to_float(ref[i]), b = to_float(got[i]); s2 += a * a; d2 += (a - b) * (a - b); mr = fmaxf(mr, fabsf(a)); md = fmaxf(md, fabsf(a - b));
+    }
+    atomicAdd(&g_msg_stats[0], s2); atomicAdd(&g_msg_stats[1], d2); atomicMax((int*)&g_msg_stats[2], __float_as_int(mr)); atomicMax((int*)&g_msg_stats[3], __float_as_int(md));
+}
+void nethack_msg_report(long epoch) {
+    if (nh_msg_gemm_mode() != 2) return;
+    float st[4], z[4] = {}; cudaDeviceSynchronize(); cudaMemcpyFromSymbol(st, g_msg_stats, sizeof st); cudaMemcpyToSymbol(g_msg_stats, z, sizeof z);
+    fprintf(stderr, "MSG_CHECK epoch=%ld rel_l2 %.2e max_diff/max_ref %.2e\n", epoch, sqrtf(st[1] / fmaxf(st[0], 1e-30f)), st[3] / fmaxf(st[2], 1e-30f));
+    if (getenv("NH_MSG_DUMP") && epoch == 3) {
+        FILE* f = fopen(getenv("NH_MSG_DUMP"), "wb"); size_t vh = (size_t)NH_MSG_VOCAB * NH_MSG_HID;
+        std::vector<precision_t> h((size_t)g_msg_B * NH_MSG_VOCAB);
+        cudaMemcpy(h.data(), g_msg_sc, vh * 2, cudaMemcpyDeviceToHost); fwrite(h.data(), 2, vh, f);
+        cudaMemcpy(h.data(), g_msg_refcopy, vh * 2, cudaMemcpyDeviceToHost); fwrite(h.data(), 2, vh, f);
+        cudaMemcpy(h.data(), g_msg_C, (size_t)g_msg_B * NH_MSG_VOCAB * 2, cudaMemcpyDeviceToHost); fwrite(h.data(), 2, (size_t)g_msg_B * NH_MSG_VOCAB, f);
+        cudaMemcpy(h.data(), g_msg_G, (size_t)g_msg_B * NH_MSG_HID * 2, cudaMemcpyDeviceToHost); fwrite(h.data(), 2, (size_t)g_msg_B * NH_MSG_HID, f);
+        fclose(f);
+    }
+}
+static int nh_msg_grad_shards() {
+    static int shards = getenv("NH_MSG_SHARDS") ? atoi(getenv("NH_MSG_SHARDS")) : 1;
+    assert(shards >= 1 && shards <= 16 && (shards & (shards - 1)) == 0);
+    return shards;
+}
+
+__global__ void nh_msg_bwd_shards_kernel(
+    long long* __restrict__ acc, const precision_t* __restrict__ grad_concat,
+    const float* __restrict__ ids, int B, int shards) {
+    int b = blockIdx.x;
+    if (b >= B) return;
+    int d = threadIdx.x;
+    const float* mi = ids + (int64_t)b * NH_MSG_LEN;
+    int count = 0;
+    for (int t = 0; t < NH_MSG_LEN; t++) {
+        if ((int)mi[t] < 0) break;
+        count++;
+    }
+    float g = to_float(grad_concat[(int64_t)b * NH_CONCAT + NH_MSG_CONCAT_OFF + d])
+        * rsqrtf((float)count + 1.0f);
+    if (g == 0.0f) return;
+    long long q = __float2ll_rn(g * g_nh_fxp);
+    int64_t base = (int64_t)(b & (shards - 1)) * NH_MSG_VOCAB * NH_MSG_HID;
+    for (int t = 0; t < count; t++)
+        atomicAdd((unsigned long long*)&acc[base + (int64_t)(int)mi[t] * NH_MSG_HID + d],
+            (unsigned long long)q);
+}
+
+__global__ void nh_msg_reduce_shards_kernel(precision_t* __restrict__ out,
+        const long long* __restrict__ acc, int shards) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    const int n = NH_MSG_VOCAB * NH_MSG_HID;
+    if (i >= n) return;
+    unsigned long long sum = 0;
+    for (int s = 0; s < shards; s++) sum += (unsigned long long)acc[(int64_t)s * n + i];
+    out[i] = from_float(nh_fxp_to_float((long long)sum));
+}
+
 // spell-key forward: per slot, build the 36-dim input [e_eff(book glyph) |
 // known, lev/7, fail/100, know/20000], key = spk_w . input. Saves inputs +
 // glyph ids for the backward; empty slot -> zero input -> zero key.
 __global__ void nh_spkey_kernel(precision_t* __restrict__ keys,
     precision_t* __restrict__ sp_in, float* __restrict__ sp_idx,
     const precision_t* __restrict__ spk_w, const precision_t* __restrict__ e_eff,
-    const precision_t* __restrict__ obs, int B) {
-    // thread per (b, slot, key row): rebuilds the float input (cached loads),
-    // computes one matvec row in the original MAC order -> bit-identical.
-    int t = blockIdx.x * blockDim.x + threadIdx.x;
-    if (t >= B * NH_SPELL_SLOTS * NH_SPKEY) return;
+    const nh_obs_t* __restrict__ obs, int B) {
+    // thread per (b, slot, key row); the slot's 16 rows build its input once in shared memory, then each row
+    // runs the original MAC order -> bit-identical.
+    static_assert(NH_SPKEY == 16 && NH_EMBED_DIM == 2 * NH_SPKEY && BLOCK_SIZE % NH_SPKEY == 0, "one half-warp per slot");
+    __shared__ float s_w[NH_SPKEY * NH_SPIN], s_in[BLOCK_SIZE / NH_SPKEY][NH_SPIN];
+    for (int i = threadIdx.x; i < NH_SPKEY * NH_SPIN; i += blockDim.x) s_w[i] = to_float(spk_w[i]);
+    __syncthreads();
+    float* in = s_in[threadIdx.x / NH_SPKEY];
+    for (int t = blockIdx.x * blockDim.x + threadIdx.x; t < B * NH_SPELL_SLOTS * NH_SPKEY; t += gridDim.x * blockDim.x) {
     int r = t % NH_SPKEY;
     int bs = t / NH_SPKEY;
     int b = bs / NH_SPELL_SLOTS, s = bs % NH_SPELL_SLOTS;
-    const precision_t* src = obs + (int64_t)b * NH_OBS_SIZE + NH_BL_OFF
+    const nh_obs_t* src = obs + (int64_t)b * NH_OBS_SIZE + NH_BL_OFF
                            + 4 * (NH_BL_RAW + NH_EXTRA_SHOP + 2 + 1 + 4 * s);
-    int id = (int)to_float(src[0]) | ((int)to_float(src[1]) << 8);
+    int id = (int)nh_obs_float(src[0]) | ((int)nh_obs_float(src[1]) << 8);
     int g = id > 0 ? min(id + 1906, NH_GLYPH_VOCAB - 1) : -1;
-    float in[NH_SPIN];
-    for (int d = 0; d < NH_EMBED_DIM; d++)
-        in[d] = g >= 0 ? to_float(e_eff[(int64_t)g * NH_EMBED_DIM + d]) : 0.0f;
-    int lev = (int)to_float(src[4]) | ((int)to_float(src[5]) << 8);
-    int fail = (int)to_float(src[8]) | ((int)to_float(src[9]) << 8);
-    int know = (int)to_float(src[12]) | ((int)to_float(src[13]) << 8)
-             | ((int)to_float(src[14]) << 16);
-    in[NH_EMBED_DIM + 0] = id > 0 ? 1.0f : 0.0f;
-    in[NH_EMBED_DIM + 1] = fminf((float)lev * 0.142857f, 1.0f);
-    in[NH_EMBED_DIM + 2] = fminf((float)fail * 0.01f, 1.0f);
-    in[NH_EMBED_DIM + 3] = fminf((float)know * 0.00005f, 1.0f);
+    __syncwarp();
+    in[2 * r] = g >= 0 ? to_float(e_eff[(int64_t)g * NH_EMBED_DIM + 2 * r]) : 0.0f;
+    in[2 * r + 1] = g >= 0 ? to_float(e_eff[(int64_t)g * NH_EMBED_DIM + 2 * r + 1]) : 0.0f;
     if (r == 0) {
+        int lev = (int)nh_obs_float(src[4]) | ((int)nh_obs_float(src[5]) << 8);
+        int fail = (int)nh_obs_float(src[8]) | ((int)nh_obs_float(src[9]) << 8);
+        int know = (int)nh_obs_float(src[12]) | ((int)nh_obs_float(src[13]) << 8)
+                 | ((int)nh_obs_float(src[14]) << 16);
+        in[NH_EMBED_DIM + 0] = id > 0 ? 1.0f : 0.0f;
+        in[NH_EMBED_DIM + 1] = fminf((float)lev * 0.142857f, 1.0f);
+        in[NH_EMBED_DIM + 2] = fminf((float)fail * 0.01f, 1.0f);
+        in[NH_EMBED_DIM + 3] = fminf((float)know * 0.00005f, 1.0f);
         sp_idx[(int64_t)bs] = (float)g;
-        precision_t* inb = sp_in + (int64_t)bs * NH_SPIN;
-        for (int c = 0; c < NH_SPIN; c++) inb[c] = from_float(in[c]);
     }
+    __syncwarp();
+    precision_t* inb = sp_in + (int64_t)bs * NH_SPIN;
+    for (int c = r; c < NH_SPIN; c += NH_SPKEY) inb[c] = from_float(in[c]);
     float acc = 0.0f;
     for (int c = 0; c < NH_SPIN; c++)
-        acc += to_float(spk_w[r * NH_SPIN + c]) * in[c];
+        acc += s_w[r * NH_SPIN + c] * in[c];
     keys[(int64_t)bs * NH_SPKEY + r] = from_float(fmaxf(acc, 0.0f));
+    }
 }
 
 // inventory-style pool: project each relu'd slot rep, max over slots, bias,
@@ -1227,16 +1473,16 @@ __global__ void nh_sppool_kernel(precision_t* __restrict__ concat,
 // exact doorstep scalars (all in [0,1]; no spells -> minfail 1, maxlev 0,
 // n 0, minret 1).
 __global__ void nh_sp_doorstep_kernel(precision_t* __restrict__ concat,
-    const precision_t* __restrict__ obs, int B) {
+    const nh_obs_t* __restrict__ obs, int B) {
     int t = blockIdx.x * blockDim.x + threadIdx.x;
     if (t >= B * 4) return;
     int b = t / 4, d = 2 * NH_SPM + t % 4;
     float v;
     {
-        const precision_t* ex = obs + (int64_t)b * NH_OBS_SIZE + NH_BL_OFF + NH_BL_RAW * 4;
+        const nh_obs_t* ex = obs + (int64_t)b * NH_OBS_SIZE + NH_BL_OFF + NH_BL_RAW * 4;
         int mf = 100, ml = 0, n = 0, mr = 20000;
         for (int s = 0; s < NH_SPELL_SLOTS; s++) {
-            const precision_t* q = ex + 4 * (NH_EXTRA_SHOP + 2 + 1 + 4 * s);
+            const nh_obs_t* q = ex + 4 * (NH_EXTRA_SHOP + 2 + 1 + 4 * s);
             int sid = nh_bl_read_i32(q);
             if (sid <= 0) continue;
             n++;
@@ -1336,8 +1582,7 @@ __global__ void nh_concat_kernel(
     const precision_t* __restrict__ glb, const precision_t* __restrict__ inv,
     const precision_t* __restrict__ bl_out, const precision_t* __restrict__ bl_feats,
     const precision_t* __restrict__ msg, int B) {
-    int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    if (idx >= B * NH_CONCAT) return;
+    for (int idx = blockIdx.x * blockDim.x + threadIdx.x; idx < B * NH_CONCAT; idx += gridDim.x * blockDim.x) {
     int b = idx / NH_CONCAT, c = idx % NH_CONCAT;
     precision_t val;
     if (c < NH_LOC_HID)
@@ -1353,8 +1598,52 @@ __global__ void nh_concat_kernel(
     else if (c < NH_SPELL_CONCAT_OFF)
         val = msg[(int64_t)b * NH_MSG_HID + (c - NH_MSG_CONCAT_OFF)];
     else
-        return; // spell slice: nh_spell_gather_kernel fills it afterwards
+        continue; // spell slice: nh_spell_gather_kernel fills it afterwards
     out[idx] = val;
+    }
+}
+
+// NH_GLUE_FAST: same outputs as nh_concat_kernel / nh_msg_pool_kernel. Concat: two columns per thread over the copied prefix only.
+static bool nh_glue_fast() { static int m = getenv("NH_GLUE_FAST") ? atoi(getenv("NH_GLUE_FAST")) : 1; return m; }
+struct alignas(2 * sizeof(precision_t)) nh_p2 { precision_t x, y; };
+static_assert(NH_LOC_HID % 2 == 0 && NH_GLB_HID % 2 == 0 && NH_INVP_DIM % 2 == 0 && NH_INV_POOL % 2 == 0 && NH_BL_HID % 2 == 0
+    && NH_BL_FEAT % 2 == 0 && NH_MSG_HID % 2 == 0 && NH_CONCAT % 2 == 0 && NH_MSG_CONCAT_OFF % 2 == 0, "nh_concat2 pairs");
+__global__ void nh_concat2_kernel(
+    precision_t* __restrict__ out, const precision_t* __restrict__ loc,
+    const precision_t* __restrict__ glb, const precision_t* __restrict__ inv,
+    const precision_t* __restrict__ bl_out, const precision_t* __restrict__ bl_feats,
+    const precision_t* __restrict__ msg, int B) {
+    constexpr int NP = NH_SPELL_CONCAT_OFF / 2, C1 = NH_LOC_HID, C2 = C1 + NH_GLB_HID, C3 = C2 + NH_INVP_DIM, C4 = C3 + NH_BL_HID;
+    for (int64_t idx = (int64_t)blockIdx.x * blockDim.x + threadIdx.x; idx < (int64_t)B * NP; idx += (int64_t)gridDim.x * blockDim.x) {
+        int b = (int)(idx / NP), c = (int)(idx % NP) * 2;
+        const precision_t* s = c < C1 ? loc + (int64_t)b * NH_LOC_HID + c
+            : c < C2 ? glb + (int64_t)b * NH_GLB_HID + c - C1
+            : c < C3 ? inv + (int64_t)b * NH_INV_POOL + c - C2
+            : c < C4 ? bl_out + (int64_t)b * NH_BL_HID + c - C3
+            : c < NH_MSG_CONCAT_OFF ? bl_feats + (int64_t)b * NH_BL_FEAT + c - C4
+            : msg + (int64_t)b * NH_MSG_HID + c - NH_MSG_CONCAT_OFF;
+        *(nh_p2*)(out + (int64_t)b * NH_CONCAT + c) = *(const nh_p2*)s;
+    }
+}
+// message bag with the ids staged in smem and 8 row loads in flight; adds in the same order as nh_msg_pool_kernel
+__global__ void nh_msg_pool2_kernel(
+    precision_t* __restrict__ out, const precision_t* __restrict__ msg_w,
+    const float* __restrict__ ids, int B) {
+    __shared__ int sid[NH_MSG_LEN]; __shared__ int scount;
+    int b = blockIdx.x, d = threadIdx.x;
+    if (d == 0) scount = NH_MSG_LEN;
+    for (int i = d; i < NH_MSG_LEN; i += blockDim.x) sid[i] = (int)ids[(int64_t)b * NH_MSG_LEN + i];
+    __syncthreads();
+    for (int i = d; i < NH_MSG_LEN; i += blockDim.x) if (sid[i] < 0) atomicMin(&scount, i);
+    __syncthreads();
+    int count = scount, t = 0; float acc = 0.0f;
+    for (; t + 8 <= count; t += 8) {
+        float v[8];
+        for (int u = 0; u < 8; u++) v[u] = to_float(msg_w[(int64_t)sid[t + u] * NH_MSG_HID + d]);
+        for (int u = 0; u < 8; u++) acc += v[u];
+    }
+    for (; t < count; t++) acc += to_float(msg_w[(int64_t)sid[t] * NH_MSG_HID + d]);
+    out[(int64_t)b * NH_MSG_HID + d] = from_float(acc * rsqrtf((float)count + 1.0f));
 }
 
 // Copy a per-sample slice [offset, offset+n) of a (B, stride) tensor into (B, n).
@@ -1369,38 +1658,38 @@ __global__ void nh_slice_kernel(
 // inventory entity branch
 
 __global__ void nh_inv_decode_kernel(
-    float* __restrict__ idx, const precision_t* __restrict__ obs, int B, int off) {
-    int t = blockIdx.x * blockDim.x + threadIdx.x;
-    if (t >= B * NH_INV) return;
+    float* __restrict__ idx, const nh_obs_t* __restrict__ obs, int B, int off) {
+    for (int t = blockIdx.x * blockDim.x + threadIdx.x; t < B * NH_INV; t += gridDim.x * blockDim.x) {
     int b = t / NH_INV, s = t % NH_INV;
-    const precision_t* src = obs + (int64_t)b * NH_OBS_SIZE + off + 2 * s;
-    int g = (int)to_float(src[0]) | ((int)to_float(src[1]) << 8);
+    const nh_obs_t* src = obs + (int64_t)b * NH_OBS_SIZE + off + 2 * s;
+    int g = (int)nh_obs_float(src[0]) | ((int)nh_obs_float(src[1]) << 8);
     idx[t] = (float)max(0, min(g, NH_GLYPH_VOCAB - 1));
+    }
 }
 
 // T_inv[g,k] = dot(E[g,:], inv1_w[k,:]) — 5977x16, sequential inner loop
 __global__ void nh_inv_table_kernel(precision_t* __restrict__ T,
     const precision_t* __restrict__ E, const precision_t* __restrict__ w1) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= NH_GLYPH_VOCAB * NH_INV_HID) return;
+    for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < NH_GLYPH_VOCAB * NH_INV_HID; i += gridDim.x * blockDim.x) {
     int g = i / NH_INV_HID, k = i % NH_INV_HID;
     float acc = 0.0f;
     for (int d = 0; d < NH_EMBED_DIM; d++)
         acc += to_float(E[g * NH_EMBED_DIM + d]) * to_float(w1[k * NH_EMBED_DIM + d]);
     T[i] = from_float(acc);
+    }
 }
 
 // Expand the 8 gated int8 state fields into NH_SFEAT normalized features.
 // Sentinels stay honest: unknown spe contributes (0 known-bit, 0 value).
 __global__ void nh_inv_sfeat_kernel(precision_t* __restrict__ out,
-    const precision_t* __restrict__ obs, int B) {
+    const nh_obs_t* __restrict__ obs, int B) {
     int t = blockIdx.x * blockDim.x + threadIdx.x;
     if (t >= B * NH_INV) return;
     int b = t / NH_INV, s = t % NH_INV;
-    const precision_t* src = obs + (int64_t)b * NH_OBS_SIZE + NH_INVST_OFF + s * NH_ST_RAW;
+    const nh_obs_t* src = obs + (int64_t)b * NH_OBS_SIZE + NH_INVST_OFF + s * NH_ST_RAW;
     int st[NH_ST_RAW];
     for (int j = 0; j < NH_ST_RAW; j++) {
-        int v = (int)to_float(src[j]);
+        int v = (int)nh_obs_float(src[j]);
         st[j] = v >= 128 ? v - 256 : v; // bytes -> int8
     }
     precision_t* f = out + (int64_t)t * NH_SFEAT;
@@ -1418,12 +1707,16 @@ __global__ void nh_inv_sfeat_kernel(precision_t* __restrict__ out,
     f[16] = from_float((float)st[6]);
     // armor slot category one-hot (suit/shield/helm/gloves/boots/cloak/shirt)
     // from the slot glyph via the engine's baked otyp->ARM_* table
-    const precision_t* gsrc = obs + (int64_t)b * NH_OBS_SIZE + NH_INV_OFF + 2 * s;
-    int g = (int)to_float(gsrc[0]) + ((int)to_float(gsrc[1]) << 8);
+    const nh_obs_t* gsrc = obs + (int64_t)b * NH_OBS_SIZE + NH_INV_OFF + 2 * s;
+    int g = (int)nh_obs_float(gsrc[0]) + ((int)nh_obs_float(gsrc[1]) << 8);
     int ot = g - NH_GLYPH_OBJ_OFF;
     int cat = (ot >= 0 && ot < NH_NUM_OBJECTS) ? nh_obj_armcat_dev[ot] : -1;
     for (int c = 0; c < 7; c++)
         f[17 + c] = from_float(cat == c ? 1.0f : 0.0f);
+}
+
+static void nh_sfeat_launch(precision_t* out, const nh_obs_t* obs, int B, cudaStream_t stream) {
+    nh_inv_sfeat_kernel<<<grid_size(B * NH_INV), BLOCK_SIZE, 0, stream>>>(out, obs, B);
 }
 
 __global__ void nh_inv_gather_kernel(precision_t* __restrict__ out,
@@ -1431,8 +1724,7 @@ __global__ void nh_inv_gather_kernel(precision_t* __restrict__ out,
     const precision_t* __restrict__ ws, const precision_t* __restrict__ sfeat,
     const float* __restrict__ idx, const precision_t* __restrict__ Tt,
     const float* __restrict__ idxt, int B) {
-    int t = blockIdx.x * blockDim.x + threadIdx.x;
-    if (t >= B * NH_INV_FLAT) return;
+    for (int t = blockIdx.x * blockDim.x + threadIdx.x; t < B * NH_INV_FLAT; t += gridDim.x * blockDim.x) {
     int b = t / NH_INV_FLAT, r = t % NH_INV_FLAT;
     int s = r / NH_INV_HID, k = r % NH_INV_HID;
     int g = (int)idx[b * NH_INV + s];
@@ -1445,6 +1737,7 @@ __global__ void nh_inv_gather_kernel(precision_t* __restrict__ out,
     for (int j = 0; j < NH_SFEAT; j++)
         v += to_float(ws[k * NH_SFEAT + j]) * to_float(f[j]);
     out[t] = from_float(v > 0.0f ? v : 0.0f);
+    }
 }
 
 // Pooled inventory summary for the trunk: per-slot 32 -> 128 with the
@@ -1507,7 +1800,7 @@ __global__ void nh_inv_max_bwd_kernel(precision_t* __restrict__ inv_grad,
                 nh_fxp_atomic_add(&dss[m * NH_INV_HID + k], dt);
             float dw = g * to_float(inv_out[(int64_t)b * NH_INV_FLAT + m * NH_INV_HID + k]);
             if (dw != 0.0f)
-                dw2s[o * NH_INV_HID + k] = (long long)__float2ll_rn(dw * NH_FXP);
+                dw2s[o * NH_INV_HID + k] = (long long)__float2ll_rn(dw * g_nh_fxp);
         }
     }
     __syncthreads();
@@ -1538,6 +1831,18 @@ __global__ void nh_add_inplace_kernel(precision_t* __restrict__ dst,
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) dst[i] = from_float(to_float(dst[i]) + to_float(src[i]));
 }
+/* the four post-join embed-grad adds (inv GEMM, true GEMM, dE_i, dE_s) in one pass, same order and roundings */
+__global__ void nh_dE_flush_kernel(precision_t* __restrict__ e, const precision_t* __restrict__ t1, const precision_t* __restrict__ t2,
+    const long long* __restrict__ di, const long long* __restrict__ ds, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    float v = to_float(e[i]);
+    v = to_float(from_float(v + to_float(t1[i])));
+    v = to_float(from_float(v + to_float(t2[i])));
+    v = to_float(from_float(v + to_float(from_float(nh_fxp_to_float(di[i])))));
+    e[i] = from_float(v + to_float(from_float(nh_fxp_to_float(ds[i]))));
+}
+static precision_t* g_nh_dEt2 = NULL;
 
 // Fused relu backward + bias grad: masks grad in place against out and
 // accumulates the per-column sum into fixed-point bias_acc. Launch via
@@ -1597,6 +1902,79 @@ static inline int nh_colsum_grid(int64_t total, int dim) {
     if (g > 1024) g = 1024;
     while ((g * BLOCK_SIZE) % dim) g++;
     return (int)g;
+}
+
+#include "ent_bwd_fused.cuh"
+#include "ent_pack.cuh"
+#ifdef NH_NOPASS
+#define NH_INV_NOPASS 7
+#else
+#define NH_INV_NOPASS 0
+#endif
+#include "inv_fused.cuh"
+static int nh_ptr_fused_mode();
+#include "inv_wide.cuh"
+#include "tok_table.cuh"
+__device__ long long g_nh_dup_acc[4096];
+
+template<int N, int PAD, int OFF, int DIM>
+static void nh_entity_pool_backward(precision_t* dv, const precision_t* gc,
+        const float* am, const float* gid, const precision_t* out,
+        long long* bias, float eps, int B, cudaStream_t stream) {
+    int64_t total = (int64_t)B * N * DIM;
+    int bias_grid = nh_colsum_grid(total, DIM);
+    nh_min_dv_kernel<<<grid_size(total), BLOCK_SIZE, 0, stream>>>(
+        dv, gc, am, gid, eps, N, PAD, OFF, B);
+    static int skip = getenv("NH_PROBE_SKIP_RBB") ? atoi(getenv("NH_PROBE_SKIP_RBB")) : 0;
+    if (skip) return;
+    NH_ENT_LAST_BWD<<<bias_grid, BLOCK_SIZE, DIM * sizeof(long long), stream>>>(
+        dv, out, bias, total, DIM);
+    static int dup = getenv("NH_PROBE_DUP_RBB") ? atoi(getenv("NH_PROBE_DUP_RBB")) : 0;
+    static long long* dup_acc = NULL; if (dup && !dup_acc) assert(cudaGetSymbolAddress((void**)&dup_acc, g_nh_dup_acc) == cudaSuccess);
+    if (dup) NH_ENT_LAST_BWD<<<bias_grid, BLOCK_SIZE, DIM * sizeof(long long), stream>>>(dv, out, dup_acc, total, DIM);
+}
+
+static void nh_relu_bias_backward(precision_t* grad, const precision_t* out,
+    long long* bias_acc, int64_t total, int dim, cudaStream_t stream) {
+    static int skip = getenv("NH_PROBE_SKIP_RBB") ? atoi(getenv("NH_PROBE_SKIP_RBB")) : 0; /* timing bound only: wrong gradients */
+    if (skip) return;
+    static int dup = getenv("NH_PROBE_DUP_RBB") ? atoi(getenv("NH_PROBE_DUP_RBB")) : 0; /* exact price: the mask is idempotent, the extra sums go to scratch */
+    static long long* dup_acc = NULL; if (dup && !dup_acc) assert(cudaGetSymbolAddress((void**)&dup_acc, g_nh_dup_acc) == cudaSuccess);
+    if (dup) { assert(dim <= 4096); nh_relu_bias_bwd_kernel<<<nh_colsum_grid(total, dim), BLOCK_SIZE, dim * sizeof(long long), stream>>>(grad, out, dup_acc, total, dim); }
+    nh_relu_bias_bwd_kernel<<<nh_colsum_grid(total, dim), BLOCK_SIZE, dim * sizeof(long long), stream>>>(
+        grad, out, bias_acc, total, dim);
+}
+
+// NH_SLICE_RB: nh_slice_kernel + nh_relu_bias_bwd_kernel in one pass (same grid and accumulation order: identical outputs)
+__global__ void nh_slice_relu_bias_bwd_kernel(precision_t* __restrict__ grad, const precision_t* __restrict__ src, int off,
+    const precision_t* __restrict__ out, long long* __restrict__ bias_acc, int64_t total, int dim) {
+    extern __shared__ long long sdata[];
+    for (int j = threadIdx.x; j < dim; j += blockDim.x) sdata[j] = 0;
+    __syncthreads();
+    int64_t i0 = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    int64_t stride = (int64_t)gridDim.x * blockDim.x;
+    float acc = 0.0f;
+    for (int64_t i = i0; i < total; i += stride) {
+        float g = to_float(out[i]) > 0.0f ? to_float(src[(i / dim) * NH_CONCAT + off + i % dim]) : 0.0f;
+        grad[i] = from_float(g);
+        acc += g;
+    }
+    if (acc != 0.0f) nh_fxp_atomic_add(&sdata[(int)(i0 % dim)], acc);
+    __syncthreads();
+    for (int j = threadIdx.x; j < dim; j += blockDim.x)
+        if (sdata[j] != 0) atomicAdd((unsigned long long*)&bias_acc[j], (unsigned long long)sdata[j]);
+}
+static void nh_slice_relu_bias_backward(precision_t* grad, const precision_t* grad_concat, int off, const precision_t* out,
+    long long* bias_acc, int B, int dim, cudaStream_t stream) {
+    static int on = getenv("NH_SLICE_RB") ? atoi(getenv("NH_SLICE_RB")) : 1;
+    static int probe = getenv("NH_PROBE_SKIP_RBB") || getenv("NH_PROBE_DUP_RBB");
+    if (!on || probe) {
+        nh_slice_kernel<<<grid_size(B * dim), BLOCK_SIZE, 0, stream>>>(grad, grad_concat, B, NH_CONCAT, off, dim);
+        nh_relu_bias_backward(grad, out, bias_acc, (int64_t)B * dim, dim, stream);
+        return;
+    }
+    nh_slice_relu_bias_bwd_kernel<<<nh_colsum_grid((int64_t)B * dim, dim), BLOCK_SIZE, dim * sizeof(long long), stream>>>(
+        grad, grad_concat, off, out, bias_acc, (int64_t)B * dim, dim);
 }
 
 // Cast the packed fixed-point bias accumulators to their grad tensors in one launch.
@@ -1687,7 +2065,7 @@ __global__ void nh_dE_scatter_kernel(
          t += (int64_t)gridDim.x * blockDim.x) {
         float v = to_float(dvec[t]);
         if (v == 0.0f) continue;
-        unsigned long long q = (unsigned long long)(long long)__float2ll_rn(v * NH_FXP);
+        unsigned long long q = (unsigned long long)(long long)__float2ll_rn(v * g_nh_fxp);
         if (q == 0) continue;
         int d = t % NH_EMBED_DIM;
         int g = (int)gidx[t / NH_EMBED_DIM];
@@ -1722,7 +2100,7 @@ __global__ void nh_dT_patch_scatter_kernel(
          t += (int64_t)gridDim.x * blockDim.x) {
         float g = to_float(dt16[t]);
         if (g == 0.0f) continue;
-        unsigned long long q = (unsigned long long)(long long)__float2ll_rn(g * NH_FXP);
+        unsigned long long q = (unsigned long long)(long long)__float2ll_rn(g * g_nh_fxp);
         if (q == 0) continue;
         int k = t % NH_P1;
         int tk = (t / NH_P1) % NH_TOK;
@@ -1788,36 +2166,6 @@ __global__ void nh_count_pad_kernel(int* __restrict__ counts, int pad, int B) {
         counts[pad] += NH_PAD_PER_SAMPLE * B;
 }
 
-// identity embeddings: indices recovered from the one-hot obs block (align
-// from blstats), table rows copied raw into the concat tail (bl-feats idiom)
-__global__ void nh_idemb_kernel(precision_t* __restrict__ concat,
-    float* __restrict__ idx_out, const precision_t* __restrict__ obs,
-    const precision_t* __restrict__ role_w, const precision_t* __restrict__ race_w,
-    const precision_t* __restrict__ gend_w, const precision_t* __restrict__ algn_w, int B) {
-    int b = blockIdx.x * blockDim.x + threadIdx.x;
-    if (b >= B) return;
-    const precision_t* bl = obs + (int64_t)b * NH_OBS_SIZE + NH_BL_OFF;
-    const precision_t* ex = bl + 4 * NH_BL_RAW;
-    int r = 0, rc = 0, g = 0;
-    for (int i = 0; i < 13; i++) if (nh_bl_read_i32(ex + 4 * (NH_EX_ROLEOH + i))) r = i;
-    for (int i = 0; i < 5; i++) if (nh_bl_read_i32(ex + 4 * (NH_EX_ROLEOH + 13 + i))) rc = i;
-    for (int i = 0; i < 2; i++) if (nh_bl_read_i32(ex + 4 * (NH_EX_ROLEOH + 18 + i))) g = i;
-    int al = 1 - nh_bl_read_i32(bl + 4 * 26); // align: lawful 1, neutral 0, chaotic -1
-    al = al < 0 ? 0 : al > 2 ? 2 : al;
-    idx_out[b * 4 + 0] = (float)r;
-    idx_out[b * 4 + 1] = (float)rc;
-    idx_out[b * 4 + 2] = (float)g;
-    idx_out[b * 4 + 3] = (float)al;
-    precision_t* c = concat + (int64_t)b * NH_CONCAT + NH_IDE_CONCAT_OFF;
-    for (int d = 0; d < NH_IDE_ROLE; d++) c[d] = role_w[r * NH_IDE_ROLE + d];
-    c += NH_IDE_ROLE;
-    for (int d = 0; d < NH_IDE_RACE; d++) c[d] = race_w[rc * NH_IDE_RACE + d];
-    c += NH_IDE_RACE;
-    for (int d = 0; d < NH_IDE_GEND; d++) c[d] = gend_w[g * NH_IDE_GEND + d];
-    c += NH_IDE_GEND;
-    for (int d = 0; d < NH_IDE_ALGN; d++) c[d] = algn_w[al * NH_IDE_ALGN + d];
-}
-
 // table grads: one thread per (row, dim), fixed batch loop -- deterministic
 __global__ void nh_idemb_grad_kernel(precision_t* __restrict__ role_g,
     precision_t* __restrict__ race_g, precision_t* __restrict__ gend_g,
@@ -1843,6 +2191,16 @@ __global__ void nh_idemb_grad_kernel(precision_t* __restrict__ role_g,
     out[row * wdt + d] = from_float(acc);
 }
 
+#include "embedding_reduce.cuh"
+
+// Grid narrowing for the rollout forward's elementwise kernels (PUF_NARROW_BLOCKS caps the grid; 0 = unchanged; never in training).
+static inline int nh_narrow_grid(int blocks, bool training) {
+    static thread_local int cap = -1;
+    if (cap < 0) cap = getenv("PUF_NARROW_BLOCKS") ? atoi(getenv("PUF_NARROW_BLOCKS")) : 0;
+    return (!training && cap > 0 && blocks > cap) ? cap : blocks;
+}
+
+
 // encoder structs
 
 struct NethackEncoderWeights {
@@ -1865,6 +2223,7 @@ struct NethackEncoderWeights {
 };
 
 struct NethackEncoderActivations {
+    bool training;
     Float glyph_idx, crop_glyph; // decoded grid + crop glyph ids
     Prec e_eff; // materialized E_res + E_kind + E_sub
     Prec x_local; // crop embeds (grad aliases it)
@@ -1949,43 +2308,697 @@ static NethackEncoderActivations* nh_enc_last = NULL;
 static Prec* nh_ptr_keygrad = NULL; // train decoder's (B_TT, NH_INV_FLAT)
 static Prec* nh_ptr_spkeygrad = NULL; // train decoder's spell-key grads (B_TT, 8*NH_SPKEY)
 
+static bool nh_cache_tables_enabled = getenv("PUF_CACHE_TABLES") && atoi(getenv("PUF_CACHE_TABLES"));
+thread_local bool nh_refresh_tables = true;
+thread_local bool nh_tables_external = false; /* scheduler slot threads refresh the vocabulary tables per epoch, outside the graph */
+
+// ===== Stage A (14 Oct 2026): fused observation-only encoder front, inference only (NH_FRONT_FUSED=1) =====
+// One block per row; the 17 per-row decode/gather kernels below run as sequential stages with the same element-wise arithmetic.
+static int nh_front_fused = getenv("NH_FRONT_FUSED") ? atoi(getenv("NH_FRONT_FUSED")) : 0;
+#ifdef NH_NOPASS
+#define NH_FRONT_NOPASS 7
+#else
+#define NH_FRONT_NOPASS 0
+#endif
+__device__ __forceinline__ void nh_front_labtok(precision_t* __restrict__ tok, float* __restrict__ gid,
+    const nh_obs_t* __restrict__ ob, int b, const precision_t* __restrict__ e_eff, const unsigned char* __restrict__ haz,
+    int list_off, int is_mon, int el) {
+    int d = el % NH_LAB_IN, k = el / NH_LAB_IN, bk = b * NH_LABK + k;
+    const nh_obs_t* e = ob + list_off + k * NH_V3_MONF;
+    int row = (int)nh_obs_float(e[0]) | ((int)nh_obs_float(e[1]) << 8);
+    int g = row <= 0 ? -1 : is_mon ? row - 1 : (row < 454 ? NH_OBJ_LO + row - 1 : NH_BODY_OFF + row - 454);
+    if (d == 0) gid[bk] = (float)g;
+    precision_t* o = tok + (int64_t)bk * NH_LAB_IN;
+    if (d < NH_EMBED_DIM) { o[d] = g >= 0 ? e_eff[(int64_t)g * NH_EMBED_DIM + d] : from_float(0.0f); return; }
+    if (d >= 46) { o[d] = from_float(0.0f); return; }
+    int dx = (int)nh_obs_float(e[2]); if (dx >= 128) dx -= 256;
+    int dy = (int)nh_obs_float(e[3]); if (dy >= 128) dy -= 256;
+    int f4 = (int)nh_obs_float(e[4]), f5 = (int)nh_obs_float(e[5]), f6 = (int)nh_obs_float(e[6]);
+    int cheb = abs(dx) > abs(dy) ? abs(dx) : abs(dy);
+    float v = 0.0f;
+    switch (d) {
+    case 32: v = g >= 0 ? fmaxf(fminf((float)dx * (1.0f / 40.0f), 1.0f), -1.0f) : 0.0f; break;
+    case 33: v = g >= 0 ? fmaxf(fminf((float)dy * (1.0f / 11.0f), 1.0f), -1.0f) : 0.0f; break;
+    case 34: v = g >= 0 ? fminf((float)cheb, 15.0f) * (1.0f / 15.0f) : 0.0f; break;
+    case 35: v = g >= 0 ? (float)k * (1.0f / 15.0f) : 0.0f; break;
+    case 36: v = is_mon ? (g >= 0 && (f4 & 1) ? 1.0f : 0.0f) : (g >= 0 && (f5 & 1) ? 1.0f : 0.0f); break;
+    case 37: v = is_mon ? (g >= 0 && (f4 & 8) ? 1.0f : 0.0f) : (g >= 0 && (f5 & 2) ? 1.0f : 0.0f); break;
+    case 38: v = is_mon && g >= 0 && (f4 & 4) ? 1.0f : 0.0f; break;
+    case 39: v = is_mon && g >= 0 && cheb <= 1 ? 1.0f : 0.0f; break;
+    case 40: v = is_mon && g >= 0 ? fminf((float)f5 * 0.04f, 1.0f) : 0.0f; break;
+    case 41: v = is_mon && g >= 0 ? fminf((float)f6 * (1.0f / 24.0f), 1.0f) : 0.0f; break;
+    case 42: case 43: case 44: case 45: {
+        int hb = is_mon && row > 0 && haz != NULL ? (int)haz[(row - 1) % 381] : 0;
+        v = (hb & (1 << (d - 42))) ? 1.0f : 0.0f; break;
+    }
+    }
+    o[d] = from_float(v);
+}
+/* the per-row body: row b of every output, observation row ob */
+#define NHF_STAMP(k) do { if (PROF) { __syncthreads(); if (threadIdx.x == 0) { long long t_ = clock64(); atomicAdd(&g_nhf_prof[k], (unsigned long long)(t_ - nhf_t)); nhf_t = t_; } } } while (0)
+#define NHF_T(off) (SPREAD ? (int)((threadIdx.x + blockDim.x - ((off) % blockDim.x)) % blockDim.x) : (int)threadIdx.x)
+template <int PROF = 0, int SPREAD = 0, int PARTS = 1>
+__device__ __forceinline__ void nh_front_row(
+    float* __restrict__ glyph_idx, float* __restrict__ crop, precision_t* __restrict__ x_local,
+    const precision_t* __restrict__ locc_w, const unsigned char* __restrict__ locc_lut,
+    precision_t* __restrict__ tf, const unsigned char* __restrict__ terrc_lut, const unsigned char* __restrict__ sblut,
+    float* __restrict__ inv_idx, float* __restrict__ invt_idx, precision_t* __restrict__ sfeat,
+    precision_t* __restrict__ inv_out, const precision_t* __restrict__ inv_T, const precision_t* __restrict__ inv_b1,
+    const precision_t* __restrict__ inv_ws, const precision_t* __restrict__ invt_T,
+    precision_t* __restrict__ bl_out,
+    float* __restrict__ msg_ids, precision_t* __restrict__ msg_out, const precision_t* __restrict__ msg_w,
+    precision_t* __restrict__ lm_tok, float* __restrict__ lm_gid, precision_t* __restrict__ li_tok, float* __restrict__ li_gid,
+    const precision_t* __restrict__ e_eff, const unsigned char* __restrict__ haz,
+    precision_t* __restrict__ spk_keys, precision_t* __restrict__ sp_in, float* __restrict__ sp_idx, const precision_t* __restrict__ spk_w,
+    precision_t* __restrict__ concat, float* __restrict__ ide_idx,
+    const precision_t* __restrict__ role_w, const precision_t* __restrict__ race_w,
+    const precision_t* __restrict__ gend_w, const precision_t* __restrict__ algn_w,
+    int nopass, int passoff, const nh_obs_t* __restrict__ ob, int b, int part = 0) {
+    const bool gA = PARTS == 1 || part == 0, gB = PARTS == 1 || part == 1, gC = PARTS == 1 || part == 2; /* NH_FRONT_INF=256,3: map / inventory+text / tokens in separate blocks, same arithmetic per output */
+    __shared__ int sec[8 * 4 * 17];
+    __shared__ unsigned int lmkey[12];
+    __shared__ int ide[4];
+    __shared__ unsigned int pmasks[6];
+    __shared__ int paccessory[NH_INV], powner[4];
+    __shared__ precision_t s_sf[NH_INV * NH_SFEAT], s_ws[NH_INV_HID * NH_SFEAT]; /* the row's state features (only the front reads them) and the slot weights */
+    __shared__ float s_vid[NH_INV];
+    long long nhf_t = PROF ? clock64() : 0;
+    /* ---- stage 1: decodes that read only the observation ---- */
+    /* the inference forward never reads the full decoded grid: crop and terrain decode their cells from the observation */
+    NHF_STAMP(0);
+    if (gB) {
+    for (int i = threadIdx.x; i < NH_INV_HID * NH_SFEAT; i += blockDim.x) s_ws[i] = inv_ws[i];
+    for (int s = NHF_T(960); s < NH_INV; s += blockDim.x) { /* nh_inv_decode_kernel x2, nh_inv_sfeat_kernel */
+        const nh_obs_t* s1 = ob + NH_INV_OFF + 2 * s;
+        int g1 = (int)nh_obs_float(s1[0]) | ((int)nh_obs_float(s1[1]) << 8);
+        inv_idx[(int64_t)b * NH_INV + s] = s_vid[s] = (float)max(0, min(g1, NH_GLYPH_VOCAB - 1));
+        const nh_obs_t* s2 = ob + NH_INVTRUE_OFF + 2 * s;
+        int g2 = (int)nh_obs_float(s2[0]) | ((int)nh_obs_float(s2[1]) << 8);
+        invt_idx[(int64_t)b * NH_INV + s] = (float)max(0, min(g2, NH_GLYPH_VOCAB - 1));
+        const nh_obs_t* src = ob + NH_INVST_OFF + s * NH_ST_RAW;
+        int st[NH_ST_RAW];
+        for (int j = 0; j < NH_ST_RAW; j++) { int v = (int)nh_obs_float(src[j]); st[j] = v >= 128 ? v - 256 : v; }
+        precision_t* f = s_sf + s * NH_SFEAT;
+        for (int c = 0; c < 4; c++) f[c] = from_float(st[0] == c ? 1.0f : 0.0f);
+        int spe_known = st[1] != -128;
+        f[4] = from_float((float)spe_known);
+        f[5] = from_float(spe_known ? fmaxf(fminf((float)st[1], 7.0f), -7.0f) * (1.0f / 7.0f) : 0.0f);
+        f[6] = from_float(fminf(fmaxf((float)st[2], 0.0f), 30.0f) * (1.0f / 30.0f));
+        f[7] = from_float((float)st[3] * (1.0f / 3.0f));
+        f[8] = from_float((float)st[4] * (1.0f / 3.0f));
+        for (int c = 0; c < 7; c++) f[9 + c] = from_float((float)((st[5] >> c) & 1));
+        f[16] = from_float((float)st[6]);
+        int g = (int)nh_obs_float(s1[0]) + ((int)nh_obs_float(s1[1]) << 8);
+        int ot = g - NH_GLYPH_OBJ_OFF;
+        int cat = (ot >= 0 && ot < NH_NUM_OBJECTS) ? nh_obj_armcat_dev[ot] : -1;
+        for (int c = 0; c < 7; c++) f[17 + c] = from_float(cat == c ? 1.0f : 0.0f);
+    }
+    }
+    NHF_STAMP(1);
+    if (gC) {
+    { /* nh_blstats_kernel */
+        const nh_obs_t* src = ob + NH_BL_OFF; const nh_obs_t* ex = src + 4 * NH_BL_RAW;
+        precision_t* dst = bl_out + (int64_t)b * NH_BL_FEAT;
+        for (int j = NHF_T(896); j < NH_BL_FEAT; j += blockDim.x) {
+            float f;
+            if (j < NH_F_HUNGER) {
+                int i = j + (j >= 21) + (j >= 24);
+                int v = nh_bl_read_i32(src + 4*i);
+                f = NH_BL_ISLOG[i] ? log1pf(fmaxf((float)v, 0.0f)) * NH_BL_SCALE[i] : (float)v * NH_BL_SCALE[i];
+            } else if (j < NH_F_COND) {
+                int v = nh_bl_read_i32(src + 4*NH_BL_HUNGER);
+                f = (j - NH_F_HUNGER == max(0, min(v, 6))) ? 1.0f : 0.0f;
+            } else if (j < NH_F_PREV) {
+                unsigned int cond = (unsigned int)nh_bl_read_i32(src + 4*NH_BL_CONDITION);
+                f = (float)((cond >> (j - NH_F_COND)) & 1u);
+            } else if (j < NH_F_INV) {
+                f = (j - NH_F_PREV == nh_bl_read_i32(ex + 4)) ? 1.0f : 0.0f;
+            } else if (j < NH_F_FRAC) {
+                f = (float)nh_bl_read_i32(ex + 4*(2 + j - NH_F_INV)) * 0.125f;
+            } else if (j < NH_F_DNUM) {
+                int base = (j == NH_F_FRAC) ? NH_BL_HP : NH_BL_ENE;
+                int cur = nh_bl_read_i32(src + 4*base);
+                int mx = nh_bl_read_i32(src + 4*(base + 1));
+                f = fminf(fmaxf((float)cur / (float)(mx > 1 ? mx : 1), 0.0f), 1.0f);
+            } else if (j < NH_F_ENGR) {
+                int v = nh_bl_read_i32(src + 4*NH_BL_DNUM);
+                f = (j - NH_F_DNUM == max(0, min(v, 7))) ? 1.0f : 0.0f;
+            } else if (j < NH_F_SHOP) {
+                int v = nh_bl_read_i32(ex);
+                f = (j == NH_F_ENGR) ? (v >= 1 ? 1.0f : 0.0f) : (v >= 2 ? 1.0f : 0.0f);
+            } else if (j < NH_F_SPELL) {
+                int v = nh_bl_read_i32(ex + 4*(NH_EXTRA_SHOP + (j - NH_F_SHOP)));
+                f = (j == NH_F_SHOP) ? (float)v : (float)v * 0.01f;
+            } else if (j < NH_F_WEIGHT) {
+                int v = nh_bl_read_i32(ex + 4*(NH_EXTRA_SHOP + 2));
+                f = (float)v * 0.125f;
+            } else if (j < NH_F_ROLE) {
+                int v = nh_bl_read_i32(ex + 4*(NH_EXTRA_SHOP + 2 + 1 + 4 * NH_SPELL_SLOTS + (j - NH_F_WEIGHT)));
+                if (j == NH_F_WEIGHT) { float d = (float)v * 0.01f - 1.0f; f = d / (1.0f + fabsf(d)); }
+                else f = (float)v * 0.001f;
+            } else if (j < NH_F_INTRINS) {
+                f = 0.0f;
+            } else {
+                f = (float)((nh_bl_read_i32(ex + 4*NH_EX_INTRINS) >> (j - NH_F_INTRINS)) & 1);
+            }
+            dst[j] = from_float(fminf(fmaxf(f, -1.0f), 1.0f));
+        }
+    }
+    }
+    NHF_STAMP(2);
+    if (gB) {
+    for (int t = NHF_T(640); t < NH_MSG_LEN; t += blockDim.x) { /* nh_msg_ids_kernel */
+        float* out = msg_ids + (int64_t)b * NH_MSG_LEN;
+        if (t > NH_MSG_LEN - 3) { out[t] = -1.0f; continue; }
+        const nh_obs_t* m = ob + NH_MSG_OFF;
+        int c0 = (int)nh_obs_float(m[t]), c1 = (int)nh_obs_float(m[t + 1]), c2 = (int)nh_obs_float(m[t + 2]);
+        if (c0 == 0 || c1 == 0 || c2 == 0) { out[t] = -1.0f; continue; }
+        out[t] = (float)nh_msg_hash(nh_msg_lc(c0), nh_msg_lc(c1), nh_msg_lc(c2));
+    }
+    }
+    NHF_STAMP(3);
+    if (gC) {
+    for (int el = threadIdx.x; el < NH_LABK * NH_LAB_IN; el += blockDim.x) { /* nh_lab_tok_kernel (monsters, items) */
+        nh_front_labtok(lm_tok, lm_gid, ob, b, e_eff, haz, NH_TOKM_OFF, 1, el);
+        nh_front_labtok(li_tok, li_gid, ob, b, e_eff, NULL, NH_TOKI_OFF, 0, el);
+    }
+    }
+    NHF_STAMP(4);
+    if (gC) {
+    for (int el = NHF_T(768); el < NH_SPELL_SLOTS * NH_SPKEY; el += blockDim.x) { /* nh_spkey_kernel */
+        int r = el % NH_SPKEY, s = el / NH_SPKEY, bs = b * NH_SPELL_SLOTS + s;
+        const nh_obs_t* src = ob + NH_BL_OFF + 4 * (NH_BL_RAW + NH_EXTRA_SHOP + 2 + 1 + 4 * s);
+        int id = (int)nh_obs_float(src[0]) | ((int)nh_obs_float(src[1]) << 8);
+        int g = id > 0 ? min(id + 1906, NH_GLYPH_VOCAB - 1) : -1;
+        float in[NH_SPIN];
+        for (int d = 0; d < NH_EMBED_DIM; d++) in[d] = g >= 0 ? to_float(e_eff[(int64_t)g * NH_EMBED_DIM + d]) : 0.0f;
+        int lev = (int)nh_obs_float(src[4]) | ((int)nh_obs_float(src[5]) << 8);
+        int fail = (int)nh_obs_float(src[8]) | ((int)nh_obs_float(src[9]) << 8);
+        int know = (int)nh_obs_float(src[12]) | ((int)nh_obs_float(src[13]) << 8) | ((int)nh_obs_float(src[14]) << 16);
+        in[NH_EMBED_DIM + 0] = id > 0 ? 1.0f : 0.0f;
+        in[NH_EMBED_DIM + 1] = fminf((float)lev * 0.142857f, 1.0f);
+        in[NH_EMBED_DIM + 2] = fminf((float)fail * 0.01f, 1.0f);
+        in[NH_EMBED_DIM + 3] = fminf((float)know * 0.00005f, 1.0f);
+        if (r == 0) {
+            sp_idx[(int64_t)bs] = (float)g;
+            precision_t* inb = sp_in + (int64_t)bs * NH_SPIN;
+            for (int c = 0; c < NH_SPIN; c++) inb[c] = from_float(in[c]);
+        }
+        float acc = 0.0f;
+        for (int c = 0; c < NH_SPIN; c++) acc += to_float(spk_w[r * NH_SPIN + c]) * in[c];
+        spk_keys[(int64_t)bs * NH_SPKEY + r] = from_float(fmaxf(acc, 0.0f));
+    }
+    }
+    NHF_STAMP(5);
+    if (gC) {
+    for (int el = NHF_T(1016); el < 4; el += blockDim.x) { /* nh_sp_doorstep_kernel */
+        int d = 2 * NH_SPM + el;
+        const nh_obs_t* ex = ob + NH_BL_OFF + NH_BL_RAW * 4;
+        int mf = 100, ml = 0, n = 0, mr = 20000;
+        for (int s = 0; s < NH_SPELL_SLOTS; s++) {
+            const nh_obs_t* q = ex + 4 * (NH_EXTRA_SHOP + 2 + 1 + 4 * s);
+            int sid = nh_bl_read_i32(q);
+            if (sid <= 0) continue;
+            n++;
+            int lv = nh_bl_read_i32(q + 4), fl = nh_bl_read_i32(q + 8), kn = nh_bl_read_i32(q + 12);
+            if (fl < mf) mf = fl;
+            if (lv > ml) ml = lv;
+            if (kn < mr) mr = kn;
+        }
+        int j = d - 2 * NH_SPM;
+        float v = j == 0 ? (float)mf * 0.01f : j == 1 ? (float)ml * (1.0f / 7.0f) : j == 2 ? (float)(n > 8 ? 8 : n) * 0.125f : (float)mr * 0.00005f;
+        v = fminf(fmaxf(v, 0.0f), 1.0f);
+        concat[(int64_t)b * NH_CONCAT + NH_SPELL_CONCAT_OFF + d] = from_float(v);
+    }
+    if ((int)threadIdx.x == (SPREAD ? (int)blockDim.x - 1 : 0)) { /* nh_idemb: indices */
+        const nh_obs_t* bl = ob + NH_BL_OFF; const nh_obs_t* ex = bl + 4 * NH_BL_RAW;
+        int r = 0, rc = 0, g = 0;
+        for (int i = 0; i < 13; i++) if (nh_bl_read_i32(ex + 4 * (NH_EX_ROLEOH + i))) r = i;
+        for (int i = 0; i < 5; i++) if (nh_bl_read_i32(ex + 4 * (NH_EX_ROLEOH + 13 + i))) rc = i;
+        for (int i = 0; i < 2; i++) if (nh_bl_read_i32(ex + 4 * (NH_EX_ROLEOH + 18 + i))) g = i;
+        int al = 1 - nh_bl_read_i32(bl + 4 * 26);
+        al = al < 0 ? 0 : al > 2 ? 2 : al;
+        ide_idx[b * 4 + 0] = (float)r; ide_idx[b * 4 + 1] = (float)rc; ide_idx[b * 4 + 2] = (float)g; ide_idx[b * 4 + 3] = (float)al;
+        ide[0] = r; ide[1] = rc; ide[2] = g; ide[3] = al;
+    }
+    }
+    __syncthreads();
+    if (gC) {
+    { /* nh_idemb: table rows into the concat tail */
+        precision_t* c = concat + (int64_t)b * NH_CONCAT + NH_IDE_CONCAT_OFF;
+        for (int d = threadIdx.x; d < NH_IDE_ROLE; d += blockDim.x) c[d] = role_w[ide[0] * NH_IDE_ROLE + d];
+        c += NH_IDE_ROLE;
+        for (int d = threadIdx.x; d < NH_IDE_RACE; d += blockDim.x) c[d] = race_w[ide[1] * NH_IDE_RACE + d];
+        c += NH_IDE_RACE;
+        for (int d = threadIdx.x; d < NH_IDE_GEND; d += blockDim.x) c[d] = gend_w[ide[2] * NH_IDE_GEND + d];
+        c += NH_IDE_GEND;
+        for (int d = threadIdx.x; d < NH_IDE_ALGN; d += blockDim.x) c[d] = algn_w[ide[3] * NH_IDE_ALGN + d];
+    }
+    }
+    NHF_STAMP(6);
+    /* ---- stage 2: consumers of glyph_idx / msg_ids / inventory indices ---- */
+    if (gA) {
+    for (int p = threadIdx.x; p < NH_CGRID; p += blockDim.x) { /* nh_crop_kernel */
+        const nh_obs_t* bl = ob + NH_BL_OFF;
+        int r = nh_bl_read_i32(bl + 4) - NH_CHALF + p / NH_CROP;
+        int c = nh_bl_read_i32(bl)     - NH_CHALF + p % NH_CROP;
+        const nh_obs_t* src = ob + 2 * (r * NH_MAPW + c);
+        crop[(int64_t)b * NH_CGRID + p] = (r < 0 || r >= NH_MAPH || c < 0 || c >= NH_MAPW)
+            ? (float)NH_PAD_GLYPH : (float)max(0, min((int)nh_obs_float(src[0]) | ((int)nh_obs_float(src[1]) << 8), NH_GLYPH_VOCAB - 1));
+    }
+    }
+    NHF_STAMP(7);
+    if (gA) {
+    { /* nh_terr_feat_kernel (block-level, as before) */
+        for (int i = threadIdx.x; i < 8 * 4 * 17; i += blockDim.x) sec[i] = 0;
+        if (threadIdx.x < 12) lmkey[threadIdx.x] = 0xFFFFFFFFu;
+        __syncthreads();
+        const nh_obs_t* bl = ob + NH_BL_OFF;
+        int hx = nh_bl_read_i32(bl), hy = nh_bl_read_i32(bl + 4);
+        int hcell = hy * NH_MAPW + hx;
+        if constexpr (sizeof(nh_obs_t) == 1) {
+            int sh = (int)((uintptr_t)ob & 3) / 2; /* as nh_terr_feat2_kernel: 8 cells per thread from aligned words, one count per run of equal bins */
+            const unsigned int* m32 = (const unsigned int*)(ob - 2 * sh);
+            constexpr int NW = (NH_MGRID + 2) / 2;
+            for (int w0 = threadIdx.x * 4; w0 < NW; w0 += blockDim.x * 4) {
+                unsigned int vw[4];
+                #pragma unroll
+                for (int q = 0; q < 4; q++) vw[q] = w0 + q < NW ? m32[w0 + q] : 0u;
+                int run_bin = -1, run_n = 0;
+                #pragma unroll
+                for (int q = 0; q < 8; q++) {
+                    int cell = 2 * w0 + q - sh, bin = -1;
+                    if (cell >= 0 && cell < NH_MGRID) {
+                        int g = min((int)((vw[q / 2] >> (16 * (q % 2))) & 0xFFFFu), NH_GLYPH_VOCAB - 1);
+                        int tc = cell == hcell ? 13 : (int)terrc_lut[g];
+                        if (tc != 255) {
+                            int dy = cell / NH_MAPW - hy, dx = cell % NH_MAPW - hx;
+                            if (tc < 12) {
+                                int ady = dy < 0 ? -dy : dy, adx = dx < 0 ? -dx : dx;
+                                int cheb = adx > ady ? adx : ady;
+                                atomicMin(&lmkey[tc], ((unsigned int)cheb << 11) | (unsigned int)cell);
+                            }
+                            bin = (int)sblut[(dy + 20) * 157 + (dx + 78)] * 17 + tc;
+                        }
+                    }
+                    if (bin == run_bin) run_n++;
+                    else { if (run_bin >= 0) atomicAdd(&sec[run_bin], run_n); run_bin = bin; run_n = 1; }
+                }
+                if (run_bin >= 0) atomicAdd(&sec[run_bin], run_n);
+            }
+        } else for (int cell = threadIdx.x; cell < NH_MGRID; cell += blockDim.x) { /* non-byte observations: one cell per thread */
+            int g = max(0, min((int)nh_obs_float(ob[2 * cell]) | ((int)nh_obs_float(ob[2 * cell + 1]) << 8), NH_GLYPH_VOCAB - 1));
+            int tc = cell == hcell ? 13 : (int)terrc_lut[g];
+            if (tc == 255) continue;
+            int dy = cell / NH_MAPW - hy, dx = cell % NH_MAPW - hx;
+            if (tc < 12) {
+                int ady = dy < 0 ? -dy : dy, adx = dx < 0 ? -dx : dx;
+                int cheb = adx > ady ? adx : ady;
+                atomicMin(&lmkey[tc], ((unsigned int)cheb << 11) | (unsigned int)cell);
+            }
+            atomicAdd(&sec[(int)sblut[(dy + 20) * 157 + (dx + 78)] * 17 + tc], 1);
+        }
+        __syncthreads();
+        precision_t* o = tf + (int64_t)b * NH_TERRF;
+        if (threadIdx.x < 12) {
+            int t = threadIdx.x;
+            unsigned int key = lmkey[t];
+            if (key == 0xFFFFFFFFu) {
+                o[t * 4 + 0] = from_float(0.0f); o[t * 4 + 1] = from_float(0.0f);
+                o[t * 4 + 2] = from_float(0.0f); o[t * 4 + 3] = from_float(0.0f);
+            } else {
+                int cell = (int)(key & 2047u);
+                int cheb = (int)(key >> 11);
+                int dy = cell / NH_MAPW - hy, dx = cell % NH_MAPW - hx;
+                o[t * 4 + 0] = from_float(1.0f);
+                o[t * 4 + 1] = from_float((float)dx * (1.0f / 78.0f));
+                o[t * 4 + 2] = from_float((float)dy * (1.0f / 20.0f));
+                o[t * 4 + 3] = from_float((float)(cheb < 30 ? cheb : 30) * (1.0f / 30.0f));
+            }
+        }
+        float inv_log = 1.0f / logf(1660.0f);
+        for (int i = threadIdx.x; i < 8 * 4 * 17; i += blockDim.x)
+            o[48 + i] = from_float(log1pf((float)sec[i]) * inv_log);
+    }
+    }
+    NHF_STAMP(8);
+    if (gB) {
+    for (int d = threadIdx.x; d < NH_MSG_HID; d += blockDim.x) { /* nh_msg_pool_kernel */
+        const float* mi = msg_ids + (int64_t)b * NH_MSG_LEN;
+        int count = 0; float acc = 0.0f;
+        if (SPREAD) { /* 8 gathers in flight, same additions in the same order */
+            static_assert(NH_MSG_LEN % 8 == 0, "msg pool batches of 8");
+            for (int t = 0; t < NH_MSG_LEN; t += 8) {
+                int ids[8], n = 8;
+                #pragma unroll
+                for (int u = 0; u < 8; u++) ids[u] = (int)mi[t + u];
+                for (int u = 0; u < 8; u++) if (ids[u] < 0) { n = u; break; }
+                float v[8];
+                #pragma unroll
+                for (int u = 0; u < 8; u++) v[u] = u < n ? to_float(msg_w[(int64_t)ids[u] * NH_MSG_HID + d]) : 0.0f;
+                for (int u = 0; u < n; u++) { count++; acc += v[u]; }
+                if (n < 8) break;
+            }
+        } else
+        for (int t = 0; t < NH_MSG_LEN; t++) {
+            int id = (int)mi[t];
+            if (id < 0) break;
+            count++;
+            acc += to_float(msg_w[(int64_t)id * NH_MSG_HID + d]);
+        }
+        msg_out[(int64_t)b * NH_MSG_HID + d] = from_float(acc * rsqrtf((float)count + 1.0f));
+    }
+    }
+    NHF_STAMP(9);
+    if (gB) {
+    for (int r = NHF_T(256); r < NH_INV_FLAT; r += blockDim.x) { /* nh_inv_gather_kernel */
+        int s = r / NH_INV_HID, k = r % NH_INV_HID;
+        int g = (int)inv_idx[b * NH_INV + s];
+        float v = to_float(inv_T[g * NH_INV_HID + k]) + to_float(inv_b1[k]);
+        int gt = (int)invt_idx[b * NH_INV + s];
+        if (gt != NH_GLYPH_VOCAB - 1) v += to_float(invt_T[gt * NH_INV_HID + k]);
+        const precision_t* f = s_sf + s * NH_SFEAT; const precision_t* w = s_ws + k * NH_SFEAT; /* staged in stage 1, before the idemb barrier */
+        #pragma unroll
+        for (int j = 0; j < NH_SFEAT; j++) v += to_float(w[j]) * to_float(f[j]);
+        inv_out[(int64_t)b * NH_INV_FLAT + r] = from_float(v > 0.0f ? v : 0.0f);
+    }
+    }
+    __syncthreads();
+    NHF_STAMP(10);
+    /* ---- stage 3: consumers of crop / inv_out ---- */
+    if (gA) {
+    for (int j = NHF_T(0); j < NH_LOC_IN; j += blockDim.x) { /* nh_loc3_gather_kernel */
+        int p = j / NH_LOCC_DIM, d = j % NH_LOCC_DIM;
+        int g = (int)crop[(int64_t)b * NH_CGRID + p];
+        int cls = p == (NH_CGRID / 2) ? 7 : (int)locc_lut[g];
+        x_local[(int64_t)b * NH_LOC_IN + j] = locc_w[cls * NH_LOCC_DIM + d];
+    }
+    }
+    NHF_STAMP(11);
+    if (gB) {
+    { /* nh_pass_fast_kernel */
+        if (nopass == 7) {
+            for (int d = threadIdx.x; d < NH_PASS_DIM; d += blockDim.x) concat[(int64_t)b * NH_CONCAT + passoff + d] = from_float(0.0f);
+            return;
+        }
+        nh_pass_metadata<false>(s_sf, s_vid, 0, pmasks, paccessory, powner);
+        for (int d = threadIdx.x; d < NH_PASS_DIM; d += blockDim.x) {
+            precision_t* dst = concat + (int64_t)b * NH_CONCAT + passoff + d;
+            *dst = from_float(0.0f);
+#ifndef NH_NO_APANEL
+            if (d >= 80 + NH_PWORN_DIM) {
+                if (nopass & 4) continue;
+                int part = d - 80 - NH_PWORN_DIM;
+                int which = part / (NH_INV_HID + NH_SFEAT), e = part % (NH_INV_HID + NH_SFEAT);
+                int k = powner[which];
+                if (k < NH_INV) {
+                    const precision_t* f = s_sf + k * NH_SFEAT;
+                    const precision_t* v = inv_out + ((int64_t)b * NH_INV + k) * NH_INV_HID;
+                    *dst = e < NH_INV_HID ? v[e] : f[e - NH_INV_HID];
+                }
+                continue;
+            }
+#endif
+            int region = d < 40 ? 0 : d < 80 ? 1 : 2;
+            int j = region == 0 ? d : region == 1 ? d - 40 : d - 80;
+            if (nopass & (1 << region)) continue;
+            unsigned long long selected = nh_pass_mask(pmasks, region);
+            int count = __popcll(selected);
+            float sum = 0.0f;
+            precision_t value = from_float(0.0f);
+            while (selected) {
+                int k = __ffsll((long long)selected) - 1;
+                selected &= selected - 1;
+                const precision_t* f = s_sf + k * NH_SFEAT;
+                const precision_t* v = inv_out + ((int64_t)b * NH_INV + k) * NH_INV_HID;
+                if (region == 2) sum += to_float(v[j]);
+                else {
+                    float x = j < NH_INV_HID ? to_float(v[j]) : to_float(f[j - NH_INV_HID]);
+                    value = from_float(to_float(value) + x);
+                }
+            }
+            if (region == 2) { if (count > 0) *dst = from_float(sum / (float)count); }
+            else *dst = value;
+        }
+    }
+    }
+    NHF_STAMP(12);
+}
+
+template <int NT, int PROF = 0, int SPREAD = 0, int PARTS = 1>
+__global__ void __launch_bounds__(NT) nh_front_kernel(
+    float* __restrict__ glyph_idx, float* __restrict__ crop, precision_t* __restrict__ x_local,
+    const precision_t* __restrict__ locc_w, const unsigned char* __restrict__ locc_lut,
+    precision_t* __restrict__ tf, const unsigned char* __restrict__ terrc_lut, const unsigned char* __restrict__ sblut,
+    float* __restrict__ inv_idx, float* __restrict__ invt_idx, precision_t* __restrict__ sfeat,
+    precision_t* __restrict__ inv_out, const precision_t* __restrict__ inv_T, const precision_t* __restrict__ inv_b1,
+    const precision_t* __restrict__ inv_ws, const precision_t* __restrict__ invt_T,
+    precision_t* __restrict__ bl_out,
+    float* __restrict__ msg_ids, precision_t* __restrict__ msg_out, const precision_t* __restrict__ msg_w,
+    precision_t* __restrict__ lm_tok, float* __restrict__ lm_gid, precision_t* __restrict__ li_tok, float* __restrict__ li_gid,
+    const precision_t* __restrict__ e_eff, const unsigned char* __restrict__ haz,
+    precision_t* __restrict__ spk_keys, precision_t* __restrict__ sp_in, float* __restrict__ sp_idx, const precision_t* __restrict__ spk_w,
+    precision_t* __restrict__ concat, float* __restrict__ ide_idx,
+    const precision_t* __restrict__ role_w, const precision_t* __restrict__ race_w,
+    const precision_t* __restrict__ gend_w, const precision_t* __restrict__ algn_w,
+    int nopass, int passoff, const nh_obs_t* __restrict__ obs, int B, const int* __restrict__ row_valid) {
+    int b = blockIdx.x / PARTS, part = blockIdx.x % PARTS;
+    if (b >= B) return;
+    if (row_valid && row_valid[b] < 0) return;
+    nh_front_row<PROF, SPREAD, PARTS>(glyph_idx, crop, x_local, locc_w, locc_lut, tf, terrc_lut, sblut, inv_idx, invt_idx, sfeat, inv_out, inv_T, inv_b1, inv_ws, invt_T,
+        bl_out, msg_ids, msg_out, msg_w, lm_tok, lm_gid, li_tok, li_gid, e_eff, haz, spk_keys, sp_in, sp_idx, spk_w, concat, ide_idx,
+        role_w, race_w, gend_w, algn_w, nopass, passoff, obs + (int64_t)b * NH_OBS_SIZE, b, part);
+}
+void nethack_encoder_refresh_tables(void* w, void* activations, cudaStream_t stream) {
+    NethackEncoderWeights* ew = (NethackEncoderWeights*)w;
+    NethackEncoderActivations* a = (NethackEncoderActivations*)activations;
+    nh_eff_embed_kernel<<<nh_narrow_grid(grid_size(NH_GLYPH_VOCAB * NH_EMBED_DIM), a->training), BLOCK_SIZE, 0, stream>>>(
+        a->e_eff.data, ew->embed_w.data, ew->ekind_w.data, ew->esub_w.data);
+    nh_inv_table_kernel<<<nh_narrow_grid(grid_size(NH_GLYPH_VOCAB * NH_INV_HID), a->training), BLOCK_SIZE, 0, stream>>>(
+        a->inv_T.data, a->e_eff.data, ew->inv1_w.data);
+    nh_inv_table_kernel<<<nh_narrow_grid(grid_size(NH_GLYPH_VOCAB * NH_INV_HID), a->training), BLOCK_SIZE, 0, stream>>>(
+        a->invt_T.data, a->e_eff.data, ew->invt_w.data);
+}
+// NH_FWD_BRANCH: the inference encoder's independent branches run on side streams forked from the slot stream (same kernels: exact)
+#define NH_BR_SIDE 6 /* inference uses 4; training 6 (inventory, spells, monsters, items get their own) */
+typedef struct { cudaStream_t main, side[NH_BR_SIDE]; cudaEvent_t fork, mid[2], join[NH_BR_SIDE], pre; int pre_pending, nside; } NhBranch;
+thread_local NhBranch nh_br[4];
+thread_local int nh_br_n = 0;
+thread_local int nh_br_plain = 0; /* the wide forward's side streams are plain (all SMs) */
+void nh_branch_streams_init(cudaStream_t main) {
+    if (!getenv("NH_FWD_BRANCH") || !atoi(getenv("NH_FWD_BRANCH"))) return;
+    if (getenv("PUF_GREEN_SM") && (!getenv("PUF_GREEN_INFER") || atoi(getenv("PUF_GREEN_INFER"))) && !g_infer_stream_hook) { fprintf(stderr, "NH_FWD_BRANCH off: inference streams are green\n"); return; }
+    assert(nh_br_n < 4);
+    NhBranch* b = &nh_br[nh_br_n++]; b->main = main; b->nside = 4;
+    int prio = 0; assert(cudaStreamGetPriority(main, &prio) == cudaSuccess);
+    assert(cudaEventCreateWithFlags(&b->fork, cudaEventDisableTiming) == cudaSuccess);
+    for (int i = 0; i < 2; i++) assert(cudaEventCreateWithFlags(&b->mid[i], cudaEventDisableTiming) == cudaSuccess);
+    assert(cudaEventCreateWithFlags(&b->pre, cudaEventDisableTiming) == cudaSuccess); b->pre_pending = 0;
+    for (int k = 0; k < b->nside; k++) {
+        if (g_infer_stream_hook && !nh_br_plain) b->side[k] = g_infer_stream_hook(prio); else assert(cudaStreamCreateWithPriority(&b->side[k], cudaStreamNonBlocking, prio) == cudaSuccess);
+        cublas_init_stream(b->side[k]);
+        if (nh_thread_no_splitk) cublasSetWorkspace(cublas_handle(b->side[k]), NULL, 0); /* plain GEMMs on the side streams: no split-K either */
+        assert(cudaEventCreateWithFlags(&b->join[k], cudaEventDisableTiming) == cudaSuccess);
+    }
+    fprintf(stderr, "NH_FWD_BRANCH: %d side streams (priority %d)%s\n", b->nside, prio, g_infer_stream_hook ? " in the inference green context" : "");
+}
+static NhBranch* nh_branch_find(cudaStream_t s) {
+    for (int i = 0; i < nh_br_n; i++) if (nh_br[i].main == s) return &nh_br[i];
+    return NULL;
+}
+/* NH_TRAIN_BRANCH: the training forward forks the same branches onto side streams of the learner stream (outside capture) */
+static int nh_train_branch() { static int m = getenv("NH_TRAIN_BRANCH") ? atoi(getenv("NH_TRAIN_BRANCH")) : 2; return m; }
+__device__ long long g_nh_dE2[NH_GLYPH_VOCAB * NH_EMBED_DIM]; /* NH_TRAIN_BRANCH=2: the streams' embed grads, flushed after the join */
+static long long* g_nh_dE2_addr = NULL;
+void nh_train_branch_init(cudaStream_t main) {
+    if (!nh_train_branch() || nh_branch_find(main)) return;
+    if (!g_nh_dEt2) assert(cudaMalloc((void**)&g_nh_dEt2, (size_t)NH_GLYPH_VOCAB * NH_EMBED_DIM * sizeof(precision_t)) == cudaSuccess);
+    assert(nh_br_n < 4);
+    assert(cudaGetSymbolAddress((void**)&g_nh_dE2_addr, g_nh_dE2) == cudaSuccess);
+    NhBranch* b = &nh_br[nh_br_n++]; b->main = main; b->nside = getenv("NH_TRAIN_SIDES") ? atoi(getenv("NH_TRAIN_SIDES")) : 4; /* 6: inventory, spells, monsters, items on their own */
+    assert(b->nside == 4 || b->nside == 6);
+    int prio = 0; assert(cudaStreamGetPriority(main, &prio) == cudaSuccess);
+    assert(cudaEventCreateWithFlags(&b->fork, cudaEventDisableTiming) == cudaSuccess);
+    for (int i = 0; i < 2; i++) assert(cudaEventCreateWithFlags(&b->mid[i], cudaEventDisableTiming) == cudaSuccess);
+    assert(cudaEventCreateWithFlags(&b->pre, cudaEventDisableTiming) == cudaSuccess); b->pre_pending = 0;
+    if (getenv("NH_SIDE_PRIO")) prio = atoi(getenv("NH_SIDE_PRIO")); /* with PUF_TRAIN_NODE_PRIO: below the main chain */
+    for (int k = 0; k < b->nside; k++) {
+        if (g_train_stream_hook) b->side[k] = g_train_stream_hook(prio); else assert(cudaStreamCreateWithPriority(&b->side[k], cudaStreamNonBlocking, prio) == cudaSuccess);
+        cublas_init_stream(b->side[k]);
+        assert(cudaEventCreateWithFlags(&b->join[k], cudaEventDisableTiming) == cudaSuccess);
+    }
+    fprintf(stderr, "NH_TRAIN_BRANCH: %d side streams (priority %d)\n", b->nside, prio);
+}
+/* NH_PRE_BRANCH: the scheduler's state/rng gather only feeds the GRU and the sampler, so it can overlap the encoder */
+static cudaStream_t nh_pre_branch_begin(cudaStream_t main) {
+    static int on = getenv("NH_PRE_BRANCH") ? atoi(getenv("NH_PRE_BRANCH")) : 0;
+    NhBranch* br = (on && nh_front_fused) ? nh_branch_find(main) : NULL; /* the encoder joins it only on the fused-front path */
+    if (!br) return main;
+    assert(cudaEventRecord(br->fork, main) == cudaSuccess && cudaStreamWaitEvent(br->side[3], br->fork, 0) == cudaSuccess);
+    return br->side[3];
+}
+static void nh_pre_branch_end(cudaStream_t main, cudaStream_t side) {
+    if (side == main) return;
+    NhBranch* br = nh_branch_find(main);
+    assert(cudaEventRecord(br->pre, side) == cudaSuccess); br->pre_pending = 1;
+}
+__device__ unsigned long long nh_occ_counts[10];
+__global__ void nh_occ_kernel(const float* inv_idx, const float* lm_gid, const float* li_gid, const float* spell_idx,
+        const unsigned short* inv_out, const unsigned short* mrp, const unsigned short* irp, const unsigned short* spk, int B, int T) {
+    __shared__ unsigned long long s[10];
+    if (threadIdx.x < 10) s[threadIdx.x] = 0;
+    __syncthreads();
+    int b = blockIdx.x * blockDim.x + threadIdx.x;
+    if (b < B) {
+        unsigned long long c[10] = {1};
+        for (int k = 0; k < NH_INV; k++) c[1] += (int)inv_idx[(long)b * NH_INV + k] != NH_PAD_GLYPH;
+        for (int k = 0; k < NH_LABK; k++) c[2] += lm_gid[(long)b * NH_LABK + k] >= 0.f;
+        for (int k = 0; k < NH_LABK; k++) c[3] += li_gid[(long)b * NH_LABK + k] >= 0.f;
+        for (int k = 0; k < NH_SPELL_SLOTS; k++) c[4] += spell_idx[(long)b * NH_SPELL_SLOTS + k] >= 0.f;
+        if (b % T) {
+            auto same = [&](const unsigned short* p, int n) { for (int i = 0; i < n; i++) if (p[(long)b * n + i] != p[(long)(b - 1) * n + i]) return 0; return 1; };
+            c[5] = 1; c[6] = same(inv_out, NH_INV_FLAT); c[7] = same(mrp, NH_LABK * NH_INV_HID); c[8] = same(irp, NH_LABK * NH_INV_HID); c[9] = same(spk, NH_SPELL_SLOTS * NH_SPKEY);
+        }
+        for (int i = 0; i < 10; i++) if (c[i]) atomicAdd(&s[i], c[i]);
+    }
+    __syncthreads();
+    if (threadIdx.x < 10) atomicAdd(&nh_occ_counts[threadIdx.x], s[threadIdx.x]);
+}
+static void nh_occ_report() {
+    unsigned long long c[10];
+    if (cudaDeviceSynchronize() != cudaSuccess || cudaMemcpyFromSymbol(c, nh_occ_counts, sizeof c) != cudaSuccess || !c[0]) return;
+    double r = c[0], p = c[5];
+    fprintf(stderr, "NH_OCC rows=%llu filled/row inv=%.2f/%d mon=%.2f/%d item=%.2f/%d spell=%.2f/%d | same as previous step: inv=%.3f mon=%.3f item=%.3f spell=%.3f\n",
+        c[0], c[1] / r, NH_INV, c[2] / r, NH_LABK, c[3] / r, NH_LABK, c[4] / r, NH_SPELL_SLOTS, c[6] / p, c[7] / p, c[8] / p, c[9] / p);
+}
+static const nh_obs_t* g_nhif_obs = NULL; /* training forward -> backward of the same minibatch (captured in order) */
+static int nh_free = getenv("NH_FREE") ? atoi(getenv("NH_FREE")) : 0; /* timing-only ceilings: 1 token paths free, 2 whole encoder free, 4 also at inference */
 static Prec nethack_encoder_forward(void* w, void* activations, Prec input, cudaStream_t stream) {
     NethackEncoderWeights* ew = (NethackEncoderWeights*)w;
     NethackEncoderActivations* a = (NethackEncoderActivations*)activations;
+    nh_fused_br_active = (nh_fused_br_mode & (a->training ? 2 : 1)) != 0;
     int B = input.shape[0];
+    if (a->training) g_nhif_obs = (const nh_obs_t*)input.data;
+    const bool tok_on = !((nh_free & 1) && (a->training || (nh_free & 4)));
+    if (nh_tables_external) nh_refresh_tables = false;
 
-    nh_eff_embed_kernel<<<grid_size(NH_GLYPH_VOCAB * NH_EMBED_DIM), BLOCK_SIZE, 0, stream>>>(
+    if (nh_refresh_tables) {
+    nh_eff_embed_kernel<<<nh_narrow_grid(grid_size(NH_GLYPH_VOCAB * NH_EMBED_DIM), a->training), BLOCK_SIZE, 0, stream>>>(
         a->e_eff.data, ew->embed_w.data, ew->ekind_w.data, ew->esub_w.data);
-    nh_decode_kernel<<<grid_size(B * NH_MGRID), BLOCK_SIZE, 0, stream>>>(
-        a->glyph_idx.data, input.data, B);
-    nh_crop_kernel<<<grid_size(B * NH_CGRID), BLOCK_SIZE, 0, stream>>>(
-        a->crop_glyph.data, a->glyph_idx.data, input.data, B);
-    nh_loc3_gather_kernel<<<grid_size(B * NH_LOC_IN), BLOCK_SIZE, 0, stream>>>(
+    }
+    bool front = nh_front_fused && !a->training;
+    NhBranch* br = front || (a->training && nh_train_branch()) ? nh_branch_find(stream) : NULL;
+    cudaStream_t main_stream = stream;
+    if (a->training && nh_tt_mode()) nh_tt_table(a->e_eff.data, ew->mr_w.data, ew->ir_w.data, stream);
+    if ((nh_free & 2) && a->training) { NH_MM_BR(&a->concat, &ew->proj_w, &a->out, ew->proj_b); return a->out; }
+    if (front) {
+        if (nh_refresh_tables) {
+        nh_inv_table_kernel<<<nh_narrow_grid(grid_size(NH_GLYPH_VOCAB * NH_INV_HID), a->training), BLOCK_SIZE, 0, stream>>>(
+            a->inv_T.data, a->e_eff.data, ew->inv1_w.data);
+        nh_inv_table_kernel<<<nh_narrow_grid(grid_size(NH_GLYPH_VOCAB * NH_INV_HID), a->training), BLOCK_SIZE, 0, stream>>>(
+            a->invt_T.data, a->e_eff.data, ew->invt_w.data);
+        }
+#ifdef NH_MSG_FROZEN
+        cudaMemcpyAsync(ew->msg_w.data, nh_msg_w0_dev, (size_t)NH_MSG_VOCAB * NH_MSG_HID * sizeof(precision_t), cudaMemcpyDeviceToDevice, stream);
+#endif
+        static int nh_front_threads = getenv("NH_FRONT_THREADS") ? atoi(getenv("NH_FRONT_THREADS")) : 256; /* one block per row; per-element work, so the count is free */
+#define NH_FRONT_ARGS a->glyph_idx.data, a->crop_glyph.data, a->x_local.data, ew->locc_w.data, nh_locc_lut_dev, \
+            a->terr_tf.data, nh_terrc_lut_dev, nh_secband_lut_dev, \
+            a->inv_idx.data, a->invt_idx.data, a->inv_sfeat.data, \
+            a->inv_out.data, a->inv_T.data, ew->inv1_b.data, ew->inv1s_w.data, a->invt_T.data, \
+            a->bl_feats.data, \
+            a->msg_ids.data, a->msg_out.data, ew->msg_w.data, \
+            a->lm_tok.data, a->lm_gid.data, a->li_tok.data, a->li_gid.data, a->e_eff.data, nh_haz_lut_dev, \
+            a->spk_keys.data, a->spk_in.data, a->spell_idx.data, ew->spk_w.data, \
+            a->concat.data, a->ide_idx.data, ew->ide_role_w.data, ew->ide_race_w.data, ew->ide_gend_w.data, ew->ide_algn_w.data, \
+            NH_FRONT_NOPASS, NH_MINV_OFF + 2 * NH_MV, (const nh_obs_t*)input.data, B, (g_row_valid && B == g_row_valid_rows) ? g_row_valid : (const int*)NULL
+        static int inf_t = -1, inf_p = 1; /* NH_FRONT_INF=threads,parts: the inference front only (training keeps NH_FRONT_THREADS) */
+        if (inf_t < 0) { inf_t = 0; if (const char* e = getenv("NH_FRONT_INF")) sscanf(e, "%d,%d", &inf_t, &inf_p); }
+        if (inf_t && !a->training) {
+            if (inf_p == 3 && inf_t == 1024) nh_front_kernel<1024, 0, 1, 3><<<3 * B, 1024, 0, stream>>>(NH_FRONT_ARGS);
+            else if (inf_p == 3 && inf_t == 512) nh_front_kernel<512, 0, 1, 3><<<3 * B, 512, 0, stream>>>(NH_FRONT_ARGS);
+            else if (inf_p == 3) nh_front_kernel<256, 0, 1, 3><<<3 * B, 256, 0, stream>>>(NH_FRONT_ARGS);
+            else if (inf_t == 1024) nh_front_kernel<1024, 0, 1><<<B, 1024, 0, stream>>>(NH_FRONT_ARGS);
+            else if (inf_t == 512) nh_front_kernel<512, 0, 1><<<B, 512, 0, stream>>>(NH_FRONT_ARGS);
+            else nh_front_kernel<256, 0, 1><<<B, 256, 0, stream>>>(NH_FRONT_ARGS);
+        } else if (getenv("NH_FRONT_PROF")) nh_front_kernel<1024, 1, 1><<<B, 1024, 0, stream>>>(NH_FRONT_ARGS);
+        else if (nh_front_threads == 1024) nh_front_kernel<1024, 0, 1><<<B, 1024, 0, stream>>>(NH_FRONT_ARGS);
+        else if (nh_front_threads == 512) nh_front_kernel<512, 0, 1><<<B, 512, 0, stream>>>(NH_FRONT_ARGS);
+        else nh_front_kernel<256, 0, 1><<<B, 256, 0, stream>>>(NH_FRONT_ARGS);
+#undef NH_FRONT_ARGS
+    }
+    if (br) {
+        assert(cudaEventRecord(br->fork, stream) == cudaSuccess);
+        for (int k = 0; k < br->nside; k++) assert(cudaStreamWaitEvent(br->side[k], br->fork, 0) == cudaSuccess);
+        stream = br->side[0];
+    }
+    static int decode_fused = getenv("NH_DECODE_FUSED") ? atoi(getenv("NH_DECODE_FUSED")) : 1; /* crop and terrain decode their cells from the obs */
+    float* gidx = decode_fused && a->training ? NULL : a->glyph_idx.data;
+    assert(!(br && !front && gidx) && "NH_TRAIN_BRANCH needs NH_DECODE_FUSED=1");
+    if (!front && gidx) nh_decode_kernel<<<nh_narrow_grid(grid_size(B * NH_MGRID), a->training), BLOCK_SIZE, 0, stream>>>(
+        a->glyph_idx.data, (const nh_obs_t*)input.data, B);
+    if (!front) nh_crop_kernel<<<nh_narrow_grid(grid_size(B * NH_CGRID), a->training), BLOCK_SIZE, 0, stream>>>(
+        a->crop_glyph.data, gidx, (const nh_obs_t*)input.data, B);
+    if (!front) nh_loc3_gather_kernel<<<nh_narrow_grid(grid_size(B * NH_LOC_IN), a->training), BLOCK_SIZE, 0, stream>>>(
         a->x_local.data, ew->locc_w.data, a->crop_glyph.data, nh_locc_lut_dev, B);
     NH_MM_BR(&a->x_local, &ew->loc_w, &a->loc_h1, ew->loc_b);
     NH_MM_BR(&a->loc_h1, &ew->loc2_w, &a->loc_out, ew->loc2_b);
+    if (br) { assert(cudaEventRecord(br->mid[0], stream) == cudaSuccess); stream = br->side[1]; }
 
     // terrain branch replaces the patch encoder: featurize (fwd-only, no
     // input grads) -> 592 -> 256 -> 128 into the glb slot
-    nh_terr_feat_kernel<<<B, 256, 0, stream>>>(
-        a->terr_tf.data, a->glyph_idx.data, input.data, nh_terrc_lut_dev,
+    static_assert(NH_OBS_SIZE % 2 == 0, "nh_terr_feat2_kernel reads 2-byte cells as aligned words");
+    if (sizeof(nh_obs_t) == 1 && !front && !gidx) { /* byte observations only; other builds keep the per-cell kernel */
+        static int grid = 0; if (!grid) { int per = 0; assert(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per, nh_terr_feat2_kernel, 256, 0) == cudaSuccess); grid = per * puf_grid_sms(); }
+        nh_terr_feat2_kernel<<<grid < B ? grid : B, 256, 0, stream>>>(a->terr_tf.data, (const nh_obs_t*)input.data, nh_terrc_lut_dev, nh_secband_lut_dev, B);
+    } else if (!front) nh_terr_feat_kernel<<<B, 256, 0, stream>>>(
+        a->terr_tf.data, gidx, (const nh_obs_t*)input.data, nh_terrc_lut_dev,
         nh_secband_lut_dev, B);
     NH_MM_BR(&a->terr_tf, &ew->terr1_w, &a->terr_h, ew->terr1_b);
     NH_MM_BR(&a->terr_h, &ew->terr2_w, &a->glb_out, ew->terr2_b);
+    if (br) { assert(cudaEventRecord(br->mid[1], stream) == cudaSuccess); stream = br->nside > 4 ? br->side[4] : br->side[0]; }
 
-    nh_inv_decode_kernel<<<grid_size(B * NH_INV), BLOCK_SIZE, 0, stream>>>(
-        a->inv_idx.data, input.data, B, NH_INV_OFF);
-    nh_inv_decode_kernel<<<grid_size(B * NH_INV), BLOCK_SIZE, 0, stream>>>(
-        a->invt_idx.data, input.data, B, NH_INVTRUE_OFF);
-    nh_inv_table_kernel<<<grid_size(NH_GLYPH_VOCAB * NH_INV_HID), BLOCK_SIZE, 0, stream>>>(
+    if (tok_on) {
+    if (a->training && (nh_inv_fused_mode() == 1 || nh_inv_fused_mode() == 3)) {
+        if (nh_refresh_tables) {
+        nh_inv_table_kernel<<<nh_narrow_grid(grid_size(NH_GLYPH_VOCAB * NH_INV_HID), a->training), BLOCK_SIZE, 0, stream>>>(
+            a->inv_T.data, a->e_eff.data, ew->inv1_w.data);
+        nh_inv_table_kernel<<<nh_narrow_grid(grid_size(NH_GLYPH_VOCAB * NH_INV_HID), a->training), BLOCK_SIZE, 0, stream>>>(
+            a->invt_T.data, a->e_eff.data, ew->invt_w.data);
+        }
+        nh_inv_wide_forward_sel((const nh_obs_t*)input.data, a->inv_T.data, a->invt_T.data, ew->inv1_b.data, ew->inv1s_w.data,
+            ew->mv1_w.data, ew->mv1_b.data, ew->mv2_w.data, ew->mv2_b.data, a->inv_out.data, a->concat.data, B, stream,
+            nh_ptr_fused_mode() == 1); /* the pointer decoder is the keys' only training reader */
+    } else {
+    if (!front) nh_inv_decode_kernel<<<nh_narrow_grid(grid_size(B * NH_INV), a->training), BLOCK_SIZE, 0, stream>>>(
+        a->inv_idx.data, (const nh_obs_t*)input.data, B, NH_INV_OFF);
+    if (!front) nh_inv_decode_kernel<<<nh_narrow_grid(grid_size(B * NH_INV), a->training), BLOCK_SIZE, 0, stream>>>(
+        a->invt_idx.data, (const nh_obs_t*)input.data, B, NH_INVTRUE_OFF);
+    if (!front && nh_refresh_tables) {
+    nh_inv_table_kernel<<<nh_narrow_grid(grid_size(NH_GLYPH_VOCAB * NH_INV_HID), a->training), BLOCK_SIZE, 0, stream>>>(
         a->inv_T.data, a->e_eff.data, ew->inv1_w.data);
-    nh_inv_table_kernel<<<grid_size(NH_GLYPH_VOCAB * NH_INV_HID), BLOCK_SIZE, 0, stream>>>(
+    nh_inv_table_kernel<<<nh_narrow_grid(grid_size(NH_GLYPH_VOCAB * NH_INV_HID), a->training), BLOCK_SIZE, 0, stream>>>(
         a->invt_T.data, a->e_eff.data, ew->invt_w.data);
-    nh_inv_sfeat_kernel<<<grid_size(B * NH_INV), BLOCK_SIZE, 0, stream>>>(
-        a->inv_sfeat.data, input.data, B);
-    nh_inv_gather_kernel<<<grid_size(B * NH_INV_FLAT), BLOCK_SIZE, 0, stream>>>(
+    }
+    if (!front) nh_sfeat_launch(a->inv_sfeat.data, (const nh_obs_t*)input.data, B, stream);
+    if (!front) nh_inv_gather_kernel<<<nh_narrow_grid(grid_size(B * NH_INV_FLAT), a->training), BLOCK_SIZE, 0, stream>>>(
         a->inv_out.data, a->inv_T.data, ew->inv1_b.data, ew->inv1s_w.data,
         a->inv_sfeat.data, a->inv_idx.data, a->invt_T.data, a->invt_idx.data, B);
+    bool inventory_fused = false;
+#ifndef NH_ENT_LINPOOL
+    if (!a->training && NH_CONCAT == 1698 && NH_MINV_OFF == 1010
+            && NH_INV == 55 && NH_INV_HID == 16 && NH_MV == 64)
+        inventory_fused = entity_fused_try(0, a->inv_out.data,
+            ew->mv1_w.data, ew->mv1_b.data, ew->mv2_w.data, ew->mv2_b.data,
+            a->inv_idx.data, a->concat.data, a->mvmax.data, B, stream);
+    if (a->training && nh_pack_mode()) {
+        nh_pack_forward<NH_INV, NH_PAD_GLYPH, NH_MINV_OFF>(0, a->inv_out.data, ew->mv1_w.data, ew->mv1_b.data, ew->mv2_w.data, ew->mv2_b.data, a->inv_idx.data, a->concat.data, a->mvmax.data, a->mh1.data, a->mvv.data, 0.2f, B, stream,
+            a->invt_idx.data, NH_INV * 4, a->inv_sfeat.data, NH_INV * NH_SFEAT * 2);
+        if (nh_pack_on()) inventory_fused = true;
+    }
+    if (a->training && nh_pack_mode() == 2) nh_pack_forward_check(0, NH_MINV_OFF, a->concat.data, a->mvmax.data, B, stream);
+#endif
+    if (!inventory_fused) {
     { Prec invf = {.data = a->inv_out.data, .shape = {B * NH_INV, NH_INV_HID}};
       Prec h1f = {.data = a->mh1.data, .shape = {B * NH_INV, NH_MV}};
       NH_MM_BR(&invf, &ew->mv1_w, &h1f, ew->mv1_b); }
@@ -1995,40 +3008,77 @@ static Prec nethack_encoder_forward(void* w, void* activations, Prec input, cuda
     nh_min_summax_kernel<<<grid_size(B * NH_MV), BLOCK_SIZE, 0, stream>>>(
         a->concat.data, a->mvmax.data, a->mvv.data, a->inv_idx.data,
         0.2f, NH_INV, NH_PAD_GLYPH, NH_MINV_OFF, B);
+    }
 #ifdef NH_NOPASS
-    nh_pass_kernel<<<grid_size(B * NH_PASS_DIM), BLOCK_SIZE, 0, stream>>>(
+    if (!front) nh_pass_launch(
         a->concat.data, a->inv_out.data, a->inv_sfeat.data, a->inv_idx.data,
-        7, NH_MINV_OFF + 2 * NH_MV, B);
+        7, NH_MINV_OFF + 2 * NH_MV, B, stream);
 #else
-    nh_pass_kernel<<<grid_size(B * NH_PASS_DIM), BLOCK_SIZE, 0, stream>>>(
+    if (!front) nh_pass_launch(
         a->concat.data, a->inv_out.data, a->inv_sfeat.data, a->inv_idx.data,
-        0, NH_MINV_OFF + 2 * NH_MV, B);
+        0, NH_MINV_OFF + 2 * NH_MV, B, stream);
 #endif
+    if (a->training && nh_inv_fused_mode() == 2) nh_inv_wide_forward_sel((const nh_obs_t*)input.data, a->inv_T.data, a->invt_T.data, ew->inv1_b.data, ew->inv1s_w.data,
+            ew->mv1_w.data, ew->mv1_b.data, ew->mv2_w.data, ew->mv2_b.data, a->inv_out.data, a->concat.data, B, stream);
+    }
+    }
 
-    nh_blstats_kernel<<<grid_size(B * 32), BLOCK_SIZE, 0, stream>>>(
-        a->bl_feats.data, input.data, B);
+    if (br) stream = main_stream;
+    if (!front) nh_blstats_kernel<<<grid_size(B * 32), BLOCK_SIZE, 0, stream>>>(
+        a->bl_feats.data, (const nh_obs_t*)input.data, B);
     NH_MM_BR(&a->bl_feats, &ew->bl_w, &a->bl_out, ew->bl_b);
 
 #ifdef NH_MSG_FROZEN
     cudaMemcpyAsync(ew->msg_w.data, nh_msg_w0_dev, (size_t)NH_MSG_VOCAB * NH_MSG_HID * sizeof(precision_t), cudaMemcpyDeviceToDevice, stream);
 #endif
-    nh_msg_ids_kernel<<<grid_size(B * NH_MSG_LEN), BLOCK_SIZE, 0, stream>>>(
-        a->msg_ids.data, input.data, B);
-    nh_msg_pool_kernel<<<B, NH_MSG_HID, 0, stream>>>(
+    if (!front) nh_msg_ids_kernel<<<nh_narrow_grid(grid_size(B * NH_MSG_LEN), a->training), BLOCK_SIZE, 0, stream>>>(
+        a->msg_ids.data, (const nh_obs_t*)input.data, B);
+    if (!front && nh_glue_fast()) nh_msg_pool2_kernel<<<B, NH_MSG_HID, 0, stream>>>(
+        a->msg_out.data, ew->msg_w.data, a->msg_ids.data, B);
+    else if (!front) nh_msg_pool_kernel<<<B, NH_MSG_HID, 0, stream>>>(
         a->msg_out.data, ew->msg_w.data, a->msg_ids.data, B);
 
-    nh_concat_kernel<<<grid_size(B * NH_CONCAT), BLOCK_SIZE, 0, stream>>>(
+    if (br) for (int i = 0; i < 2; i++) assert(cudaStreamWaitEvent(stream, br->mid[i], 0) == cudaSuccess);
+    if (nh_glue_fast()) nh_concat2_kernel<<<nh_narrow_grid(grid_size(B * (NH_SPELL_CONCAT_OFF / 2)), a->training), BLOCK_SIZE, 0, stream>>>(
+        a->concat.data, a->loc_out.data, a->glb_out.data,
+        (const precision_t*)NULL,
+        a->bl_out.data, a->bl_feats.data, a->msg_out.data, B);
+    else
+    nh_concat_kernel<<<nh_narrow_grid(grid_size(B * NH_CONCAT), a->training), BLOCK_SIZE, 0, stream>>>(
         a->concat.data, a->loc_out.data, a->glb_out.data,
         (const precision_t*)NULL, // invpool slice is width-0
         a->bl_out.data, a->bl_feats.data, a->msg_out.data, B);
     { // typed streams: tok -> deep values (48->64->64) -> 8-head pool
-    nh_lab_tok_kernel<<<grid_size(B * NH_LABK * NH_LAB_IN), BLOCK_SIZE, 0, stream>>>(
-        a->lm_tok.data, a->lm_gid.data, input.data, a->e_eff.data,
+    if (br) stream = br->side[2];
+    if (tok_on) {
+    if (a->training && nh_tt_mode() == 1) nh_tt_forward((const nh_obs_t*)input.data, a->e_eff.data, ew->mr_w.data, ew->ir_w.data, ew->mr_w.data, ew->mr_b.data,
+        nh_haz_lut_dev, NH_TOKM_OFF, 1, a->mrp.data, a->lm_gid.data, NULL, B, stream, nh_tt_fuse() ? a->concat.data : NULL, NH_MLM_OFF + 2 * NH_MV, 0);
+    else {
+    if (!front) nh_lab_tok_kernel<<<nh_narrow_grid(grid_size(B * NH_LABK * NH_LAB_IN), a->training), BLOCK_SIZE, 0, stream>>>(
+        a->lm_tok.data, a->lm_gid.data, (const nh_obs_t*)input.data, a->e_eff.data,
         nh_haz_lut_dev,
         NH_TOKM_OFF, 1, B);
     { Prec tokf = {.data = a->lm_tok.data, .shape = {B * NH_LABK, NH_LAB_IN}};
       Prec rpf = {.data = a->mrp.data, .shape = {B * NH_LABK, NH_INV_HID}};
       NH_MM_BR(&tokf, &ew->mr_w, &rpf, ew->mr_b); }
+    if (a->training && nh_tt_mode() == 2) nh_tt_forward((const nh_obs_t*)input.data, a->e_eff.data, ew->mr_w.data, ew->ir_w.data, ew->mr_w.data, ew->mr_b.data,
+        nh_haz_lut_dev, NH_TOKM_OFF, 1, a->mrp.data, a->lm_gid.data, NULL, B, stream);
+    }
+    bool monster_fused = false;
+#ifndef NH_ENT_LINPOOL
+    if (!a->training && NH_CONCAT == 1698 && NH_MLM_OFF == 1394
+            && NH_LABK == 16 && NH_INV_HID == 16 && NH_MV == 64)
+        monster_fused = entity_fused_try(1, a->mrp.data,
+            ew->mm1_w.data, ew->mm1_b.data, ew->mm2_w.data, ew->mm2_b.data,
+            a->lm_gid.data, a->concat.data, a->mvmaxm.data, B, stream);
+    if (a->training && nh_pack_mode()) {
+        nh_pack_forward<NH_LABK, -1, NH_MLM_OFF>(1, a->mrp.data, ew->mm1_w.data, ew->mm1_b.data, ew->mm2_w.data, ew->mm2_b.data, a->lm_gid.data, a->concat.data, a->mvmaxm.data, a->mh1m.data, a->mvm.data, 0.25f, B, stream,
+            a->lm_tok.data, NH_LABK * NH_LAB_IN * 2);
+        if (nh_pack_on()) monster_fused = true;
+    }
+    if (a->training && nh_pack_mode() == 2) nh_pack_forward_check(1, NH_MLM_OFF, a->concat.data, a->mvmaxm.data, B, stream);
+#endif
+    if (!monster_fused) {
     { Prec rpf = {.data = a->mrp.data, .shape = {B * NH_LABK, NH_INV_HID}};
       Prec h1f = {.data = a->mh1m.data, .shape = {B * NH_LABK, NH_MV}};
       NH_MM_BR(&rpf, &ew->mm1_w, &h1f, ew->mm1_b); }
@@ -2038,14 +3088,40 @@ static Prec nethack_encoder_forward(void* w, void* activations, Prec input, cuda
     nh_min_summax_kernel<<<grid_size(B * NH_MV), BLOCK_SIZE, 0, stream>>>(
         a->concat.data, a->mvmaxm.data, a->mvm.data, a->lm_gid.data,
         0.25f, NH_LABK, -1, NH_MLM_OFF, B);
+    }
+    if (!(a->training && nh_tt_mode() == 1 && nh_tt_fuse()))
     nh_min_sgate_kernel<<<grid_size(B * NH_INV_HID), BLOCK_SIZE, 0, stream>>>(
         a->concat.data, a->mrp.data, a->lm_tok.data, a->lm_gid.data,
         0, NH_MLM_OFF + 2 * NH_MV, B);
-    nh_lab_tok_kernel<<<grid_size(B * NH_LABK * NH_LAB_IN), BLOCK_SIZE, 0, stream>>>(
-        a->li_tok.data, a->li_gid.data, input.data, a->e_eff.data, NULL, NH_TOKI_OFF, 0, B);
+    }
+    if (br) stream = br->side[3];
+    if (tok_on) {
+    if (a->training && nh_tt_mode() == 1) nh_tt_forward((const nh_obs_t*)input.data, a->e_eff.data, ew->mr_w.data, ew->ir_w.data, ew->ir_w.data, ew->ir_b.data,
+        NULL, NH_TOKI_OFF, 0, a->irp.data, a->li_gid.data, a->li_tok.data, B, stream, nh_tt_fuse() ? a->concat.data : NULL, NH_MLI_OFF + 2 * NH_MV, 1);
+    else {
+    if (!front) nh_lab_tok_kernel<<<nh_narrow_grid(grid_size(B * NH_LABK * NH_LAB_IN), a->training), BLOCK_SIZE, 0, stream>>>(
+        a->li_tok.data, a->li_gid.data, (const nh_obs_t*)input.data, a->e_eff.data, NULL, NH_TOKI_OFF, 0, B);
     { Prec tokf = {.data = a->li_tok.data, .shape = {B * NH_LABK, NH_LAB_IN}};
       Prec rpf = {.data = a->irp.data, .shape = {B * NH_LABK, NH_INV_HID}};
       NH_MM_BR(&tokf, &ew->ir_w, &rpf, ew->ir_b); }
+    if (a->training && nh_tt_mode() == 2) nh_tt_forward((const nh_obs_t*)input.data, a->e_eff.data, ew->mr_w.data, ew->ir_w.data, ew->ir_w.data, ew->ir_b.data,
+        NULL, NH_TOKI_OFF, 0, a->irp.data, a->li_gid.data, NULL, B, stream);
+    }
+    bool item_fused = false;
+#ifndef NH_ENT_LINPOOL
+    if (!a->training && NH_CONCAT == 1698 && NH_MLI_OFF == 1538
+            && NH_LABK == 16 && NH_INV_HID == 16 && NH_MV == 64)
+        item_fused = entity_fused_try(2, a->irp.data,
+            ew->im1_w.data, ew->im1_b.data, ew->im2_w.data, ew->im2_b.data,
+            a->li_gid.data, a->concat.data, a->mvmaxi.data, B, stream);
+    if (a->training && nh_pack_mode()) {
+        nh_pack_forward<NH_LABK, -1, NH_MLI_OFF>(2, a->irp.data, ew->im1_w.data, ew->im1_b.data, ew->im2_w.data, ew->im2_b.data, a->li_gid.data, a->concat.data, a->mvmaxi.data, a->mh1i.data, a->mvi.data, 0.25f, B, stream,
+            a->li_tok.data, NH_LABK * NH_LAB_IN * 2);
+        if (nh_pack_on()) item_fused = true;
+    }
+    if (a->training && nh_pack_mode() == 2) nh_pack_forward_check(2, NH_MLI_OFF, a->concat.data, a->mvmaxi.data, B, stream);
+#endif
+    if (!item_fused) {
     { Prec rpf = {.data = a->irp.data, .shape = {B * NH_LABK, NH_INV_HID}};
       Prec h1f = {.data = a->mh1i.data, .shape = {B * NH_LABK, NH_MV}};
       NH_MM_BR(&rpf, &ew->im1_w, &h1f, ew->im1_b); }
@@ -2055,13 +3131,33 @@ static Prec nethack_encoder_forward(void* w, void* activations, Prec input, cuda
     nh_min_summax_kernel<<<grid_size(B * NH_MV), BLOCK_SIZE, 0, stream>>>(
         a->concat.data, a->mvmaxi.data, a->mvi.data, a->li_gid.data,
         0.25f, NH_LABK, -1, NH_MLI_OFF, B);
+    }
+    if (!(a->training && nh_tt_mode() == 1 && nh_tt_fuse()))
     nh_min_sgate_kernel<<<grid_size(B * NH_INV_HID), BLOCK_SIZE, 0, stream>>>(
         a->concat.data, a->irp.data, a->li_tok.data, a->li_gid.data,
         1, NH_MLI_OFF + 2 * NH_MV, B);
     }
-    nh_spkey_kernel<<<grid_size(B * NH_SPELL_SLOTS * NH_SPKEY), BLOCK_SIZE, 0, stream>>>(
+    }
+    if (br) stream = br->nside > 5 ? br->side[5] : br->side[1];
+    if (tok_on) {
+    if (!front) nh_spkey_kernel<<<nh_narrow_grid(grid_size(B * NH_SPELL_SLOTS * NH_SPKEY), a->training), BLOCK_SIZE, 0, stream>>>(
         a->spk_keys.data, a->spk_in.data, a->spell_idx.data,
-        ew->spk_w.data, a->e_eff.data, input.data, B);
+        ew->spk_w.data, a->e_eff.data, (const nh_obs_t*)input.data, B);
+    bool spell_fused = false;
+#ifndef NH_ENT_LINPOOL
+    if (!a->training && NH_CONCAT == 1698 && NH_SPELL_CONCAT_OFF == 838
+            && NH_SPELL_SLOTS == 8 && NH_SPM == 64 && NH_INV_HID == 16 && NH_MV == 64)
+        spell_fused = entity_fused_try(3, a->spk_keys.data,
+            ew->spm1_w.data, ew->spm1_b.data, ew->spm2_w.data, ew->spm2_b.data,
+            a->spell_idx.data, a->concat.data, a->spvmax.data, B, stream);
+    if (a->training && nh_pack_mode()) {
+        nh_pack_forward<NH_SPELL_SLOTS, -1, NH_SPELL_CONCAT_OFF>(3, a->spk_keys.data, ew->spm1_w.data, ew->spm1_b.data, ew->spm2_w.data, ew->spm2_b.data, a->spell_idx.data, a->concat.data, a->spvmax.data, a->sph1.data, a->spv.data, 0.25f, B, stream,
+            a->spk_in.data, NH_SPELL_SLOTS * NH_SPIN * 2);
+        if (nh_pack_on()) spell_fused = true;
+    }
+    if (a->training && nh_pack_mode() == 2) nh_pack_forward_check(3, NH_SPELL_CONCAT_OFF, a->concat.data, a->spvmax.data, B, stream);
+#endif
+    if (!spell_fused) {
     { Prec kf = {.data = a->spk_keys.data, .shape = {B * NH_SPELL_SLOTS, NH_SPKEY}};
       Prec hf = {.data = a->sph1.data, .shape = {B * NH_SPELL_SLOTS, NH_SPM}};
       NH_MM_BR(&kf, &ew->spm1_w, &hf, ew->spm1_b); }
@@ -2071,12 +3167,28 @@ static Prec nethack_encoder_forward(void* w, void* activations, Prec input, cuda
     nh_min_summax_kernel<<<grid_size(B * NH_SPM), BLOCK_SIZE, 0, stream>>>(
         a->concat.data, a->spvmax.data, a->spv.data, a->spell_idx.data,
         0.25f, NH_SPELL_SLOTS, -1, NH_SPELL_CONCAT_OFF, B);
-    nh_sp_doorstep_kernel<<<grid_size(B * 4), BLOCK_SIZE, 0, stream>>>(
-        a->concat.data, input.data, B);
-    nh_idemb_kernel<<<grid_size(B), BLOCK_SIZE, 0, stream>>>(
-        a->concat.data, a->ide_idx.data, input.data,
+    }
+    }
+    if (!front) nh_sp_doorstep_kernel<<<grid_size(B * 4), BLOCK_SIZE, 0, stream>>>(
+        a->concat.data, (const nh_obs_t*)input.data, B);
+    if (!front) nh_idemb_warp_kernel<<<grid_size(B * 32), BLOCK_SIZE, 0, stream>>>(
+        a->concat.data, a->ide_idx.data, (const nh_obs_t*)input.data,
         ew->ide_role_w.data, ew->ide_race_w.data,
         ew->ide_gend_w.data, ew->ide_algn_w.data, B);
+    if (br) {
+        stream = main_stream;
+        for (int k = 0; k < br->nside; k++) {
+            assert(cudaEventRecord(br->join[k], br->side[k]) == cudaSuccess);
+            assert(cudaStreamWaitEvent(stream, br->join[k], 0) == cudaSuccess);
+        }
+        if (br->pre_pending) { assert(cudaStreamWaitEvent(stream, br->pre, 0) == cudaSuccess); br->pre_pending = 0; }
+    }
+    static int occ = getenv("NH_OCC_PROBE") ? atoi(getenv("NH_OCC_PROBE")) : 0;
+    if (occ && a->training) {
+        static bool reg = false; if (!reg) { reg = true; atexit(nh_occ_report); }
+        nh_occ_kernel<<<(B + 255) / 256, 256, 0, stream>>>(a->inv_idx.data, a->lm_gid.data, a->li_gid.data, a->spell_idx.data,
+            (const unsigned short*)a->inv_out.data, (const unsigned short*)a->mrp.data, (const unsigned short*)a->irp.data, (const unsigned short*)a->spk_keys.data, B, occ);
+    }
     NH_MM_BR(&a->concat, &ew->proj_w, &a->out, ew->proj_b);
     return a->out;
 }
@@ -2093,45 +3205,61 @@ static void nethack_encoder_backward(void* w, void* activations, Prec grad, cuda
     // fixed-point bias-grad accumulators: [proj H | loc 256 | glb2/terr2 128 | bl 64 | glb1 16? | inv1 | inv2 128?]
     long long* bacc = (long long*)a->bias_acc.data;
     cudaMemsetAsync(bacc, 0, (H + NH_LOC_HID + NH_GLB_HID + NH_BL_HID + NH_BACC_GLB1 + NH_INV_HID + NH_BACC_INVP) * sizeof(long long), stream);
-    nh_relu_bias_bwd_kernel<<<nh_colsum_grid((int64_t)B * H, H), BLOCK_SIZE, H * sizeof(long long), stream>>>(
-        grad.data, a->out.data, bacc, (int64_t)B * H, H);
+    nh_relu_bias_backward(grad.data, a->out.data, bacc, (int64_t)B * H, H, stream);
     puf_mm_tn(&grad, &a->concat, &a->proj_wgrad, stream);
 
 
     Prec grad_concat = {.data = a->concat.data, .shape = {B, NH_CONCAT}};
     puf_mm_nn(&grad, &ew->proj_w, &grad_concat, stream);
+    if (nh_free & 2) return;
+    /* NH_TRAIN_BRANCH=2: branch backwards on the side streams; embed-grad flushes stay on the main stream after the join, in order */
+    NhBranch* bb = a->training && nh_train_branch() >= 2 ? nh_branch_find(stream) : NULL;
+    cudaStream_t main_bwd = stream;
+    long long* dE_s = (long long*)a->dE_i.data;
+    if (nh_tt_mode() == 1) nh_tt_zero(stream);
+    if (bb) {
+        assert((nh_inv_fused_mode() == 1 || nh_inv_fused_mode() == 3) && g_nh_dE2_addr && "NH_TRAIN_BRANCH=2: fused inventory (pack/ebf scratch is per-stream-serial)");
+        dE_s = g_nh_dE2_addr;
+        cudaMemsetAsync(a->embed_wgrad.data, 0, (size_t)NH_GLYPH_VOCAB * NH_EMBED_DIM * sizeof(precision_t), stream);
+        cudaMemsetAsync(a->dE_i.data, 0, (size_t)NH_GLYPH_VOCAB * NH_EMBED_DIM * sizeof(long long), stream);
+        cudaMemsetAsync(dE_s, 0, (size_t)NH_GLYPH_VOCAB * NH_EMBED_DIM * sizeof(long long), stream);
+        assert(cudaEventRecord(bb->fork, stream) == cudaSuccess);
+        for (int k = 0; k < bb->nside; k++) assert(cudaStreamWaitEvent(bb->side[k], bb->fork, 0) == cudaSuccess);
+    }
 
+    if (nh_embed_reduce_bits() & 1) {
+    nh_idemb_grad_parallel_kernel<<<(13 * NH_IDE_ROLE + 5 * NH_IDE_RACE
+        + 2 * NH_IDE_GEND + 3 * NH_IDE_ALGN), 256, 0, stream>>>(
+        a->ide_role_wgrad.data, a->ide_race_wgrad.data, a->ide_gend_wgrad.data,
+        a->ide_algn_wgrad.data, grad_concat.data, a->ide_idx.data, B);
+    } else {
     nh_idemb_grad_kernel<<<grid_size(13 * NH_IDE_ROLE + 5 * NH_IDE_RACE
         + 2 * NH_IDE_GEND + 3 * NH_IDE_ALGN), BLOCK_SIZE, 0, stream>>>(
         a->ide_role_wgrad.data, a->ide_race_wgrad.data, a->ide_gend_wgrad.data,
         a->ide_algn_wgrad.data, grad_concat.data, a->ide_idx.data, B);
+    }
 
     // Local view: wgrad against saved x_local, then the input grad overwrites
     // x_local in place before scattering into the embed table.
-    nh_slice_kernel<<<grid_size(B * NH_LOC_HID), BLOCK_SIZE, 0, stream>>>(
-        a->loc_grad.data, grad_concat.data, B, NH_CONCAT, 0, NH_LOC_HID);
-    nh_relu_bias_bwd_kernel<<<nh_colsum_grid((int64_t)B * NH_LOC_HID, NH_LOC_HID), BLOCK_SIZE, NH_LOC_HID * sizeof(long long), stream>>>(
-        a->loc_grad.data, a->loc_out.data, bacc + H, (int64_t)B * NH_LOC_HID, NH_LOC_HID);
+    if (bb) stream = bb->side[0];
+    nh_slice_relu_bias_backward(a->loc_grad.data, grad_concat.data, 0, a->loc_out.data, bacc + H, B, NH_LOC_HID, stream);
     Prec locg = {.data = a->loc_grad.data, .shape = {B, NH_LOC_HID}};
     // second layer: dW2 = dout^T h1, dh1 = dout W2 (in place over h1 after wgrad), relu mask + own bias acc
     puf_mm_tn(&locg, &a->loc_h1, &a->loc2_wgrad, stream);
     Prec dh1 = {.data = a->loc_h1_grad.data, .shape = {B, NH_LOC_H1}};
     puf_mm_nn(&locg, &ew->loc2_w, &dh1, stream);
     cudaMemsetAsync(a->loc1b_acc.data, 0, NH_LOC_H1 * sizeof(long long), stream);
-    nh_relu_bias_bwd_kernel<<<nh_colsum_grid((int64_t)B * NH_LOC_H1, NH_LOC_H1), BLOCK_SIZE, NH_LOC_H1 * sizeof(long long), stream>>>(
-        dh1.data, a->loc_h1.data, (long long*)a->loc1b_acc.data, (int64_t)B * NH_LOC_H1, NH_LOC_H1);
+    nh_relu_bias_backward(dh1.data, a->loc_h1.data, (long long*)a->loc1b_acc.data, (int64_t)B * NH_LOC_H1, NH_LOC_H1, stream);
     nh_fxp_to_precision_kernel<<<grid_size(NH_LOC_H1), BLOCK_SIZE, 0, stream>>>(
         a->loc_bgrad.data, (long long*)a->loc1b_acc.data, NH_LOC_H1);
     puf_mm_tn(&dh1, &a->x_local, &a->loc_wgrad, stream);
     Prec dx_local = {.data = a->x_local.data, .shape = {B, NH_LOC_IN}};
     puf_mm_nn(&dh1, &ew->loc_w, &dx_local, stream);
 
+    if (bb) stream = bb->side[1];
     // Global view: relu mask + b2 grad, then the fused max backward (dW2 via
     // fixed-point staging, dt16 overwrites t16), then b1's column sum.
-    nh_slice_kernel<<<grid_size(B * NH_GLB_HID), BLOCK_SIZE, 0, stream>>>(
-        a->glb_grad.data, grad_concat.data, B, NH_CONCAT, NH_LOC_HID, NH_GLB_HID);
-    nh_relu_bias_bwd_kernel<<<nh_colsum_grid((int64_t)B * NH_GLB_HID, NH_GLB_HID), BLOCK_SIZE, NH_GLB_HID * sizeof(long long), stream>>>(
-        a->glb_grad.data, a->glb_out.data, bacc + H + NH_LOC_HID, (int64_t)B * NH_GLB_HID, NH_GLB_HID);
+    nh_slice_relu_bias_backward(a->glb_grad.data, grad_concat.data, NH_LOC_HID, a->glb_out.data, bacc + H + NH_LOC_HID, B, NH_GLB_HID, stream);
     // terrain MLP backward: features are inputs (no grad past terr_tf); the
     // bacc glb2 slot above carries terr2_b's grad.
     { Prec glbg = {.data = a->glb_grad.data, .shape = {B, NH_GLB_HID}};
@@ -2139,8 +3267,7 @@ static void nethack_encoder_backward(void* w, void* activations, Prec grad, cuda
       Prec tdh = {.data = a->terr_dh.data, .shape = {B, NH_TERR_H1}};
       puf_mm_nn(&glbg, &ew->terr2_w, &tdh, stream);
       cudaMemsetAsync(a->terr1b_acc.data, 0, NH_TERR_H1 * sizeof(long long), stream);
-      nh_relu_bias_bwd_kernel<<<nh_colsum_grid((int64_t)B * NH_TERR_H1, NH_TERR_H1), BLOCK_SIZE, NH_TERR_H1 * sizeof(long long), stream>>>(
-          tdh.data, a->terr_h.data, (long long*)a->terr1b_acc.data, (int64_t)B * NH_TERR_H1, NH_TERR_H1);
+      nh_relu_bias_backward(tdh.data, a->terr_h.data, (long long*)a->terr1b_acc.data, (int64_t)B * NH_TERR_H1, NH_TERR_H1, stream);
       nh_fxp_to_precision_kernel<<<grid_size(NH_TERR_H1), BLOCK_SIZE, 0, stream>>>(
           a->terr1_bgrad.data, (long long*)a->terr1b_acc.data, NH_TERR_H1);
       puf_mm_tn(&tdh, &a->terr_tf, &a->terr1_wgrad, stream); }
@@ -2152,14 +3279,36 @@ static void nethack_encoder_backward(void* w, void* activations, Prec grad, cuda
     // sum channel backward: dih = 0.2*occ*g_isum -> relu gate (+isum bias acc)
     // -> isum wgrad; its dinv via mm_nn is the FIRST writer of inv_grad
     // (mirrors the max-bwd's write-all contract); wield readout adds next.
+    if (bb) stream = bb->side[2];
+    if (!(nh_free & 1) && (nh_inv_fused_mode() == 1 || nh_inv_fused_mode() == 3)) {
+        cudaMemsetAsync(a->dTinv_i.data, 0, (size_t)NH_ITBL * NH_INV_HID * sizeof(long long), stream);
+        cudaMemsetAsync(a->dTtrue_i.data, 0, (size_t)NH_ITBL * NH_INV_HID * sizeof(long long), stream);
+        nh_inv_wide_backward_sel(ew->mv1_w.data, ew->mv1_b.data, ew->mv2_w.data, ew->mv2_b.data, grad_concat.data, nh_ptr_keygrad ? nh_ptr_keygrad->data : NULL,
+            (long long*)a->dTinv_i.data, (long long*)a->dTtrue_i.data, bacc + H + NH_LOC_HID + NH_GLB_HID + NH_BL_HID + NH_BACC_GLB1,
+            a->mv1_wgrad.data, a->mv2_wgrad.data, a->mv1_bgrad.data, a->mv2_bgrad.data, a->inv1s_wgrad.data, B, stream);
+        nh_fxp_to_precision_kernel<<<grid_size(NH_GLYPH_VOCAB * NH_INV_HID), BLOCK_SIZE, 0, stream>>>(
+            a->dTinv.data, (long long*)a->dTinv_i.data, NH_ITBL * NH_INV_HID);
+        puf_mm_tn(&a->dTinv, &a->e_eff, &a->inv1_wgrad, stream);
+        nh_fxp_to_precision_kernel<<<grid_size(NH_GLYPH_VOCAB * NH_INV_HID), BLOCK_SIZE, 0, stream>>>(
+            a->dTtrue.data, (long long*)a->dTtrue_i.data, NH_ITBL * NH_INV_HID);
+        puf_mm_tn(&a->dTtrue, &a->e_eff, &a->invt_wgrad, stream);
+        if (bb) { /* the inventory's dE GEMMs before the join, on its own stream */
+            puf_mm_nn(&a->dTinv, &ew->inv1_w, &a->dE_tmp, stream);
+            Prec t2 = {.data = g_nh_dEt2, .shape = {NH_GLYPH_VOCAB, NH_EMBED_DIM}};
+            puf_mm_nn(&a->dTtrue, &ew->invt_w, &t2, stream);
+        }
+    } else if (!(nh_free & 1)) {
+    if (nh_ebf_mode() == 1) {
+        if (!nh_pack_on()) nh_ent_bwd_fused<NH_INV, NH_PAD_GLYPH, NH_MINV_OFF>(a->mh1.data, a->mvv.data, a->inv_out.data, ew->mv1_w.data, ew->mv2_w.data, grad_concat.data, a->mvmax.data, a->inv_idx.data, 0.2f, B,
+            a->inv_grad.data, a->mv1_wgrad.data, a->mv2_wgrad.data, a->mv1_bgrad.data, a->mv2_bgrad.data, stream); // FIRST writer of inv_grad
+        if (nh_pack_mode()) nh_pack_backward<NH_INV, NH_PAD_GLYPH, NH_MINV_OFF>(0, a->mh1.data, a->mvv.data, a->inv_out.data, ew->mv1_w.data, ew->mv2_w.data, grad_concat.data, a->mvmax.data, a->inv_idx.data, 0.2f, B,
+            a->inv_grad.data, a->mv1_wgrad.data, a->mv2_wgrad.data, a->mv1_bgrad.data, a->mv2_bgrad.data, stream);
+    } else {
     cudaMemsetAsync(a->mv1b_acc.data, 0, NH_MV * sizeof(long long), stream);
     cudaMemsetAsync(a->mv2b_acc.data, 0, NH_MV * sizeof(long long), stream);
-    nh_min_dv_kernel<<<grid_size((int64_t)B * NH_INV * NH_MV), BLOCK_SIZE, 0, stream>>>(
+    nh_entity_pool_backward<NH_INV, NH_PAD_GLYPH, NH_MINV_OFF, NH_MV>(
         a->mdv.data, grad_concat.data, a->mvmax.data, a->inv_idx.data,
-        0.2f, NH_INV, NH_PAD_GLYPH, NH_MINV_OFF, B);
-    NH_ENT_LAST_BWD<<<nh_colsum_grid((int64_t)B * NH_INV * NH_MV, NH_MV), BLOCK_SIZE, NH_MV * sizeof(long long), stream>>>(
-        a->mdv.data, a->mvv.data, (long long*)a->mv2b_acc.data,
-        (int64_t)B * NH_INV * NH_MV, NH_MV);
+        a->mvv.data, (long long*)a->mv2b_acc.data, 0.2f, B, stream);
     nh_fxp_to_precision_kernel<<<grid_size(NH_MV), BLOCK_SIZE, 0, stream>>>(
         a->mv2_bgrad.data, (long long*)a->mv2b_acc.data, NH_MV);
     { Prec dvf = {.data = a->mdv.data, .shape = {B * NH_INV, NH_MV}};
@@ -2167,9 +3316,8 @@ static void nethack_encoder_backward(void* w, void* activations, Prec grad, cuda
       puf_mm_tn(&dvf, &h1f, &a->mv2_wgrad, stream);
       Prec dh1f = {.data = a->mdh1.data, .shape = {B * NH_INV, NH_MV}};
       puf_mm_nn(&dvf, &ew->mv2_w, &dh1f, stream); }
-    nh_relu_bias_bwd_kernel<<<nh_colsum_grid((int64_t)B * NH_INV * NH_MV, NH_MV), BLOCK_SIZE, NH_MV * sizeof(long long), stream>>>(
-        a->mdh1.data, a->mh1.data, (long long*)a->mv1b_acc.data,
-        (int64_t)B * NH_INV * NH_MV, NH_MV);
+    nh_relu_bias_backward(a->mdh1.data, a->mh1.data, (long long*)a->mv1b_acc.data,
+        (int64_t)B * NH_INV * NH_MV, NH_MV, stream);
     nh_fxp_to_precision_kernel<<<grid_size(NH_MV), BLOCK_SIZE, 0, stream>>>(
         a->mv1_bgrad.data, (long long*)a->mv1b_acc.data, NH_MV);
     { Prec dh1f = {.data = a->mdh1.data, .shape = {B * NH_INV, NH_MV}};
@@ -2177,14 +3325,17 @@ static void nethack_encoder_backward(void* w, void* activations, Prec grad, cuda
       puf_mm_tn(&dh1f, &invf, &a->mv1_wgrad, stream);
       Prec dinvf = {.data = a->inv_grad.data, .shape = {B * NH_INV, NH_INV_HID}};
       puf_mm_nn(&dh1f, &ew->mv1_w, &dinvf, stream); } // FIRST writer of inv_grad
+    if (nh_ebf_mode() == 2) nh_ent_bwd_check<NH_INV, NH_PAD_GLYPH, NH_MINV_OFF>(0, a->mh1.data, a->mvv.data, a->inv_out.data, ew->mv1_w.data, ew->mv2_w.data, grad_concat.data, a->mvmax.data, a->inv_idx.data, 0.2f, B,
+            a->inv_grad.data, a->mv1_wgrad.data, a->mv2_wgrad.data, a->mv1_bgrad.data, a->mv2_bgrad.data, stream);
+    }
 #ifdef NH_NOPASS
-    nh_passbwd_kernel<<<grid_size((int64_t)B * NH_INV * NH_INV_HID), BLOCK_SIZE, 0, stream>>>(
+    nh_passbwd_launch(
         a->inv_grad.data, grad_concat.data, a->inv_sfeat.data, a->inv_idx.data,
-        7, NH_MINV_OFF + 2 * NH_MV, B);
+        7, NH_MINV_OFF + 2 * NH_MV, B, stream);
 #else
-    nh_passbwd_kernel<<<grid_size((int64_t)B * NH_INV * NH_INV_HID), BLOCK_SIZE, 0, stream>>>(
+    nh_passbwd_launch(
         a->inv_grad.data, grad_concat.data, a->inv_sfeat.data, a->inv_idx.data,
-        0, NH_MINV_OFF + 2 * NH_MV, B);
+        0, NH_MINV_OFF + 2 * NH_MV, B, stream);
 #endif
     // pointer-decoder key grads: second consumer of inv_out, summed before
     // the relu mask (both paths read the post-relu slot vectors)
@@ -2193,13 +3344,14 @@ static void nethack_encoder_backward(void* w, void* activations, Prec grad, cuda
             a->inv_grad.data, nh_ptr_keygrad->data, B * NH_INV_FLAT);
     // attention tail: third consumer of inv_out, also pre-relu-mask
     // no encoder attention under MIN
-    nh_relu_bias_bwd_kernel<<<nh_colsum_grid((int64_t)B * NH_INV_FLAT, NH_INV_HID), BLOCK_SIZE, NH_INV_HID * sizeof(long long), stream>>>(
-        a->inv_grad.data, a->inv_out.data, bacc + H + NH_LOC_HID + NH_GLB_HID + NH_BL_HID + NH_BACC_GLB1,
-        (int64_t)B * NH_INV_FLAT, NH_INV_HID);
+    if (nh_pack_fold()) nhpk_fold_kernel<NH_INV, NH_INV_HID><<<B, 256, 0, stream>>>(0, a->inv_grad.data);
+    nh_relu_bias_backward(a->inv_grad.data, a->inv_out.data, bacc + H + NH_LOC_HID + NH_GLB_HID + NH_BL_HID + NH_BACC_GLB1,
+        (int64_t)B * NH_INV_FLAT, NH_INV_HID, stream);
     // state-path weight grad: dW_s = dslot^T @ sfeat over the B*55 slot rows
     Prec dsflat = {.data = a->inv_grad.data, .shape = {B * NH_INV, NH_INV_HID}};
     Prec sfflat = {.data = a->inv_sfeat.data, .shape = {B * NH_INV, NH_SFEAT}};
-    puf_mm_tn(&dsflat, &sfflat, &a->inv1s_wgrad, stream);
+    if (nh_pack_fold()) nh_pack_wgrad<NH_INV, NH_INV_HID, NH_SFEAT>(0, a->inv_grad.data, a->inv_sfeat.data, a->inv1s_wgrad.data, B, stream);
+    else puf_mm_tn(&dsflat, &sfflat, &a->inv1s_wgrad, stream);
     cudaMemsetAsync(a->dTinv_i.data, 0, (size_t)NH_ITBL * NH_INV_HID * sizeof(long long), stream);
     nh_dTinv_scatter_kernel<<<grid_size((int64_t)B * NH_INV_FLAT), BLOCK_SIZE, 0, stream>>>(
         (long long*)a->dTinv_i.data, a->inv_grad.data, a->inv_idx.data, (int64_t)B * NH_INV_FLAT, 0);
@@ -2213,37 +3365,66 @@ static void nethack_encoder_backward(void* w, void* activations, Prec grad, cuda
     nh_fxp_to_precision_kernel<<<grid_size(NH_GLYPH_VOCAB * NH_INV_HID), BLOCK_SIZE, 0, stream>>>(
         a->dTtrue.data, (long long*)a->dTtrue_i.data, NH_ITBL * NH_INV_HID);
     puf_mm_tn(&a->dTtrue, &a->e_eff, &a->invt_wgrad, stream);
+    }
 
+    if (bb) stream = bb->side[1];
     // Blstats branch (raw-feature slice of concat has no upstream params)
-    nh_slice_kernel<<<grid_size(B * NH_BL_HID), BLOCK_SIZE, 0, stream>>>(
-        a->bl_grad.data, grad_concat.data, B, NH_CONCAT, NH_LOC_HID + NH_GLB_HID + NH_INVP_DIM, NH_BL_HID);
-    nh_relu_bias_bwd_kernel<<<nh_colsum_grid((int64_t)B * NH_BL_HID, NH_BL_HID), BLOCK_SIZE, NH_BL_HID * sizeof(long long), stream>>>(
-        a->bl_grad.data, a->bl_out.data, bacc + H + NH_LOC_HID + NH_GLB_HID, (int64_t)B * NH_BL_HID, NH_BL_HID);
+    nh_slice_relu_bias_backward(a->bl_grad.data, grad_concat.data, NH_LOC_HID + NH_GLB_HID + NH_INVP_DIM, a->bl_out.data, bacc + H + NH_LOC_HID + NH_GLB_HID, B, NH_BL_HID, stream);
     Prec blg = {.data = a->bl_grad.data, .shape = {B, NH_BL_HID}};
     puf_mm_tn(&blg, &a->bl_feats, &a->bl_wgrad, stream);
 
+    if (bb) stream = main_bwd;
     // Message branch: scatter (1/sqrt(count+1))*dout into the trigram embedding
     // grad (fixed-point). Reads its grad straight off the concat-grad slice;
     // ids saved from the forward, so no obs re-read.
-    cudaMemsetAsync(a->dmsg_acc.data, 0, (size_t)NH_MSG_VOCAB * NH_MSG_HID * sizeof(long long), stream);
-    nh_msg_bwd_kernel<<<B, NH_MSG_HID, 0, stream>>>(
-        (long long*)a->dmsg_acc.data, grad_concat.data, a->msg_ids.data, B);
-    nh_fxp_to_precision_kernel<<<grid_size(NH_MSG_VOCAB * NH_MSG_HID), BLOCK_SIZE, 0, stream>>>(
-        a->msg_wgrad.data, (long long*)a->dmsg_acc.data, NH_MSG_VOCAB * NH_MSG_HID);
+    int msg_shards = nh_msg_grad_shards();
+    if (nh_msg_gemm_mode()) {
+        assert(g_msg_C && "nh_msg_gemm_init before capture");
+        nh_msg_counts_kernel<<<B, NH_MSG_HID, 0, stream>>>(g_msg_C, g_msg_G, grad_concat.data, a->msg_ids.data, B);
+        Prec cf = {.data = g_msg_C, .shape = {B, NH_MSG_VOCAB}}, gf = {.data = g_msg_G, .shape = {B, NH_MSG_HID}};
+        Prec wf = {.data = nh_msg_gemm_mode() == 2 ? g_msg_sc : a->msg_wgrad.data, .shape = {NH_MSG_VOCAB, NH_MSG_HID}};
+        puf_mm_tn(&cf, &gf, &wf, stream);
+    }
+    if (nh_msg_gemm_mode() != 1) {
+    cudaMemsetAsync(a->dmsg_acc.data, 0, (size_t)msg_shards * NH_MSG_VOCAB * NH_MSG_HID * sizeof(long long), stream);
+    if (msg_shards > 1) {
+        nh_msg_bwd_shards_kernel<<<B, NH_MSG_HID, 0, stream>>>(
+            (long long*)a->dmsg_acc.data, grad_concat.data, a->msg_ids.data, B, msg_shards);
+        nh_msg_reduce_shards_kernel<<<grid_size(NH_MSG_VOCAB * NH_MSG_HID), BLOCK_SIZE, 0, stream>>>(
+            a->msg_wgrad.data, (long long*)a->dmsg_acc.data, msg_shards);
+    } else {
+        nh_msg_bwd_kernel<<<B, NH_MSG_HID, 0, stream>>>(
+            (long long*)a->dmsg_acc.data, grad_concat.data, a->msg_ids.data, B);
+        nh_fxp_to_precision_kernel<<<grid_size(NH_MSG_VOCAB * NH_MSG_HID), BLOCK_SIZE, 0, stream>>>(
+            a->msg_wgrad.data, (long long*)a->dmsg_acc.data, NH_MSG_VOCAB * NH_MSG_HID);
+    }
+    if (nh_msg_gemm_mode() == 2) { nh_msg_compare_kernel<<<128, 256, 0, stream>>>(a->msg_wgrad.data, g_msg_sc, NH_MSG_VOCAB * NH_MSG_HID); cudaMemcpyAsync(g_msg_refcopy, a->msg_wgrad.data, (size_t)NH_MSG_VOCAB * NH_MSG_HID * 2, cudaMemcpyDeviceToDevice, stream); }
+    }
 
     // Global branch to the embed table + glb1: scatter dt16 occurrences into
     // dT, then dE = dT @ W' and dW' = dT^T @ E (the fused-table backward).
     // patch machinery gone: seed the embed grad at zero, downstream adds only
-    cudaMemsetAsync(a->embed_wgrad.data, 0, (size_t)NH_GLYPH_VOCAB * NH_EMBED_DIM * sizeof(precision_t), stream);
+    if (!bb) cudaMemsetAsync(a->embed_wgrad.data, 0, (size_t)NH_GLYPH_VOCAB * NH_EMBED_DIM * sizeof(precision_t), stream);
 
     int dE_n = NH_GLYPH_VOCAB * NH_EMBED_DIM;
+    if (bb) stream = bb->side[0];
     // class-crop backward: dx_local scatters into the 9x8 class table only
     cudaMemsetAsync(a->locc_acc.data, 0, NH_LOCC_CLASSES * NH_LOCC_DIM * sizeof(long long), stream);
+    static int loc3_reg = getenv("NH_LOC3_REG") ? atoi(getenv("NH_LOC3_REG")) : 1;
+    if (loc3_reg) {
+    nh_loc3_scatter_reg_kernel<<<128, 256, 0, stream>>>(
+        (long long*)a->locc_acc.data, dx_local.data, a->crop_glyph.data, nh_locc_lut_dev, B);
+    } else if (nh_embed_reduce_bits() & 4) {
+    nh_loc3_scatter_shared_kernel<<<256, 256, 0, stream>>>(
+        (long long*)a->locc_acc.data, dx_local.data, a->crop_glyph.data, nh_locc_lut_dev, B);
+    } else {
     nh_loc3_scatter_kernel<<<grid_size((int64_t)B * NH_LOC_IN), BLOCK_SIZE, 0, stream>>>(
         (long long*)a->locc_acc.data, dx_local.data, a->crop_glyph.data, nh_locc_lut_dev, B);
+    }
     nh_fxp_to_precision_kernel<<<grid_size(NH_LOCC_CLASSES * NH_LOCC_DIM), BLOCK_SIZE, 0, stream>>>(
         a->locc_wgrad.data, (long long*)a->locc_acc.data, NH_LOCC_CLASSES * NH_LOCC_DIM);
 
+    if (!(nh_free & 1) && !bb) {
     // Inventory branch adds its embed grads last: dE += dT_inv @ inv1_w.
     puf_mm_nn(&a->dTinv, &ew->inv1_w, &a->dE_tmp, stream);
     nh_add_inplace_kernel<<<grid_size(dE_n), BLOCK_SIZE, 0, stream>>>(
@@ -2253,18 +3434,24 @@ static void nethack_encoder_backward(void* w, void* activations, Prec grad, cuda
     nh_add_inplace_kernel<<<grid_size(dE_n), BLOCK_SIZE, 0, stream>>>(
         a->embed_wgrad.data, a->dE_tmp.data, dE_n);
 
+    }
+    if (!(nh_free & 1)) {
     // spell-embed channel: scatter its concat-grad slice into dE (reuse dE_i)
-    cudaMemsetAsync(a->dE_i.data, 0, (size_t)NH_GLYPH_VOCAB * NH_EMBED_DIM * sizeof(long long), stream);
+    if (bb) stream = bb->side[3];
+    else cudaMemsetAsync(a->dE_i.data, 0, (size_t)NH_GLYPH_VOCAB * NH_EMBED_DIM * sizeof(long long), stream);
     // spell block backward: dv (sum+max routing) -> MLP chain -> trunk dkeys
     // staged into spk_dkeys, then pointer grads added + key relu gate.
-    nh_min_dv_kernel<<<grid_size((int64_t)B * NH_SPELL_SLOTS * NH_SPM), BLOCK_SIZE, 0, stream>>>(
-        a->spdv.data, grad_concat.data, a->spvmax.data, a->spell_idx.data,
-        0.25f, NH_SPELL_SLOTS, -1, NH_SPELL_CONCAT_OFF, B);
+    if (nh_ebf_mode() == 1) {
+        if (!nh_pack_on()) nh_ent_bwd_fused<NH_SPELL_SLOTS, -1, NH_SPELL_CONCAT_OFF>(a->sph1.data, a->spv.data, a->spk_keys.data, ew->spm1_w.data, ew->spm2_w.data, grad_concat.data, a->spvmax.data, a->spell_idx.data, 0.25f, B,
+            a->spk_dkeys.data, a->spm1_wgrad.data, a->spm2_wgrad.data, a->spm1_bgrad.data, a->spm2_bgrad.data, stream); // trunk dkeys, FIRST writer
+        if (nh_pack_mode()) nh_pack_backward<NH_SPELL_SLOTS, -1, NH_SPELL_CONCAT_OFF>(3, a->sph1.data, a->spv.data, a->spk_keys.data, ew->spm1_w.data, ew->spm2_w.data, grad_concat.data, a->spvmax.data, a->spell_idx.data, 0.25f, B,
+            a->spk_dkeys.data, a->spm1_wgrad.data, a->spm2_wgrad.data, a->spm1_bgrad.data, a->spm2_bgrad.data, stream);
+    } else {
     cudaMemsetAsync(a->spm1b_acc.data, 0, NH_SPM * sizeof(long long), stream);
     cudaMemsetAsync(a->spm2b_acc.data, 0, NH_SPM * sizeof(long long), stream);
-    NH_ENT_LAST_BWD<<<nh_colsum_grid((int64_t)B * NH_SPELL_SLOTS * NH_SPM, NH_SPM), BLOCK_SIZE, NH_SPM * sizeof(long long), stream>>>(
-        a->spdv.data, a->spv.data, (long long*)a->spm2b_acc.data,
-        (int64_t)B * NH_SPELL_SLOTS * NH_SPM, NH_SPM);
+    nh_entity_pool_backward<NH_SPELL_SLOTS, -1, NH_SPELL_CONCAT_OFF, NH_SPM>(
+        a->spdv.data, grad_concat.data, a->spvmax.data, a->spell_idx.data,
+        a->spv.data, (long long*)a->spm2b_acc.data, 0.25f, B, stream);
     nh_fxp_to_precision_kernel<<<grid_size(NH_SPM), BLOCK_SIZE, 0, stream>>>(
         a->spm2_bgrad.data, (long long*)a->spm2b_acc.data, NH_SPM);
     { Prec dvf = {.data = a->spdv.data, .shape = {B * NH_SPELL_SLOTS, NH_SPM}};
@@ -2272,9 +3459,8 @@ static void nethack_encoder_backward(void* w, void* activations, Prec grad, cuda
       puf_mm_tn(&dvf, &hf, &a->spm2_wgrad, stream);
       Prec dhf = {.data = a->spdh1.data, .shape = {B * NH_SPELL_SLOTS, NH_SPM}};
       puf_mm_nn(&dvf, &ew->spm2_w, &dhf, stream); }
-    nh_relu_bias_bwd_kernel<<<nh_colsum_grid((int64_t)B * NH_SPELL_SLOTS * NH_SPM, NH_SPM), BLOCK_SIZE, NH_SPM * sizeof(long long), stream>>>(
-        a->spdh1.data, a->sph1.data, (long long*)a->spm1b_acc.data,
-        (int64_t)B * NH_SPELL_SLOTS * NH_SPM, NH_SPM);
+    nh_relu_bias_backward(a->spdh1.data, a->sph1.data, (long long*)a->spm1b_acc.data,
+        (int64_t)B * NH_SPELL_SLOTS * NH_SPM, NH_SPM, stream);
     nh_fxp_to_precision_kernel<<<grid_size(NH_SPM), BLOCK_SIZE, 0, stream>>>(
         a->spm1_bgrad.data, (long long*)a->spm1b_acc.data, NH_SPM);
     { Prec dhf = {.data = a->spdh1.data, .shape = {B * NH_SPELL_SLOTS, NH_SPM}};
@@ -2282,29 +3468,40 @@ static void nethack_encoder_backward(void* w, void* activations, Prec grad, cuda
       puf_mm_tn(&dhf, &kf, &a->spm1_wgrad, stream);
       Prec dkf = {.data = a->spk_dkeys.data, .shape = {B * NH_SPELL_SLOTS, NH_SPKEY}};
       puf_mm_nn(&dhf, &ew->spm1_w, &dkf, stream); } // trunk dkeys, FIRST writer
+    if (nh_ebf_mode() == 2) nh_ent_bwd_check<NH_SPELL_SLOTS, -1, NH_SPELL_CONCAT_OFF>(3, a->sph1.data, a->spv.data, a->spk_keys.data, ew->spm1_w.data, ew->spm2_w.data, grad_concat.data, a->spvmax.data, a->spell_idx.data, 0.25f, B,
+            a->spk_dkeys.data, a->spm1_wgrad.data, a->spm2_wgrad.data, a->spm1_bgrad.data, a->spm2_bgrad.data, stream);
+    }
     nh_sp2_dk_kernel<<<grid_size(B * NH_SPELL_SLOTS * NH_SPKEY), BLOCK_SIZE, 0, stream>>>(
         a->spk_dkeys.data, nh_ptr_spkeygrad != NULL ? nh_ptr_spkeygrad->data : NULL,
         a->spk_keys.data, B);
+    if (nh_pack_fold()) nhpk_fold_kernel<NH_SPELL_SLOTS, NH_SPKEY><<<B, 256, 0, stream>>>(3, a->spk_dkeys.data);
     nh_spkey_dE_kernel<<<grid_size(B * NH_SPELL_SLOTS * NH_EMBED_DIM), BLOCK_SIZE, 0, stream>>>(
         (long long*)a->dE_i.data, a->spk_dkeys.data, ew->spk_w.data, a->spell_idx.data, B);
     { Prec dkf = {.data = a->spk_dkeys.data, .shape = {B * NH_SPELL_SLOTS, NH_SPKEY}};
       Prec inf = {.data = a->spk_in.data, .shape = {B * NH_SPELL_SLOTS, NH_SPIN}};
-      puf_mm_tn(&dkf, &inf, &a->spk_wgrad, stream); }
+      if (nh_pack_fold()) nh_pack_wgrad<NH_SPELL_SLOTS, NH_SPKEY, NH_SPIN>(3, a->spk_dkeys.data, a->spk_in.data, a->spk_wgrad.data, B, stream);
+      else puf_mm_tn(&dkf, &inf, &a->spk_wgrad, stream); }
+    if (!bb) {
     nh_fxp_to_precision_kernel<<<grid_size(NH_GLYPH_VOCAB * NH_EMBED_DIM), BLOCK_SIZE, 0, stream>>>(
         a->dE_tmp.data, (long long*)a->dE_i.data, NH_GLYPH_VOCAB * NH_EMBED_DIM);
     nh_add_inplace_kernel<<<grid_size(dE_n), BLOCK_SIZE, 0, stream>>>(
         a->embed_wgrad.data, a->dE_tmp.data, dE_n);
+    }
     { // typed stream backward: pool -> score/value grads -> shared-embed scatter
+    if (bb) stream = bb->side[bb->nside > 4 ? 4 : 3];
     // monster stream
     cudaMemsetAsync(a->mrb_acc.data, 0, NH_INV_HID * sizeof(long long), stream);
+    if (nh_ebf_mode() == 1) {
+        if (!nh_pack_on()) nh_ent_bwd_fused<NH_LABK, -1, NH_MLM_OFF>(a->mh1m.data, a->mvm.data, a->mrp.data, ew->mm1_w.data, ew->mm2_w.data, grad_concat.data, a->mvmaxm.data, a->lm_gid.data, 0.25f, B,
+            a->mdrp.data, a->mm1_wgrad.data, a->mm2_wgrad.data, a->mm1_bgrad.data, a->mm2_bgrad.data, stream); // FIRST writer of mdrp
+        if (nh_pack_mode()) nh_pack_backward<NH_LABK, -1, NH_MLM_OFF>(1, a->mh1m.data, a->mvm.data, a->mrp.data, ew->mm1_w.data, ew->mm2_w.data, grad_concat.data, a->mvmaxm.data, a->lm_gid.data, 0.25f, B,
+            a->mdrp.data, a->mm1_wgrad.data, a->mm2_wgrad.data, a->mm1_bgrad.data, a->mm2_bgrad.data, stream);
+    } else {
     cudaMemsetAsync(a->mm1b_acc.data, 0, NH_MV * sizeof(long long), stream);
     cudaMemsetAsync(a->mm2b_acc.data, 0, NH_MV * sizeof(long long), stream);
-    nh_min_dv_kernel<<<grid_size((int64_t)B * NH_LABK * NH_MV), BLOCK_SIZE, 0, stream>>>(
+    nh_entity_pool_backward<NH_LABK, -1, NH_MLM_OFF, NH_MV>(
         a->mdvm.data, grad_concat.data, a->mvmaxm.data, a->lm_gid.data,
-        0.25f, NH_LABK, -1, NH_MLM_OFF, B);
-    NH_ENT_LAST_BWD<<<nh_colsum_grid((int64_t)B * NH_LABK * NH_MV, NH_MV), BLOCK_SIZE, NH_MV * sizeof(long long), stream>>>(
-        a->mdvm.data, a->mvm.data, (long long*)a->mm2b_acc.data,
-        (int64_t)B * NH_LABK * NH_MV, NH_MV);
+        a->mvm.data, (long long*)a->mm2b_acc.data, 0.25f, B, stream);
     nh_fxp_to_precision_kernel<<<grid_size(NH_MV), BLOCK_SIZE, 0, stream>>>(
         a->mm2_bgrad.data, (long long*)a->mm2b_acc.data, NH_MV);
     { Prec dvf = {.data = a->mdvm.data, .shape = {B * NH_LABK, NH_MV}};
@@ -2312,9 +3509,8 @@ static void nethack_encoder_backward(void* w, void* activations, Prec grad, cuda
       puf_mm_tn(&dvf, &h1f, &a->mm2_wgrad, stream);
       Prec dh1f = {.data = a->mdh1m.data, .shape = {B * NH_LABK, NH_MV}};
       puf_mm_nn(&dvf, &ew->mm2_w, &dh1f, stream); }
-    nh_relu_bias_bwd_kernel<<<nh_colsum_grid((int64_t)B * NH_LABK * NH_MV, NH_MV), BLOCK_SIZE, NH_MV * sizeof(long long), stream>>>(
-        a->mdh1m.data, a->mh1m.data, (long long*)a->mm1b_acc.data,
-        (int64_t)B * NH_LABK * NH_MV, NH_MV);
+    nh_relu_bias_backward(a->mdh1m.data, a->mh1m.data, (long long*)a->mm1b_acc.data,
+        (int64_t)B * NH_LABK * NH_MV, NH_MV, stream);
     nh_fxp_to_precision_kernel<<<grid_size(NH_MV), BLOCK_SIZE, 0, stream>>>(
         a->mm1_bgrad.data, (long long*)a->mm1b_acc.data, NH_MV);
     { Prec dh1f = {.data = a->mdh1m.data, .shape = {B * NH_LABK, NH_MV}};
@@ -2322,29 +3518,45 @@ static void nethack_encoder_backward(void* w, void* activations, Prec grad, cuda
       puf_mm_tn(&dh1f, &rpf, &a->mm1_wgrad, stream);
       Prec drpf = {.data = a->mdrp.data, .shape = {B * NH_LABK, NH_INV_HID}};
       puf_mm_nn(&dh1f, &ew->mm1_w, &drpf, stream); } // FIRST writer of mdrp
+    if (nh_ebf_mode() == 2) nh_ent_bwd_check<NH_LABK, -1, NH_MLM_OFF>(1, a->mh1m.data, a->mvm.data, a->mrp.data, ew->mm1_w.data, ew->mm2_w.data, grad_concat.data, a->mvmaxm.data, a->lm_gid.data, 0.25f, B,
+            a->mdrp.data, a->mm1_wgrad.data, a->mm2_wgrad.data, a->mm1_bgrad.data, a->mm2_bgrad.data, stream);
+    }
+    bool tt_fold = nh_tt_mode() == 1 && nh_tt_fuse();
+    if (!tt_fold)
     nh_min_sgate_bwd_kernel<<<grid_size(B * NH_INV_HID), BLOCK_SIZE, 0, stream>>>(
         a->mdrp.data, grad_concat.data, a->lm_tok.data, a->lm_gid.data,
         0, NH_MLM_OFF + 2 * NH_MV, B);
-    nh_relu_bias_bwd_kernel<<<nh_colsum_grid((int64_t)B * NH_LABK * NH_INV_HID, NH_INV_HID), BLOCK_SIZE, NH_INV_HID * sizeof(long long), stream>>>(
-        a->mdrp.data, a->mrp.data, (long long*)a->mrb_acc.data,
-        (int64_t)B * NH_LABK * NH_INV_HID, NH_INV_HID);
+    if (nh_pack_fold()) nhpk_fold_kernel<NH_LABK, NH_INV_HID><<<B, 256, 0, stream>>>(1, a->mdrp.data);
+    if (nh_tt_mode() == 1) nh_tt_backward(a->mrp.data, a->mdrp.data, nh_haz_lut_dev, NH_TOKM_OFF, 1, B, stream, tt_fold ? grad_concat.data : NULL, NH_MLM_OFF + 2 * NH_MV, 0);
+    else {
+    nh_relu_bias_backward(a->mdrp.data, a->mrp.data, (long long*)a->mrb_acc.data,
+        (int64_t)B * NH_LABK * NH_INV_HID, NH_INV_HID, stream);
     nh_fxp_to_precision_kernel<<<grid_size(NH_INV_HID), BLOCK_SIZE, 0, stream>>>(
         a->mr_bgrad.data, (long long*)a->mrb_acc.data, NH_INV_HID);
     Prec mtokf = {.data = a->lm_tok.data, .shape = {B * NH_LABK, NH_LAB_IN}};
+    if (nh_pack_fold()) {
+      nh_pack_wgrad<NH_LABK, NH_INV_HID, NH_LAB_IN>(1, a->mdrp.data, a->lm_tok.data, a->mr_wgrad.data, B, stream);
+      nhpk_dtok_kernel<NH_LABK, NH_INV_HID, NH_LAB_IN><<<(B * NH_LABK * NH_LAB_IN + 255) / 256, 256, 0, stream>>>(1, a->mdrp.data, ew->mr_w.data, a->lm_tok.data, B);
+    } else
     { Prec drpf = {.data = a->mdrp.data, .shape = {B * NH_LABK, NH_INV_HID}};
       puf_mm_tn(&drpf, &mtokf, &a->mr_wgrad, stream);
       Prec dtokf = {.data = a->lm_tok.data, .shape = {B * NH_LABK, NH_LAB_IN}}; // in place; tok done
       puf_mm_nn(&drpf, &ew->mr_w, &dtokf, stream); }
+    }
     // item stream
+    if (bb) stream = bb->side[bb->nside > 5 ? 5 : 3];
     cudaMemsetAsync(a->irb_acc.data, 0, NH_INV_HID * sizeof(long long), stream);
+    if (nh_ebf_mode() == 1) {
+        if (!nh_pack_on()) nh_ent_bwd_fused<NH_LABK, -1, NH_MLI_OFF>(a->mh1i.data, a->mvi.data, a->irp.data, ew->im1_w.data, ew->im2_w.data, grad_concat.data, a->mvmaxi.data, a->li_gid.data, 0.25f, B,
+            a->idrp.data, a->im1_wgrad.data, a->im2_wgrad.data, a->im1_bgrad.data, a->im2_bgrad.data, stream); // FIRST writer of idrp
+        if (nh_pack_mode()) nh_pack_backward<NH_LABK, -1, NH_MLI_OFF>(2, a->mh1i.data, a->mvi.data, a->irp.data, ew->im1_w.data, ew->im2_w.data, grad_concat.data, a->mvmaxi.data, a->li_gid.data, 0.25f, B,
+            a->idrp.data, a->im1_wgrad.data, a->im2_wgrad.data, a->im1_bgrad.data, a->im2_bgrad.data, stream);
+    } else {
     cudaMemsetAsync(a->im1b_acc.data, 0, NH_MV * sizeof(long long), stream);
     cudaMemsetAsync(a->im2b_acc.data, 0, NH_MV * sizeof(long long), stream);
-    nh_min_dv_kernel<<<grid_size((int64_t)B * NH_LABK * NH_MV), BLOCK_SIZE, 0, stream>>>(
+    nh_entity_pool_backward<NH_LABK, -1, NH_MLI_OFF, NH_MV>(
         a->mdvi.data, grad_concat.data, a->mvmaxi.data, a->li_gid.data,
-        0.25f, NH_LABK, -1, NH_MLI_OFF, B);
-    NH_ENT_LAST_BWD<<<nh_colsum_grid((int64_t)B * NH_LABK * NH_MV, NH_MV), BLOCK_SIZE, NH_MV * sizeof(long long), stream>>>(
-        a->mdvi.data, a->mvi.data, (long long*)a->im2b_acc.data,
-        (int64_t)B * NH_LABK * NH_MV, NH_MV);
+        a->mvi.data, (long long*)a->im2b_acc.data, 0.25f, B, stream);
     nh_fxp_to_precision_kernel<<<grid_size(NH_MV), BLOCK_SIZE, 0, stream>>>(
         a->im2_bgrad.data, (long long*)a->im2b_acc.data, NH_MV);
     { Prec dvf = {.data = a->mdvi.data, .shape = {B * NH_LABK, NH_MV}};
@@ -2352,9 +3564,8 @@ static void nethack_encoder_backward(void* w, void* activations, Prec grad, cuda
       puf_mm_tn(&dvf, &h1f, &a->im2_wgrad, stream);
       Prec dh1f = {.data = a->mdh1i.data, .shape = {B * NH_LABK, NH_MV}};
       puf_mm_nn(&dvf, &ew->im2_w, &dh1f, stream); }
-    nh_relu_bias_bwd_kernel<<<nh_colsum_grid((int64_t)B * NH_LABK * NH_MV, NH_MV), BLOCK_SIZE, NH_MV * sizeof(long long), stream>>>(
-        a->mdh1i.data, a->mh1i.data, (long long*)a->im1b_acc.data,
-        (int64_t)B * NH_LABK * NH_MV, NH_MV);
+    nh_relu_bias_backward(a->mdh1i.data, a->mh1i.data, (long long*)a->im1b_acc.data,
+        (int64_t)B * NH_LABK * NH_MV, NH_MV, stream);
     nh_fxp_to_precision_kernel<<<grid_size(NH_MV), BLOCK_SIZE, 0, stream>>>(
         a->im1_bgrad.data, (long long*)a->im1b_acc.data, NH_MV);
     { Prec dh1f = {.data = a->mdh1i.data, .shape = {B * NH_LABK, NH_MV}};
@@ -2362,37 +3573,85 @@ static void nethack_encoder_backward(void* w, void* activations, Prec grad, cuda
       puf_mm_tn(&dh1f, &rpf, &a->im1_wgrad, stream);
       Prec drpf = {.data = a->idrp.data, .shape = {B * NH_LABK, NH_INV_HID}};
       puf_mm_nn(&dh1f, &ew->im1_w, &drpf, stream); } // FIRST writer of idrp
+    if (nh_ebf_mode() == 2) nh_ent_bwd_check<NH_LABK, -1, NH_MLI_OFF>(2, a->mh1i.data, a->mvi.data, a->irp.data, ew->im1_w.data, ew->im2_w.data, grad_concat.data, a->mvmaxi.data, a->li_gid.data, 0.25f, B,
+            a->idrp.data, a->im1_wgrad.data, a->im2_wgrad.data, a->im1_bgrad.data, a->im2_bgrad.data, stream);
+    }
+    if (!tt_fold)
     nh_min_sgate_bwd_kernel<<<grid_size(B * NH_INV_HID), BLOCK_SIZE, 0, stream>>>(
         a->idrp.data, grad_concat.data, a->li_tok.data, a->li_gid.data,
         1, NH_MLI_OFF + 2 * NH_MV, B);
-    nh_relu_bias_bwd_kernel<<<nh_colsum_grid((int64_t)B * NH_LABK * NH_INV_HID, NH_INV_HID), BLOCK_SIZE, NH_INV_HID * sizeof(long long), stream>>>(
-        a->idrp.data, a->irp.data, (long long*)a->irb_acc.data,
-        (int64_t)B * NH_LABK * NH_INV_HID, NH_INV_HID);
+    if (nh_pack_fold()) nhpk_fold_kernel<NH_LABK, NH_INV_HID><<<B, 256, 0, stream>>>(2, a->idrp.data);
+    if (nh_tt_mode() == 1) nh_tt_backward(a->irp.data, a->idrp.data, NULL, NH_TOKI_OFF, 0, B, stream, tt_fold ? grad_concat.data : NULL, NH_MLI_OFF + 2 * NH_MV, 1);
+    else {
+    nh_relu_bias_backward(a->idrp.data, a->irp.data, (long long*)a->irb_acc.data,
+        (int64_t)B * NH_LABK * NH_INV_HID, NH_INV_HID, stream);
     nh_fxp_to_precision_kernel<<<grid_size(NH_INV_HID), BLOCK_SIZE, 0, stream>>>(
         a->ir_bgrad.data, (long long*)a->irb_acc.data, NH_INV_HID);
     Prec itokf = {.data = a->li_tok.data, .shape = {B * NH_LABK, NH_LAB_IN}};
+    if (nh_pack_fold()) {
+      nh_pack_wgrad<NH_LABK, NH_INV_HID, NH_LAB_IN>(2, a->idrp.data, a->li_tok.data, a->ir_wgrad.data, B, stream);
+      nhpk_dtok_kernel<NH_LABK, NH_INV_HID, NH_LAB_IN><<<(B * NH_LABK * NH_LAB_IN + 255) / 256, 256, 0, stream>>>(2, a->idrp.data, ew->ir_w.data, a->li_tok.data, B);
+    } else
     { Prec drpf = {.data = a->idrp.data, .shape = {B * NH_LABK, NH_INV_HID}};
       puf_mm_tn(&drpf, &itokf, &a->ir_wgrad, stream);
       Prec dtokf = {.data = a->li_tok.data, .shape = {B * NH_LABK, NH_LAB_IN}}; // in place; tok done
       puf_mm_nn(&drpf, &ew->ir_w, &dtokf, stream); }
+    }
     // shared-embed scatter: value-path dtok (in tok buffers) + score-path
     // dtok (dts buffers) for both streams, then one flush + add
-    cudaMemsetAsync(a->dE_i.data, 0, (size_t)NH_GLYPH_VOCAB * NH_EMBED_DIM * sizeof(long long), stream);
+    if (!bb) cudaMemsetAsync(a->dE_i.data, 0, (size_t)NH_GLYPH_VOCAB * NH_EMBED_DIM * sizeof(long long), stream);
+    if (nh_tt_mode() == 1) { if (!bb) nh_tt_finish(a->e_eff.data, ew->mr_w.data, ew->ir_w.data, dE_s, a->mr_wgrad.data, a->mr_bgrad.data, a->ir_wgrad.data, a->ir_bgrad.data, stream); }
+    else if (!bb) {
     nh_lab_dE_scatter_kernel<<<grid_size(B * NH_LABK * NH_EMBED_DIM), BLOCK_SIZE, 0, stream>>>(
-        (long long*)a->dE_i.data, a->lm_tok.data, a->lm_gid.data, B);
+        dE_s, a->lm_tok.data, a->lm_gid.data, B);
     nh_lab_dE_scatter_kernel<<<grid_size(B * NH_LABK * NH_EMBED_DIM), BLOCK_SIZE, 0, stream>>>(
-        (long long*)a->dE_i.data, a->li_tok.data, a->li_gid.data, B);
+        dE_s, a->li_tok.data, a->li_gid.data, B);
+    }
+    if (!bb) {
     nh_fxp_to_precision_kernel<<<grid_size(NH_GLYPH_VOCAB * NH_EMBED_DIM), BLOCK_SIZE, 0, stream>>>(
         a->dE_tmp.data, (long long*)a->dE_i.data, NH_GLYPH_VOCAB * NH_EMBED_DIM);
     nh_add_inplace_kernel<<<grid_size(dE_n), BLOCK_SIZE, 0, stream>>>(
         a->embed_wgrad.data, a->dE_tmp.data, dE_n);
     }
+    }
 
 
+    }
+    if (bb) { /* join, then the embed-grad adds in the serial order: inventory, spells, streams */
+        stream = main_bwd;
+        for (int k = 0; k < bb->nside; k++) {
+            assert(cudaEventRecord(bb->join[k], bb->side[k]) == cudaSuccess);
+            assert(cudaStreamWaitEvent(stream, bb->join[k], 0) == cudaSuccess);
+        }
+        if (!(nh_free & 1)) {
+            if (nh_tt_mode() == 1) nh_tt_finish(a->e_eff.data, ew->mr_w.data, ew->ir_w.data, dE_s, a->mr_wgrad.data, a->mr_bgrad.data, a->ir_wgrad.data, a->ir_bgrad.data, stream);
+            else {
+                nh_lab_dE_scatter_kernel<<<grid_size(B * NH_LABK * NH_EMBED_DIM), BLOCK_SIZE, 0, stream>>>(dE_s, a->lm_tok.data, a->lm_gid.data, B);
+                nh_lab_dE_scatter_kernel<<<grid_size(B * NH_LABK * NH_EMBED_DIM), BLOCK_SIZE, 0, stream>>>(dE_s, a->li_tok.data, a->li_gid.data, B);
+            }
+            if (nh_inv_fused_mode() == 1 || nh_inv_fused_mode() == 3)
+                nh_dE_flush_kernel<<<grid_size(dE_n), BLOCK_SIZE, 0, stream>>>(a->embed_wgrad.data, a->dE_tmp.data, g_nh_dEt2, (long long*)a->dE_i.data, dE_s, dE_n);
+            else {
+            puf_mm_nn(&a->dTinv, &ew->inv1_w, &a->dE_tmp, stream);
+            nh_add_inplace_kernel<<<grid_size(dE_n), BLOCK_SIZE, 0, stream>>>(a->embed_wgrad.data, a->dE_tmp.data, dE_n);
+            puf_mm_nn(&a->dTtrue, &ew->invt_w, &a->dE_tmp, stream);
+            nh_add_inplace_kernel<<<grid_size(dE_n), BLOCK_SIZE, 0, stream>>>(a->embed_wgrad.data, a->dE_tmp.data, dE_n);
+            nh_fxp_to_precision_kernel<<<grid_size(NH_GLYPH_VOCAB * NH_EMBED_DIM), BLOCK_SIZE, 0, stream>>>(a->dE_tmp.data, (long long*)a->dE_i.data, NH_GLYPH_VOCAB * NH_EMBED_DIM);
+            nh_add_inplace_kernel<<<grid_size(dE_n), BLOCK_SIZE, 0, stream>>>(a->embed_wgrad.data, a->dE_tmp.data, dE_n);
+            nh_fxp_to_precision_kernel<<<grid_size(NH_GLYPH_VOCAB * NH_EMBED_DIM), BLOCK_SIZE, 0, stream>>>(a->dE_tmp.data, dE_s, NH_GLYPH_VOCAB * NH_EMBED_DIM);
+            nh_add_inplace_kernel<<<grid_size(dE_n), BLOCK_SIZE, 0, stream>>>(a->embed_wgrad.data, a->dE_tmp.data, dE_n);
+            }
+        }
+    }
     // dE_eff complete: embed_wgrad doubles as dE_res (identity path); factor
     // tables get deterministic CSR row sums of the same buffer
+    if (nh_embed_reduce_bits() & 2) {
+    nh_ekind_grad_parallel_kernel<<<NH_NKIND * NH_EMBED_DIM, 256, 0, stream>>>(
+        a->ekind_wgrad.data, a->embed_wgrad.data);
+    } else {
     nh_ekind_grad_kernel<<<grid_size(NH_NKIND * NH_EMBED_DIM), BLOCK_SIZE, 0, stream>>>(
         a->ekind_wgrad.data, a->embed_wgrad.data);
+    }
     nh_esub_grad_kernel<<<grid_size(NH_NSUB * NH_EMBED_DIM), BLOCK_SIZE, 0, stream>>>(
         a->esub_wgrad.data, a->embed_wgrad.data);
 
@@ -2549,12 +3808,14 @@ static void nethack_encoder_reg_params(void* w, Allocator* alloc) {
     alloc_register(alloc,&ew->ir_w);  alloc_register(alloc,&ew->ir_b);
     alloc_register(alloc,&ew->im1_w); alloc_register(alloc,&ew->im1_b);
     alloc_register(alloc,&ew->im2_w); alloc_register(alloc,&ew->im2_b);
+    if (getenv("PUF_MUON_LIST")) fprintf(stderr, "MUON_LIST encoder_end regs=%d\n", alloc->num_regs);
 }
 
 static void nethack_encoder_reg_train(void* w, void* activations, Allocator* acts, Allocator* grads, int B_TT) {
     NethackEncoderWeights* ew = (NethackEncoderWeights*)w;
     NethackEncoderActivations* a = (NethackEncoderActivations*)activations;
     *a = {};
+    a->training = true;
     a->glyph_idx = {.shape = {B_TT, NH_MGRID}};
     a->crop_glyph = {.shape = {B_TT, NH_CGRID}};
     a->e_eff = {.shape = {NH_GLYPH_VOCAB, NH_EMBED_DIM}};
@@ -2633,12 +3894,19 @@ static void nethack_encoder_reg_train(void* w, void* activations, Allocator* act
     a->dE_i = {.shape = {NH_GLYPH_VOCAB, NH_EMBED_DIM}};
     a->loc2_wgrad = {.shape = {NH_LOC_HID, NH_LOC_H1}};
     a->loc2_bgrad = {.shape = {NH_LOC_HID}};
-    a->dmsg_acc = {.shape = {NH_MSG_VOCAB * NH_MSG_HID}};
+    a->dmsg_acc = {.shape = {nh_msg_grad_shards() * NH_MSG_VOCAB * NH_MSG_HID}};
     a->bias_acc = {.shape = {ew->hidden + NH_LOC_HID + NH_GLB_HID + NH_BL_HID + NH_P1 + NH_INV_HID + NH_INV_POOL}}; // superset of packed slots
     alloc_register(acts,&a->loc_grad);  alloc_register(acts,&a->glb_grad);
     a->mh1 = {.shape = {B_TT, NH_INV * NH_MV}};  a->mdh1 = {.shape = {B_TT, NH_INV * NH_MV}};
     a->mvv = {.shape = {B_TT, NH_INV * NH_MV}};  a->mdv = {.shape = {B_TT, NH_INV * NH_MV}};
     a->mvmax = {.shape = {B_TT, NH_MV}};
+    nh_ebf_init();
+    nh_pack_init(B_TT);
+    nh_inv_fused_init(B_TT);
+    if (nh_inv_fused_mode()) nh_inv_wide_init(B_TT);
+    nh_tt_init(B_TT);
+    nh_fxp_init();
+    nh_msg_gemm_init(B_TT);
     a->mrp = {.shape = {B_TT, NH_LABK * NH_INV_HID}}; a->mdrp = {.shape = {B_TT, NH_LABK * NH_INV_HID}};
     a->mh1m = {.shape = {B_TT, NH_LABK * NH_MV}}; a->mdh1m = {.shape = {B_TT, NH_LABK * NH_MV}};
     a->mvm = {.shape = {B_TT, NH_LABK * NH_MV}};  a->mdvm = {.shape = {B_TT, NH_LABK * NH_MV}};
@@ -2737,6 +4005,7 @@ static void nethack_encoder_reg_train(void* w, void* activations, Allocator* act
 static void nethack_encoder_reg_rollout(void* w, void* activations, Allocator* alloc, int B) {
     NethackEncoderWeights* ew = (NethackEncoderWeights*)w;
     NethackEncoderActivations* a = (NethackEncoderActivations*)activations;
+    a->training = false;
     a->glyph_idx = {.shape = {B, NH_MGRID}};
     a->crop_glyph = {.shape = {B, NH_CGRID}};
     a->e_eff = {.shape = {NH_GLYPH_VOCAB, NH_EMBED_DIM}};
@@ -2874,7 +4143,7 @@ struct NethackDecoderActivations {
     NethackEncoderActivations* enc; // partner encoder acts (keys source)
     Prec out; // (B, NH_DEC_OD+1)
     Prec tmp, q; // (B, NH_DEC_PAD), (B, NH_QDIM)
-    Prec saved_input, grad_input, grad_input2;
+    Prec saved_input, grad_input;
     Prec grad_out; // assembled logits+value grad
     Prec dtmp, dq;
     Prec keygrad; // (B, NH_INV_FLAT) -> encoder inv slice
@@ -2887,13 +4156,15 @@ struct NethackDecoderActivations {
     Prec lin_wgrad, q_wgrad, k_wgrad, tau_grad;
 };
 
+// slots_done: the pointer kernel already wrote the slot logits into out (training), so only the other columns are assembled
 __global__ void nh_dec_assemble_kernel(precision_t* __restrict__ out,
     const precision_t* __restrict__ tmp, const precision_t* __restrict__ slot_logits,
-    const precision_t* __restrict__ q, const precision_t* __restrict__ spkeys, int B) {
-    int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    int od1 = NH_DEC_OD + 1;
-    if (idx >= B * od1) return;
-    int b = idx / od1, c = idx % od1;
+    const precision_t* __restrict__ q, const precision_t* __restrict__ spkeys, int B, int slots_done) {
+    int od1 = NH_DEC_OD + 1, nc = slots_done ? od1 - NH_SLOT_OD : od1;
+    for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < B * nc; i += gridDim.x * blockDim.x) {
+    int b = i / nc, c = i % nc;
+    if (slots_done && c >= NH_ACTIONS) c += NH_SLOT_OD;
+    int64_t idx = (int64_t)b * od1 + c;
     float v;
     if (c < NH_ACTIONS) v = to_float(tmp[(int64_t)b * NH_DEC_PAD + c]);
     else if (c < NH_ACTIONS + NH_SLOT_OD)
@@ -2911,8 +4182,13 @@ __global__ void nh_dec_assemble_kernel(precision_t* __restrict__ out,
     } else // value
         v = to_float(tmp[(int64_t)b * NH_DEC_PAD + NH_DEC_LIN - 1]);
     out[idx] = from_float(v);
+    }
 }
 
+#include "../../src/nh_dec_src.h"
+static thread_local int g_dec_fold = 0; static thread_local NhDecSrc g_dec_src = {};
+extern "C" void nh_dec_fold(int on) { g_dec_fold = on; }
+extern "C" NhDecSrc nh_dec_src_take() { NhDecSrc r = g_dec_src; g_dec_src = {}; return r; }
 // L2 norm (+eps) of each 32-dim row; runs over queries (B*NH_HEADS rows) and
 // projected keys (B*NH_INV rows)
 __global__ void nh_ptr_rownorm_kernel(precision_t* __restrict__ n,
@@ -2934,17 +4210,24 @@ __global__ void nh_ptr3_cos_kernel(precision_t* __restrict__ slot_logits,
     const precision_t* __restrict__ q, const precision_t* __restrict__ qn,
     const precision_t* __restrict__ kmat,
     const precision_t* __restrict__ tau, int B) {
-    int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    if (idx >= B * NH_SLOT_OD) return;
+    for (int idx = blockIdx.x * blockDim.x + threadIdx.x; idx < B * NH_SLOT_OD; idx += gridDim.x * blockDim.x) {
     int b = idx / NH_SLOT_OD, hi = idx % NH_SLOT_OD;
     int h = hi / NH_INV, i = hi % NH_INV;
     const precision_t* qb = q + ((int64_t)b * NH_QHEADS + h) * NH_INV_HID;
     const precision_t* ki = kmat + ((int64_t)b * NH_INV + i) * NH_INV_HID;
+    static_assert(NH_INV_HID * sizeof(precision_t) % 16 == 0, "rows load as 16-byte vectors");
+    constexpr int NV = NH_INV_HID * sizeof(precision_t) / 16;
+    uint4 qv[NV], kv[NV]; /* rows are 16-byte aligned */
+    #pragma unroll
+    for (int v = 0; v < NV; v++) { qv[v] = ((const uint4*)qb)[v]; kv[v] = ((const uint4*)ki)[v]; }
+    const precision_t* qr = (const precision_t*)qv; const precision_t* kr = (const precision_t*)kv;
     float dot = 0.0f;
+    #pragma unroll
     for (int k = 0; k < NH_INV_HID; k++)
-        dot += to_float(qb[k]) * to_float(ki[k]);
+        dot += to_float(qr[k]) * to_float(kr[k]);
     slot_logits[idx] = from_float(expf(to_float(tau[h])) * dot /
         to_float(qn[(int64_t)b * NH_QHEADS + h]));
+    }
 }
 
 __global__ void nh_dec_dtmp_kernel(precision_t* __restrict__ dtmp,
@@ -3046,23 +4329,386 @@ __global__ void nh_ptr3_dkmat_kernel(precision_t* __restrict__ dkmat,
 }
 
 
+// NH_PTR_FUSED: the pointer head without the projected-key buffer (B*55 x 16) or its GEMMs. Keys are projected in registers and rounded
+// to bf16 where the old GEMM output was, so logits and grads keep the old rounding points (the logits feed a softmax at tau ~10:
+// skipping that rounding moves pointer-head gradients by percents). Same per-element formulas as rownorm + cos (fwd) and
+// nh_ptr3_dq + dkmat (bwd); the key GEMMs become in-kernel sums.
+static int nh_ptr_fused_mode() { static int m = getenv("NH_PTR_FUSED") ? atoi(getenv("NH_PTR_FUSED")) : 1; return m; }
+static bool nh_ptr_fused_on() { return nh_ptr_fused_mode() == 1; }
+__global__ void __launch_bounds__(128) nhpf_fwd_kernel(precision_t* __restrict__ slot_logits, precision_t* __restrict__ qn,
+        const precision_t* __restrict__ q, const precision_t* __restrict__ s, const precision_t* __restrict__ W,
+        const precision_t* __restrict__ tau, int B) {
+    constexpr int D = NH_INV_HID;
+    __shared__ float qs[NH_QHEADS][D], ws[D][D + 1], ss[NH_INV][D + 1], kk[NH_INV][D + 1], tv[NH_HEADS], qnv[NH_QHEADS];
+    int b = blockIdx.x, t = threadIdx.x;
+    for (int e = t; e < NH_QDIM; e += 128) qs[e / D][e % D] = to_float(q[(int64_t)b * NH_QDIM + e]);
+    for (int e = t; e < D * D; e += 128) ws[e / D][e % D] = to_float(W[e]);
+    for (int e = t; e < NH_INV_FLAT; e += 128) ss[e / D][e % D] = to_float(s[(int64_t)b * NH_INV_FLAT + e]);
+    __syncthreads();
+    if (t < NH_QHEADS) {
+        float acc = 0.0f;
+        for (int k = 0; k < D; k++) acc += qs[t][k] * qs[t][k];
+        precision_t nv = from_float(sqrtf(acc) + 1e-6f);
+        qn[(int64_t)b * NH_QHEADS + t] = nv; qnv[t] = to_float(nv);
+        if (t < NH_HEADS) tv[t] = expf(to_float(tau[t]));
+    }
+    for (int e = t; e < NH_INV_FLAT; e += 128) {
+        int i = e / D, k = e % D; float acc = 0.0f;
+        for (int m = 0; m < D; m++) acc += ss[i][m] * ws[k][m];
+        kk[i][k] = to_float(from_float(acc));
+    }
+    __syncthreads();
+    for (int e = t; e < NH_SLOT_OD; e += 128) {
+        int h = e / NH_INV, i = e % NH_INV; float dot = 0.0f;
+        for (int k = 0; k < D; k++) dot += qs[h][k] * kk[i][k];
+        slot_logits[(int64_t)b * NH_SLOT_OD + e] = from_float(tv[h] * dot / qnv[h]);
+    }
+}
+namespace nhpf { constexpr int G = 1024, T = 256; }
+__device__ float g_nhpf_part[nhpf::G][NH_INV_HID * NH_INV_HID];
+/* fixed grid over samples, 256 threads: per (sample, head) dq and dtau as nh_ptr3_dq_kernel; dkmat (bf16) as nh_ptr3_dkmat_kernel;
+   keygrad = dkmat W and the key-weight grad partials dkmat^T s summed in-block. Zero-gradient terms are added instead of skipped
+   (x + 0 = x: same results, no divergence). */
+__global__ void __launch_bounds__(256) nhpf_bwd_kernel(precision_t* __restrict__ dq, long long* __restrict__ tau_acc,
+        precision_t* __restrict__ keygrad, const precision_t* __restrict__ g, const precision_t* __restrict__ out,
+        const precision_t* __restrict__ q, const precision_t* __restrict__ qn, const precision_t* __restrict__ s,
+        const precision_t* __restrict__ W, const precision_t* __restrict__ tau, int B) {
+    constexpr int D = NH_INV_HID, T = nhpf::T;
+    __shared__ float ws[D][D + 1], vh[NH_HEADS][D + 1], ss[NH_INV][D + 1], kk[NH_INV][D + 1], dk[NH_INV][D + 1], gs[NH_HEADS][NH_INV + 1], os[NH_HEADS][NH_INV + 1];
+    __shared__ float qs[NH_HEADS][D + 1], tv[NH_HEADS], qnv[NH_HEADS], dvs[NH_HEADS][D + 1], vd[NH_HEADS];
+    int t = threadIdx.x;
+    for (int e = t; e < D * D; e += T) ws[e / D][e % D] = to_float(W[e]);
+    if (t < NH_HEADS) tv[t] = expf(to_float(tau[t]));
+    float dw = 0.0f;
+    for (int b = blockIdx.x; b < B; b += gridDim.x) {
+        __syncthreads();
+        for (int e = t; e < NH_HEADS * D; e += T) qs[e / D][e % D] = to_float(q[(int64_t)b * NH_QDIM + e]);
+        if (t < NH_HEADS) qnv[t] = to_float(qn[(int64_t)b * NH_QHEADS + t]);
+        for (int e = t; e < NH_INV_FLAT; e += T) ss[e / D][e % D] = to_float(s[(int64_t)b * NH_INV_FLAT + e]);
+        const int64_t gbase = (int64_t)b * (NH_DEC_OD + 1) + NH_ACTIONS;
+        for (int e = t; e < NH_SLOT_OD; e += T) { gs[e / NH_INV][e % NH_INV] = to_float(g[gbase + e]); os[e / NH_INV][e % NH_INV] = to_float(out[gbase + e]); }
+        __syncthreads();
+        for (int e = t; e < NH_HEADS * D; e += T) vh[e / D][e % D] = qs[e / D][e % D] / qnv[e / D];
+        for (int e = t; e < NH_INV_FLAT; e += T) {
+            int i = e / D, k = e % D; float acc = 0.0f;
+            for (int m = 0; m < D; m++) acc += ss[i][m] * ws[k][m];
+            kk[i][k] = to_float(from_float(acc));
+        }
+        __syncthreads();
+        for (int e = t; e < NH_INV_FLAT + NH_HEADS * D + NH_HEADS; e += T) {
+            if (e < NH_INV_FLAT) {
+                int i = e / D, k = e % D; float a = 0.0f;
+                for (int h = 0; h < NH_HEADS; h++) a += tv[h] * gs[h][i] * vh[h][k];
+                dk[i][k] = to_float(from_float(a));
+            } else if (e < NH_INV_FLAT + NH_HEADS * D) {
+                int f = e - NH_INV_FLAT, h = f / D, k = f % D; float a = 0.0f;
+                for (int i = 0; i < NH_INV; i++) a += tv[h] * gs[h][i] * kk[i][k];
+                dvs[h][k] = a;
+            } else {
+                int h = e - NH_INV_FLAT - NH_HEADS * D; float d = 0.0f;
+                for (int i = 0; i < NH_INV; i++) d += gs[h][i] * (os[h][i] / tv[h]);
+                if (d != 0.0f) nh_fxp_atomic_add(&tau_acc[h], d * tv[h]);
+            }
+        }
+        __syncthreads();
+        if (t < NH_HEADS) { float a = 0.0f; for (int k = 0; k < D; k++) a += vh[t][k] * dvs[t][k]; vd[t] = a; }
+        for (int e = t; e < NH_INV_FLAT; e += T) {
+            int i = e / D, m = e % D; float a = 0.0f;
+            for (int k = 0; k < D; k++) a += dk[i][k] * ws[k][m];
+            keygrad[(int64_t)b * NH_INV_FLAT + e] = from_float(a);
+        }
+        { int k = t / D, m = t % D; float a = 0.0f; for (int i = 0; i < NH_INV; i++) a += dk[i][k] * ss[i][m]; dw += a; }
+        __syncthreads();
+        for (int e = t; e < NH_HEADS * D; e += T) {
+            int h = e / D, k = e % D;
+            dq[((int64_t)b * NH_QHEADS + h) * D + k] = from_float((dvs[h][k] - vh[h][k] * vd[h]) / qnv[h]);
+        }
+    }
+    g_nhpf_part[blockIdx.x][t] = dw;
+}
+__global__ void __launch_bounds__(256) nhpf_reduce_kernel(precision_t* __restrict__ dW, int G) { /* block per 32 outputs, 8-way split, fixed order */
+    __shared__ float part[32][9];
+    int el = threadIdx.x / 8, sub = threadIdx.x % 8, e = blockIdx.x * 32 + el; float a = 0.0f;
+    for (int b = sub; b < G; b += 8) a += g_nhpf_part[b][e];
+    part[el][sub] = a;
+    __syncthreads();
+    if (sub) return;
+    float s = 0.0f; for (int k = 0; k < 8; k++) s += part[el][k];
+    dW[e] = from_float(s);
+}
+
+static_assert(sizeof(precision_t) == 2, "tensor-core pointer head needs bf16");
+/* tensor-core pointer head: one warp per sample. Projected keys kk = bf16(S W^T) (fp32 accumulate), logits = tau * (kk . q) / |q|
+   (forward rounding points as the old GEMM path); backward: dv = tau * (G kk), dk = bf16(G^T (tau vhat)), keygrad = bf16(dk W),
+   dW += dk^T S, dtau per (sample, head). */
+namespace nhpw { constexpr int WPB = 4, G = 1024; }
+struct NhpwSmem { __nv_bfloat16 S[64 * 16], K[64 * 16], Q[16 * 16]; float sc[16 * 16]; };
+struct NhpwSmemB { __nv_bfloat16 Gm[16 * 64], TV[16 * 16]; }; /* the backward stages out logits in NhpwSmem::K until kk overwrites it */
+/* s == NULL: the sample's slot vectors are its inventory segment's rows (g_nhw_X, rows past NH_INV are zero) */
+__device__ __forceinline__ void nhpw_load_s(__nv_bfloat16* S, const precision_t* __restrict__ s, int b, int lane) {
+    const uint4* src = (const uint4*)(s ? s + (int64_t)b * NH_INV_FLAT : g_nhw_X + (int64_t)g_nhw_seg[b] * nhw::R * NH_INV_HID); uint4* dst = (uint4*)S;
+    for (int v = lane; v < 64 * 16 / 8; v += 32) dst[v] = v < NH_INV_FLAT / 8 ? src[v] : make_uint4(0, 0, 0, 0);
+}
+/* kk = bf16(S W^T) into K (rows 55..63 stay zero because S rows are zero) */
+__device__ __forceinline__ void nhpw_kk_f(NhpwSmem& m, const nvcuda::wmma::fragment<nvcuda::wmma::matrix_b, 16, 16, 16, __nv_bfloat16, nvcuda::wmma::col_major>& wb, int lane) {
+    using namespace nvcuda;
+    for (int r = 0; r < 4; r++) {
+        wmma::fragment<wmma::matrix_a, 16, 16, 16, __nv_bfloat16, wmma::row_major> a; wmma::load_matrix_sync(a, m.S + r * 256, 16);
+        wmma::fragment<wmma::accumulator, 16, 16, 16, float> c; wmma::fill_fragment(c, 0.0f); wmma::mma_sync(c, a, wb, c);
+        wmma::store_matrix_sync(m.sc, c, 16, wmma::mem_row_major); __syncwarp();
+        for (int e = lane; e < 256; e += 32) m.K[r * 256 + e] = __float2bfloat16(m.sc[e]);
+        __syncwarp();
+    }
+}
+__device__ __forceinline__ void nhpw_kk(NhpwSmem& m, const __nv_bfloat16* W, int lane) {
+    nvcuda::wmma::fragment<nvcuda::wmma::matrix_b, 16, 16, 16, __nv_bfloat16, nvcuda::wmma::col_major> wb; nvcuda::wmma::load_matrix_sync(wb, W, 16);
+    nhpw_kk_f(m, wb, lane);
+}
+__global__ void __launch_bounds__(128) nhpw_fwd_kernel(precision_t* __restrict__ slot_logits, precision_t* __restrict__ qn,
+        const precision_t* __restrict__ q, const precision_t* __restrict__ s, const precision_t* __restrict__ W, const precision_t* __restrict__ tau, int B,
+        int ld = NH_SLOT_OD) {
+    using namespace nvcuda;
+    __shared__ __align__(32) NhpwSmem sm[nhpw::WPB]; __shared__ __align__(32) __nv_bfloat16 Ws[256];
+    __shared__ __align__(16) __nv_bfloat16 Ls[nhpw::WPB][NH_SLOT_OD + 4]; /* a sample's logits in output order, written out contiguously */
+    int w = threadIdx.x / 32, lane = threadIdx.x % 32, b = blockIdx.x * nhpw::WPB + w;
+    for (int e = threadIdx.x; e < 256; e += blockDim.x) Ws[e] = W[e];
+    __syncthreads();
+    if (b >= B) return;
+    NhpwSmem& m = sm[w];
+    nhpw_load_s(m.S, s, b, lane);
+    for (int e = lane; e < 256; e += 32) m.Q[e] = e < NH_QDIM ? q[(int64_t)b * NH_QDIM + e] : __float2bfloat16(0.0f);
+    __syncwarp();
+    float nv = 0.0f, tvh = 0.0f;
+    if (lane < NH_QHEADS) {
+        float acc = 0.0f; for (int k = 0; k < 16; k++) { float v = __bfloat162float(m.Q[lane * 16 + k]); acc += v * v; }
+        precision_t n = from_float(sqrtf(acc) + 1e-6f); qn[(int64_t)b * NH_QHEADS + lane] = n; nv = to_float(n);
+        if (lane < NH_HEADS) tvh = expf(to_float(tau[lane]));
+    }
+    nhpw_kk(m, Ws, lane);
+    wmma::fragment<wmma::matrix_b, 16, 16, 16, __nv_bfloat16, wmma::col_major> qb; wmma::load_matrix_sync(qb, m.Q, 16);
+    for (int r = 0; r < 4; r++) {
+        wmma::fragment<wmma::matrix_a, 16, 16, 16, __nv_bfloat16, wmma::row_major> a; wmma::load_matrix_sync(a, m.K + r * 256, 16);
+        wmma::fragment<wmma::accumulator, 16, 16, 16, float> c; wmma::fill_fragment(c, 0.0f); wmma::mma_sync(c, a, qb, c);
+        wmma::store_matrix_sync(m.sc, c, 16, wmma::mem_row_major); __syncwarp();
+        for (int e = lane; e < 16 * NH_HEADS; e += 32) {
+            int i = r * 16 + e / NH_HEADS, h = e % NH_HEADS;
+            float th = __shfl_sync(0xffffffff, tvh, h), nh = __shfl_sync(0xffffffff, nv, h);
+            if (i < NH_INV) Ls[w][h * NH_INV + i] = from_float(th * m.sc[(e / NH_HEADS) * 16 + h] / nh);
+        }
+        __syncwarp();
+    }
+    if (ld != NH_SLOT_OD) { for (int e = lane; e < NH_SLOT_OD; e += 32) slot_logits[(int64_t)b * ld + e] = Ls[w][e]; return; } /* rows of the decoder output */
+    const unsigned* lsrc = (const unsigned*)Ls[w]; unsigned* ldst = (unsigned*)(slot_logits + (int64_t)b * NH_SLOT_OD);
+    for (int e = lane; e < NH_SLOT_OD / 2; e += 32) ldst[e] = lsrc[e];
+}
+__device__ float g_nhpw_part[nhpw::G][256];
+__global__ void __launch_bounds__(128) nhpw_bwd_kernel(precision_t* __restrict__ dq, long long* __restrict__ tau_acc,
+        precision_t* __restrict__ keygrad, const precision_t* __restrict__ g, const precision_t* __restrict__ out,
+        const precision_t* __restrict__ q, const precision_t* __restrict__ qn, const precision_t* __restrict__ s,
+        const precision_t* __restrict__ W, const precision_t* __restrict__ tau, int B) {
+    using namespace nvcuda;
+    __shared__ __align__(32) NhpwSmem sm[nhpw::WPB]; __shared__ __align__(32) NhpwSmemB smb[nhpw::WPB]; /* 3 blocks per SM: W in registers, out logits in K, dW partials in S */
+    int w = threadIdx.x / 32, lane = threadIdx.x % 32;
+    NhpwSmem& m = sm[w]; NhpwSmemB& mb = smb[w]; __nv_bfloat16* Om = m.K;
+    __nv_bfloat16* Ws = (__nv_bfloat16*)m.sc; /* W staged once through the warp's scratch; both fragments then live in registers */
+    for (int e = lane; e < 256; e += 32) Ws[e] = W[e];
+    __syncwarp();
+    wmma::fragment<wmma::matrix_b, 16, 16, 16, __nv_bfloat16, wmma::col_major> wcol; wmma::load_matrix_sync(wcol, Ws, 16);
+    float tvh = lane < NH_HEADS ? expf(to_float(tau[lane])) : 0.0f;
+    wmma::fragment<wmma::accumulator, 16, 16, 16, float> dwacc; wmma::fill_fragment(dwacc, 0.0f);
+    wmma::fragment<wmma::matrix_b, 16, 16, 16, __nv_bfloat16, wmma::row_major> wrow; wmma::load_matrix_sync(wrow, Ws, 16);
+    __syncwarp();
+    for (int b = blockIdx.x * nhpw::WPB + w; b < B; b += gridDim.x * nhpw::WPB) {
+        const int64_t gbase = (int64_t)b * (NH_DEC_OD + 1) + NH_ACTIONS;
+        constexpr int NJ = (NH_SLOT_OD + 31) / 32;
+        __nv_bfloat16 gv[NJ];
+        unsigned nz = 0;
+        #pragma unroll
+        for (int j = 0; j < NJ; j++) { int e = lane + 32 * j; if (e < NH_SLOT_OD) { gv[j] = g[gbase + e]; nz |= __bfloat16_as_ushort(gv[j]) & 0x7fff; } }
+        if (!__any_sync(0xffffffff, nz != 0)) { /* no pointer head used: every slot grad is +-0, so dtau and dW get exact zeros (accumulators
+                                                     start at +0 and never become -0) and dq / keygrad are +0 rows */
+            for (int e = lane; e < NH_HEADS * 16 / 8; e += 32) ((uint4*)(dq + (int64_t)b * NH_QHEADS * 16))[e] = make_uint4(0, 0, 0, 0);
+            for (int e = lane; e < NH_INV_FLAT / 8; e += 32) ((uint4*)(keygrad + (int64_t)b * NH_INV_FLAT))[e] = make_uint4(0, 0, 0, 0);
+            continue;
+        }
+        nhpw_load_s(m.S, s, b, lane);
+        { /* all loads in flight before any smem write */
+            __nv_bfloat16 ov[NJ], qv[8];
+            #pragma unroll
+            for (int j = 0; j < NJ; j++) { int e = lane + 32 * j; if (e < NH_SLOT_OD) ov[j] = out[gbase + e]; }
+            #pragma unroll
+            for (int j = 0; j < 8; j++) { int e = lane + 32 * j; qv[j] = e < NH_HEADS * 16 ? q[(int64_t)b * NH_QDIM + e] : __float2bfloat16(0.0f); }
+            #pragma unroll
+            for (int j = 0; j < NJ; j++) { int e = lane + 32 * j; if (e < NH_SLOT_OD) { int h = e / NH_INV, i = e % NH_INV; mb.Gm[h * 64 + i] = gv[j]; Om[h * 64 + i] = ov[j]; } }
+            for (int e = lane; e < 16 * 64; e += 32) { int h = e / 64, i = e % 64; if (h >= NH_HEADS || i >= NH_INV) { mb.Gm[e] = __float2bfloat16(0.0f); Om[e] = __float2bfloat16(0.0f); } }
+            #pragma unroll
+            for (int j = 0; j < 8; j++) m.Q[lane + 32 * j] = qv[j];
+        }
+        float nv = lane < NH_HEADS ? to_float(qn[(int64_t)b * NH_QHEADS + lane]) : 1.0f;
+        __syncwarp();
+        /* dtau per head: sum_i g * (out / tau) */
+        if (lane < NH_HEADS) { /* dtau per head, slots in order */
+            float d = 0.0f, cv[NH_INV];
+            uint4 o4[7], g4[7]; /* rows as vectors: scalar reads were 12-way bank conflicts */
+            #pragma unroll
+            for (int j = 0; j < 7; j++) { o4[j] = ((const uint4*)(Om + lane * 64))[j]; g4[j] = ((const uint4*)(mb.Gm + lane * 64))[j]; }
+            const __nv_bfloat16* orow = (const __nv_bfloat16*)o4; const __nv_bfloat16* grow = (const __nv_bfloat16*)g4;
+            #pragma unroll
+            for (int i = 0; i < NH_INV; i++) cv[i] = __bfloat162float(orow[i]) / tvh;
+            #pragma unroll
+            for (int i = 0; i < NH_INV; i++) d += __bfloat162float(grow[i]) * cv[i];
+            if (d != 0.0f) nh_fxp_atomic_add(&tau_acc[lane], d * tvh);
+        }
+        nhpw_kk_f(m, wcol, lane);
+        /* dv = tau * (G kk): 16h x 16k, K = 64 slots */
+        {
+            wmma::fragment<wmma::accumulator, 16, 16, 16, float> c; wmma::fill_fragment(c, 0.0f);
+            for (int kc = 0; kc < 4; kc++) {
+                wmma::fragment<wmma::matrix_a, 16, 16, 16, __nv_bfloat16, wmma::row_major> a; wmma::load_matrix_sync(a, mb.Gm + kc * 16, 64);
+                wmma::fragment<wmma::matrix_b, 16, 16, 16, __nv_bfloat16, wmma::row_major> bb; wmma::load_matrix_sync(bb, m.K + kc * 256, 16);
+                wmma::mma_sync(c, a, bb, c);
+            }
+            wmma::store_matrix_sync(m.sc, c, 16, wmma::mem_row_major); __syncwarp();
+        }
+        /* per head: vhat, dv, vhat.dv -> dq; tau*vhat (bf16) for dk */
+        if (lane < NH_HEADS) {
+            float vd = 0.0f, vh[16], dv[16];
+            #pragma unroll
+            uint4 q4[2] = {((const uint4*)(m.Q + lane * 16))[0], ((const uint4*)(m.Q + lane * 16))[1]};
+            float4 s4[4] = {((const float4*)(m.sc + lane * 16))[0], ((const float4*)(m.sc + lane * 16))[1], ((const float4*)(m.sc + lane * 16))[2], ((const float4*)(m.sc + lane * 16))[3]};
+            const __nv_bfloat16* qrow = (const __nv_bfloat16*)q4; const float* srow = (const float*)s4;
+            #pragma unroll
+            for (int k = 0; k < 16; k++) { vh[k] = __bfloat162float(qrow[k]) / nv; dv[k] = tvh * srow[k]; }
+            #pragma unroll
+            for (int k = 0; k < 16; k++) vd += vh[k] * dv[k];
+            __nv_bfloat16 dqv[16];
+            #pragma unroll
+            __align__(16) __nv_bfloat16 tvv[16];
+            #pragma unroll
+            for (int k = 0; k < 16; k++) { dqv[k] = from_float((dv[k] - vh[k] * vd) / nv); tvv[k] = __float2bfloat16(tvh * vh[k]); }
+            ((uint4*)(mb.TV + lane * 16))[0] = ((uint4*)tvv)[0]; ((uint4*)(mb.TV + lane * 16))[1] = ((uint4*)tvv)[1];
+            uint4* dst = (uint4*)(dq + ((int64_t)b * NH_QHEADS + lane) * 16); dst[0] = ((uint4*)dqv)[0]; dst[1] = ((uint4*)dqv)[1];
+        } else if (lane < 16) for (int k = 0; k < 16; k++) mb.TV[lane * 16 + k] = __float2bfloat16(0.0f);
+        __syncwarp();
+        /* dk = bf16(G^T TV) (64 x 16) into K; keygrad = bf16(dk W); dW += dk^T S */
+        wmma::fragment<wmma::matrix_b, 16, 16, 16, __nv_bfloat16, wmma::row_major> tvb; wmma::load_matrix_sync(tvb, mb.TV, 16);
+        for (int r = 0; r < 4; r++) {
+            wmma::fragment<wmma::matrix_a, 16, 16, 16, __nv_bfloat16, wmma::col_major> a; wmma::load_matrix_sync(a, mb.Gm + r * 16, 64);
+            wmma::fragment<wmma::accumulator, 16, 16, 16, float> c; wmma::fill_fragment(c, 0.0f); wmma::mma_sync(c, a, tvb, c);
+            wmma::store_matrix_sync(m.sc, c, 16, wmma::mem_row_major); __syncwarp();
+            for (int e = lane; e < 256; e += 32) m.K[r * 256 + e] = __float2bfloat16(m.sc[e]);
+            __syncwarp();
+        }
+        for (int r = 0; r < 4; r++) {
+            wmma::fragment<wmma::matrix_a, 16, 16, 16, __nv_bfloat16, wmma::row_major> a; wmma::load_matrix_sync(a, m.K + r * 256, 16);
+            wmma::fragment<wmma::accumulator, 16, 16, 16, float> c; wmma::fill_fragment(c, 0.0f); wmma::mma_sync(c, a, wrow, c);
+            wmma::store_matrix_sync(m.sc, c, 16, wmma::mem_row_major); __syncwarp();
+            for (int e = lane; e < 256; e += 32) { int i = r * 16 + e / 16; if (i < NH_INV) keygrad[(int64_t)b * NH_INV_FLAT + i * 16 + e % 16] = from_float(m.sc[e]); }
+            __syncwarp();
+            wmma::fragment<wmma::matrix_a, 16, 16, 16, __nv_bfloat16, wmma::col_major> at; wmma::load_matrix_sync(at, m.K + r * 256, 16);
+            wmma::fragment<wmma::matrix_b, 16, 16, 16, __nv_bfloat16, wmma::row_major> sb; wmma::load_matrix_sync(sb, m.S + r * 256, 16);
+            wmma::mma_sync(dwacc, at, sb, dwacc);
+        }
+        __syncwarp();
+    }
+    __syncthreads();
+    wmma::store_matrix_sync((float*)sm[w].S, dwacc, 16, wmma::mem_row_major);
+    __syncthreads();
+    for (int e = threadIdx.x; e < 256; e += blockDim.x) { float a = 0.0f; for (int k = 0; k < nhpw::WPB; k++) a += ((const float*)sm[k].S)[e]; g_nhpw_part[blockIdx.x][e] = a; }
+}
+__global__ void __launch_bounds__(256) nhpw_reduce_kernel(precision_t* __restrict__ dW, int G) {
+    __shared__ float part[32][9];
+    int el = threadIdx.x / 8, sub = threadIdx.x % 8, e = blockIdx.x * 32 + el; float a = 0.0f;
+    for (int b = sub; b < G; b += 8) a += g_nhpw_part[b][e];
+    part[el][sub] = a;
+    __syncthreads();
+    if (sub) return;
+    float t = 0.0f; for (int k = 0; k < 8; k++) t += part[el][k];
+    dW[e] = from_float(t);
+}
+__global__ void fill(precision_t* p, int64_t n, unsigned seed, float scale, float zero_frac) {
+    for (int64_t i = blockIdx.x * (int64_t)blockDim.x + threadIdx.x; i < n; i += (int64_t)gridDim.x * blockDim.x) {
+        unsigned h = (unsigned)i * 2654435761u ^ seed; h ^= h >> 13; h *= 0x5bd1e995; h ^= h >> 15;
+        float u = (h & 0xffffff) / 16777216.0f; float v = (u - 0.5f) * 2.0f * scale; if (u < zero_frac) v = 0.0f;
+        p[i] = from_float(v);
+    }
+}
+
+
+/* NH_PTR_FUSED=2: the old pointer path stays live; the fused kernels run into scratch and are compared (PTR_CHECK lines) */
+__device__ double g_nhpf_stat[6][2];
+static precision_t *g_pf_sl = NULL, *g_pf_qn = NULL, *g_pf_dq = NULL, *g_pf_kg = NULL, *g_pf_kw = NULL; static long long* g_pf_tau = NULL;
+static void nhpf_init(int B) { /* outside capture */
+    if (nh_ptr_fused_mode() != 2 || g_pf_sl) return;
+    assert(cudaMalloc((void**)&g_pf_sl, (size_t)B * NH_SLOT_OD * 2) == cudaSuccess && cudaMalloc((void**)&g_pf_qn, (size_t)B * NH_QHEADS * 2) == cudaSuccess);
+    assert(cudaMalloc((void**)&g_pf_dq, (size_t)B * NH_QDIM * 2) == cudaSuccess && cudaMalloc((void**)&g_pf_kg, (size_t)B * NH_INV_FLAT * 2) == cudaSuccess);
+    assert(cudaMalloc((void**)&g_pf_kw, 512) == cudaSuccess && cudaMalloc((void**)&g_pf_tau, NH_TAU_PAD * 8) == cudaSuccess);
+}
+__global__ void nhpf_cmp_kernel(const precision_t* __restrict__ ref, const precision_t* __restrict__ got, int64_t rows, int width, int stride, int slot) {
+    double r2 = 0.0, d2 = 0.0;
+    for (int64_t e = (int64_t)blockIdx.x * blockDim.x + threadIdx.x; e < rows * width; e += (int64_t)gridDim.x * blockDim.x) {
+        int64_t i = (e / width) * stride + e % width; double a = to_float(ref[i]), b = to_float(got[i]); r2 += a * a; d2 += (a - b) * (a - b);
+    }
+    atomicAdd(&g_nhpf_stat[slot][0], r2); atomicAdd(&g_nhpf_stat[slot][1], d2);
+}
+__global__ void nhpf_cmp_tau_kernel(const long long* __restrict__ ref, const long long* __restrict__ got) {
+    int t = threadIdx.x; if (t >= NH_HEADS) return;
+    double a = nh_fxp_to_float(ref[t]), b = nh_fxp_to_float(got[t]); atomicAdd(&g_nhpf_stat[5][0], a * a); atomicAdd(&g_nhpf_stat[5][1], (a - b) * (a - b));
+}
+void nethack_pf_report(long epoch) {
+    if (nh_ptr_fused_mode() != 2) return;
+    double st[6][2], z[6][2] = {}; cudaDeviceSynchronize(); cudaMemcpyFromSymbol(st, g_nhpf_stat, sizeof st); cudaMemcpyToSymbol(g_nhpf_stat, z, sizeof z);
+    const char* nm[6] = {"logits", "qn", "dq", "keygrad", "k_wgrad", "dtau"};
+    fprintf(stderr, "PTR_CHECK epoch=%ld rel_l2:", epoch);
+    for (int s = 0; s < 6; s++) fprintf(stderr, " %s %.2e", nm[s], st[s][0] > 0 ? sqrt(st[s][1] / st[s][0]) : 0.0);
+    fprintf(stderr, "\n");
+}
+
+extern precision_t* g_dec_grad_fused; extern bool g_dec_grad_fused_on;  /* PUF_DEC_GRAD_FUSE, defined in algo.cu */
 static Prec nethack_decoder_forward(void* w, void* activations, Prec input, cudaStream_t stream) {
     NethackDecoderWeights* dw = (NethackDecoderWeights*)w;
     NethackDecoderActivations* a = (NethackDecoderActivations*)activations;
     int B = input.shape[0];
     NethackEncoderActivations* ea = a->enc;
     if (a->saved_input.data) puf_copy(&a->saved_input, &input, stream);
+    if (a->saved_input.data) g_dec_grad_fused = a->grad_out.data;
+    static int dec_branch = getenv("NH_DEC_BRANCH") ? atoi(getenv("NH_DEC_BRANCH")) : 0;
+    NhBranch* br = (dec_branch && !a->saved_input.data) ? nh_branch_find(stream) : NULL;
+    cudaStream_t sq = stream, sk = stream;
+    if (br) {
+        assert(cudaEventRecord(br->fork, stream) == cudaSuccess);
+        sq = br->side[0]; sk = br->side[1];
+        assert(cudaStreamWaitEvent(sq, br->fork, 0) == cudaSuccess && cudaStreamWaitEvent(sk, br->fork, 0) == cudaSuccess);
+    }
     puf_mm(&input, &dw->lin_w, &a->tmp, stream);
-    puf_mm(&input, &dw->q_w, &a->q, stream);
+    puf_mm(&input, &dw->q_w, &a->q, sq);
+    static int ptr_inf = getenv("NH_PTR_FUSED_INF") ? atoi(getenv("NH_PTR_FUSED_INF")) : 0; /* inference also takes the fused pointer kernel */
+    bool ptr_fused = nh_ptr_fused_on() && (a->saved_input.data || ptr_inf);
+    if (!ptr_fused) {
     Prec sflat = {.data = ea->inv_out.data, .shape = {B * NH_INV, NH_INV_HID}};
     Prec kflat = {.data = a->kmat.data, .shape = {B * NH_INV, NH_INV_HID}};
-    puf_mm(&sflat, &dw->k_w, &kflat, stream);
-    nh_ptr_rownorm_kernel<<<grid_size(B * NH_QHEADS), BLOCK_SIZE, 0, stream>>>(
+    puf_mm(&sflat, &dw->k_w, &kflat, sk);
+    nh_ptr_rownorm_kernel<<<grid_size(B * NH_QHEADS), BLOCK_SIZE, 0, sq>>>(
         a->qn.data, a->q.data, B * NH_QHEADS);
-    nh_ptr3_cos_kernel<<<grid_size(B * NH_SLOT_OD), BLOCK_SIZE, 0, stream>>>(
+    }
+    if (br) for (int k = 0; k < 2; k++) {
+        assert(cudaEventRecord(br->join[k], br->side[k]) == cudaSuccess);
+        assert(cudaStreamWaitEvent(stream, br->join[k], 0) == cudaSuccess);
+    }
+    int slots_done = ptr_fused && a->saved_input.data && nh_ptr_fused_mode() != 2;
+    if (slots_done) nhpw_fwd_kernel<<<(B + nhpw::WPB - 1) / nhpw::WPB, 32 * nhpw::WPB, 0, stream>>>(a->out.data + NH_ACTIONS, a->qn.data, a->q.data, g_nhw_keys_seg ? NULL : ea->inv_out.data, dw->k_w.data, dw->tau.data, B, NH_DEC_OD + 1);
+    else if (ptr_fused) nhpw_fwd_kernel<<<(B + nhpw::WPB - 1) / nhpw::WPB, 32 * nhpw::WPB, 0, stream>>>(a->slot_logits.data, a->qn.data, a->q.data, ea->inv_out.data, dw->k_w.data, dw->tau.data, B);
+    else
+    nh_ptr3_cos_kernel<<<nh_narrow_grid(grid_size(B * NH_SLOT_OD), a->saved_input.data != NULL), BLOCK_SIZE, 0, stream>>>(
         a->slot_logits.data, a->q.data, a->qn.data, a->kmat.data, dw->tau.data, B);
-    nh_dec_assemble_kernel<<<grid_size(B * (NH_DEC_OD + 1)), BLOCK_SIZE, 0, stream>>>(
-        a->out.data, a->tmp.data, a->slot_logits.data, a->q.data, ea->spk_keys.data, B);
+    if (nh_ptr_fused_mode() == 2 && a->saved_input.data && g_pf_sl) {
+        nhpw_fwd_kernel<<<(B + nhpw::WPB - 1) / nhpw::WPB, 32 * nhpw::WPB, 0, stream>>>(g_pf_sl, g_pf_qn, a->q.data, ea->inv_out.data, dw->k_w.data, dw->tau.data, B);
+        nhpf_cmp_kernel<<<128, 256, 0, stream>>>(a->slot_logits.data, g_pf_sl, B, NH_SLOT_OD, NH_SLOT_OD, 0);
+        nhpf_cmp_kernel<<<64, 256, 0, stream>>>(a->qn.data, g_pf_qn, B, NH_QHEADS, NH_QHEADS, 1);
+    }
+    if (g_dec_fold && !a->saved_input.data) { g_dec_src = {a->tmp.data, a->slot_logits.data, a->q.data, ea->spk_keys.data, NH_ACTIONS, NH_SLOT_OD, NH_SPELL_BASE, NH_SPELL_SLOTS, NH_DEC_PAD, NH_DEC_LIN, NH_QHEADS, NH_HEADS, NH_INV_HID, NH_SPKEY, NH_DEC_OD + 1}; return a->out; }
+    nh_dec_assemble_kernel<<<nh_narrow_grid(grid_size(B * (slots_done ? NH_DEC_OD + 1 - NH_SLOT_OD : NH_DEC_OD + 1)), a->saved_input.data != NULL), BLOCK_SIZE, 0, stream>>>(
+        a->out.data, a->tmp.data, a->slot_logits.data, a->q.data, ea->spk_keys.data, B, slots_done);
     return a->out;
 }
 
@@ -3073,11 +4719,18 @@ static Prec nethack_decoder_backward(void* w, void* activations,
     NethackDecoderActivations* a = (NethackDecoderActivations*)activations;
     int B = a->saved_input.shape[0];
     NethackEncoderActivations* ea = a->enc;
+    if (!(g_dec_grad_fused_on && g_dec_grad_fused == a->grad_out.data))
     assemble_decoder_grad<<<grid_size(B * (NH_DEC_OD + 1)), BLOCK_SIZE, 0, stream>>>(
         a->grad_out.data, grad_logits.data, grad_value.data, B, NH_DEC_OD, NH_DEC_OD + 1);
     nh_dec_dtmp_kernel<<<grid_size(B * NH_DEC_PAD), BLOCK_SIZE, 0, stream>>>(
         a->dtmp.data, a->grad_out.data, B);
     cudaMemsetAsync(a->tau_acc.data, 0, NH_TAU_PAD * sizeof(long long), stream);
+    if (nh_ptr_fused_on()) {
+        static bool co = cudaFuncSetAttribute(nhpw_bwd_kernel, cudaFuncAttributePreferredSharedMemoryCarveout, cudaSharedmemCarveoutMaxShared) == cudaSuccess; (void)co;
+        nhpw_bwd_kernel<<<nhpw::G, 32 * nhpw::WPB, 0, stream>>>(a->dq.data, (long long*)a->tau_acc.data, a->keygrad.data, a->grad_out.data, a->out.data,
+            a->q.data, a->qn.data, g_nhw_keys_seg ? NULL : ea->inv_out.data, dw->k_w.data, dw->tau.data, B);
+        nhpw_reduce_kernel<<<NH_INV_HID * NH_INV_HID / 32, 256, 0, stream>>>(a->k_wgrad.data, nhpw::G);
+    } else
     nh_ptr3_dq_kernel<<<grid_size(B * NH_HEADS), BLOCK_SIZE, 0, stream>>>(
         a->dq.data, (long long*)a->tau_acc.data, a->grad_out.data, a->out.data,
         a->q.data, a->qn.data, a->kmat.data, dw->tau.data, B);
@@ -3085,6 +4738,7 @@ static Prec nethack_decoder_backward(void* w, void* activations,
         a->tau_grad.data, (long long*)a->tau_acc.data, NH_TAU_PAD);
     nh_spq_bwd_kernel<<<grid_size(B * NH_SPKEY), BLOCK_SIZE, 0, stream>>>(
         a->dq.data, a->spdk.data, a->grad_out.data, a->q.data, ea->spk_keys.data, B);
+    if (!nh_ptr_fused_on()) {
     nh_ptr3_dkmat_kernel<<<grid_size((int64_t)B * NH_INV_FLAT), BLOCK_SIZE, 0, stream>>>(
         a->dkmat.data, a->grad_out.data, a->out.data, a->q.data, a->qn.data,
         a->kmat.data, dw->tau.data, B);
@@ -3094,12 +4748,21 @@ static Prec nethack_decoder_backward(void* w, void* activations,
     Prec kgflat = {.data = a->keygrad.data, .shape = {B * NH_INV, NH_INV_HID}};
     puf_mm_tn(&dkflat, &sflat, &a->k_wgrad, stream);
     puf_mm_nn(&dkflat, &dw->k_w, &kgflat, stream);
+    if (nh_ptr_fused_mode() == 2 && g_pf_sl) {
+        cudaMemsetAsync(g_pf_tau, 0, NH_TAU_PAD * 8, stream);
+        nhpw_bwd_kernel<<<nhpw::G, 32 * nhpw::WPB, 0, stream>>>(g_pf_dq, g_pf_tau, g_pf_kg, a->grad_out.data, a->out.data,
+            a->q.data, a->qn.data, ea->inv_out.data, dw->k_w.data, dw->tau.data, B);
+        nhpw_reduce_kernel<<<NH_INV_HID * NH_INV_HID / 32, 256, 0, stream>>>(g_pf_kw, nhpw::G);
+        nhpf_cmp_kernel<<<128, 256, 0, stream>>>(a->dq.data, g_pf_dq, B, NH_HEADS * NH_INV_HID, NH_QDIM, 2);
+        nhpf_cmp_kernel<<<128, 256, 0, stream>>>(a->keygrad.data, g_pf_kg, B, NH_INV_FLAT, NH_INV_FLAT, 3);
+        nhpf_cmp_kernel<<<1, 256, 0, stream>>>(a->k_wgrad.data, g_pf_kw, 1, 256, 256, 4);
+        nhpf_cmp_tau_kernel<<<1, 32, 0, stream>>>((long long*)a->tau_acc.data, g_pf_tau);
+    }
+    }
     puf_mm_tn(&a->dtmp, &a->saved_input, &a->lin_wgrad, stream);
     puf_mm_tn(&a->dq, &a->saved_input, &a->q_wgrad, stream);
     puf_mm_nn(&a->dtmp, &dw->lin_w, &a->grad_input, stream);
-    puf_mm_nn(&a->dq, &dw->q_w, &a->grad_input2, stream);
-    nh_add_inplace_kernel<<<grid_size(B * dw->hidden_dim), BLOCK_SIZE, 0, stream>>>(
-        a->grad_input.data, a->grad_input2.data, B * dw->hidden_dim);
+    puf_mm_nn(&a->dq, &dw->q_w, &a->grad_input, stream, 1.0f, 1.0f); /* second dgrad accumulates (beta 1): no add pass */
     return a->grad_input;
 }
 
@@ -3132,12 +4795,12 @@ static void nethack_decoder_reg_train(void* w, void* activations, Allocator* act
     NethackDecoderWeights* dw = (NethackDecoderWeights*)w;
     NethackDecoderActivations* a = (NethackDecoderActivations*)activations;
     *a = {};
+    nhpf_init(B_TT);
     a->out = {.shape = {B_TT, NH_DEC_OD + 1}};
     a->tmp = {.shape = {B_TT, NH_DEC_PAD}};
     a->q = {.shape = {B_TT, NH_QDIM}};
     a->saved_input = {.shape = {B_TT, dw->hidden_dim}};
     a->grad_input = {.shape = {B_TT, dw->hidden_dim}};
-    a->grad_input2 = {.shape = {B_TT, dw->hidden_dim}};
     a->grad_out = {.shape = {B_TT, NH_DEC_OD + 1}};
     a->dtmp = {.shape = {B_TT, NH_DEC_PAD}};
     a->dq = {.shape = {B_TT, NH_QDIM}};
@@ -3154,7 +4817,7 @@ static void nethack_decoder_reg_train(void* w, void* activations, Allocator* act
     a->tau_grad = {.shape = {NH_TAU_PAD}};
     alloc_register(acts,&a->out);         alloc_register(acts,&a->tmp);
     alloc_register(acts,&a->q);           alloc_register(acts,&a->saved_input);
-    alloc_register(acts,&a->grad_input);  alloc_register(acts,&a->grad_input2);
+    alloc_register(acts,&a->grad_input);
     alloc_register(acts,&a->grad_out);    alloc_register(acts,&a->dtmp);
     alloc_register(acts,&a->dq);          alloc_register(acts,&a->keygrad);
     alloc_register(acts,&a->kmat);

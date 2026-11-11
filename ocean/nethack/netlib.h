@@ -221,14 +221,18 @@ static inline int nethack_letter_bit(int c) {
 
 // engine options
 
-#define NETHACK_OPTIONS_TAIL \
-    "autopickup,color,disclose:+i +a +v +g +c +o," \
+#define NETHACK_OPTIONS_PRE "autopickup,color,"
+#define NETHACK_OPTIONS_POST \
     "mention_walls,nobones,nocmdassist,nolegacy,nosparkle," \
     "pickup_burden:unencumbered,pickup_types:$?!/," \
     "runmode:teleport,showexp,showscore,time,"
+#define NETHACK_OPTIONS_TAIL NETHACK_OPTIONS_PRE "disclose:+i +a +v +g +c +o," NETHACK_OPTIONS_POST
+// training (no char-grid viewer): no end-of-game disclosure windows or tombstone, built after the episode ends
+#define NETHACK_TRAIN_TAIL NETHACK_OPTIONS_PRE "disclose:-i -a -v -g -c -o,!tombstone," NETHACK_OPTIONS_POST
 
 // !status_updates skips the status renderer + recalc_mapseen (~25% of engine)
 #define NETHACK_DEFAULT_OPTIONS "name:Agent-mon-hum-neu-mal," NETHACK_OPTIONS_TAIL "!status_updates"
+#define NETHACK_TRAIN_DEFAULT_OPTIONS "name:Agent-mon-hum-neu-mal," NETHACK_TRAIN_TAIL "!status_updates"
 
 // verb table
 
@@ -342,38 +346,36 @@ typedef struct Log {
     float n;
 } Log;
 
-// per-episode stats; cleared with one memset per reset
+// per-episode stats; cleared with one memset per reset. The members every step reads or writes come first
 typedef struct Stats {
-    long verb_uses[NETHACK_NUM_ACTIONS];
     long valid_moves;
-    long illegal_actions;
     long new_tiles;
-    long enhances;
     long burdened_steps;
-    int min_ac;
-    int last_ac; // AC on the last living obs (death-step blstats are torn down)
+    long illegal_actions;
     long last_gold; // gold on the last living obs (same teardown)
     long last_exp; // experience points on the last living obs
+    int length;
+    float ret;
+    int min_ac;
+    int last_ac; // AC on the last living obs (death-step blstats are torn down)
     int last_xlvl; // xp level on the last living obs
     int last_hp, last_hpmax, last_depth; // vitals on the last living obs
+    int last_hunger;
+    int max_depth;
+    int max_xp;
+    int floors;
+    // per-tile scout claim ledger, one bit per tile and one slot per (dnum, dlevel) floor
+    int n_visited_floors;
+    unsigned short visited_key[NETHACK_MAX_DEPTH]; // dnum << 8 | dlevel per slot
+    unsigned long long floors_bits[16]; // dnum 0..15, bit dlevel-1
+    long verb_uses[NETHACK_NUM_ACTIONS];
+    long enhances;
     long floor_eats;
     long reads_scroll;
     long reads_book;
     long sells;
     long buys;
-    int last_hunger;
-    int max_depth;
-    int floors;
-    unsigned long long floors_bits[16]; // dnum 0..15, bit dlevel-1
-    int max_xp;
-    float ret;
-    int length;
-    // per-tile scout claim ledger: the xp level at which the tile was last
-    // claimed (0 = unclaimed), so tiles re-claim as the hero levels.
-    // Branch levels sharing a depth share one slot.
-    unsigned char visited[NETHACK_MAX_DEPTH][NH_GRID];
-    unsigned short visited_key[NETHACK_MAX_DEPTH]; // dnum << 8 | dlevel per slot
-    int n_visited_floors;
+    uint64_t visited[NETHACK_MAX_DEPTH][(NH_GRID + 63) / 64];
 } Stats;
 
 // per-species engine-static tables, generated from libnethack mons[]
