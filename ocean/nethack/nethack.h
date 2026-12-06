@@ -40,6 +40,8 @@ struct Env {
     int role_idx, race_idx, gend_idx; // multi-role identity (read back)
     int target_slot; // NH_TARGET: this step's TARGET head slot
     int ev_verbs[NETHACK_NUM_ACTIONS], ev_altd[3], ev_x0, ev_y0, ev_x, ev_y, ev_d0, ev_dn, ev_dl; long ev_t0, ev_epid; // NH_START_EPLOG: per-episode Astral diagnostics
+    int ev_seg, ev_start; // the episode's start (starts.h): segment and index, -1 a new game
+    const char* new_options; // the options file of an ordinary new game
     ph_obs obs;
 
     // NLE-written buffers
@@ -122,6 +124,7 @@ struct Env {
 
 #include "macros.h"
 #include "deduce.h"
+#include "starts.h"
 
 
 // init
@@ -152,7 +155,7 @@ static void nethack_init_settings(Nethack* env) {
     c->data_dir = getenv("NETHACKDIR") ? getenv("NETHACKDIR") : "./vendor/pufferhack/build/dat";
     if (!ph_vardir_make(env->vardir, sizeof(env->vardir))) { fprintf(stderr, "nethack: cannot make a game directory\n"); exit(1); }
     c->var_dir = env->vardir; // the record one game writes is read by the next
-    c->options_file = ph_options_file(nethack_want_chars ? NETHACK_DEFAULT_OPTIONS : NETHACK_TRAIN_DEFAULT_OPTIONS);
+    env->new_options = c->options_file = ph_options_file(nethack_want_chars ? NETHACK_DEFAULT_OPTIONS : NETHACK_TRAIN_DEFAULT_OPTIONS);
     c->underfoot_glyphs = 1; // underfoot shows objects
     c->true_glyphs = 1; // discovered types render as true glyphs on the map
     c->seeded = c->seeded_clock = 1; // the game and its clock (moon phase) from the env's seed
@@ -224,10 +227,10 @@ static void nethack_add_log(Nethack* env, int how) { // how: nle how_done, -1 = 
         char vb[NETHACK_NUM_ACTIONS * 8], *q = vb;
         for (int i = 0; i < NETHACK_NUM_ACTIONS; i++) q += sprintf(q, i ? ",%d" : "%d", env->ev_verbs[i]);
         fprintf(stderr, "ASTRAL_EP ep=%ld how=%d steps=%d turns=%ld altar=%d offers=%d hp=%d/%d xl=%d t0=%ld x0=%d y0=%d x1=%d y1=%d"
-                " dl=%d dc=%d dr=%d verbs=%s killer=%d d0=%d dmax=%d dn1=%d dl1=%d ret=%.2f score=%ld role=%d free=%d\n", env->ev_epid, how, env->stats.length, (long)env->prev_time, env->stats.on_astral_altar,
+                " dl=%d dc=%d dr=%d verbs=%s killer=%d d0=%d dmax=%d dn1=%d dl1=%d ret=%.2f score=%ld role=%d free=%d seg=%s start=%d\n", env->ev_epid, how, env->stats.length, (long)env->prev_time, env->stats.on_astral_altar,
                 env->stats.offers, env->stats.last_hp, env->stats.last_hpmax, env->stats.last_xlvl, env->ev_t0, env->ev_x0,
                 env->ev_y0, env->ev_x, env->ev_y, env->ev_altd[0], env->ev_altd[1], env->ev_altd[2], vb, env->internal[9], env->ev_d0, env->stats.max_depth, env->ev_dn, env->ev_dl, env->stats.ret, (long)env->prev_score, env->role_idx,
-                env->stats.free_actions);
+                env->stats.free_actions, nethack_seg_name(env->ev_seg), env->ev_start);
     }
     env->log.astral_altar += (float)env->stats.on_astral_altar;
     env->log.offers += (float)env->stats.offers;
@@ -245,9 +248,11 @@ static void nethack_do_reset(Nethack* env) {
 
     // seed advance
     env->seed = env->seed * 6364136223846793005UL + 1442695040888963407UL;
-    // engine-random character per reset; identity read back after start
-    if (env->multi_role != 0.0f)
-        env->cfg.options_file = ph_options_file(nethack_want_chars
+    // a start's character, else an engine-random one per reset (identity read back after start)
+    const NhStart* start = nethack_pick_start(env);
+    if (start) env->cfg.options_file = start->options_file;
+    else if (env->multi_role == 0.0f) env->cfg.options_file = env->new_options;
+    else env->cfg.options_file = ph_options_file(nethack_want_chars
             ? "name:Agent,role:random,race:random,gender:random,align:random," NETHACK_OPTIONS_TAIL "!status_updates"
             : "name:Agent,role:random,race:random,gender:random,align:random," NETHACK_TRAIN_TAIL "!status_updates");
     env->cfg.seed_core = env->seed;
@@ -258,6 +263,7 @@ static void nethack_do_reset(Nethack* env) {
     env->eng_n++;
 
     nethack_drain_prompts(env);
+    if (start) nethack_load_start(env, start);
     {
         int r = 0, rc = 0, g = 0, a = 0;
         ph_identity(env->ctx, &r, &rc, &g, &a);
@@ -267,7 +273,7 @@ static void nethack_do_reset(Nethack* env) {
     }
     ph_refresh(env->ctx, &env->obs); // full fill: prev_* seeds read blstats
 
-    env->prev_score = 0;
+    env->prev_score = start ? env->blstats[PH_BL_SCORE] : 0; // a loaded start's score is not this episode's
     env->prev_exp = env->blstats[PH_BL_EXP];
     env->start_gold = env->blstats[PH_BL_GOLD];
     env->prev_gold = 0; // clamped net gold
@@ -775,6 +781,7 @@ void puf_init(Env* env, Dict* kwargs) {
     env->mask_search20 = dict_get(kwargs, "mask_search20");
     env->mask_run = dict_get(kwargs, "mask_run");
     env->multi_role = dict_get(kwargs, "multi_role");
+    nethack_starts_init(dict_get_str(kwargs, "starts"), dict_get_str(kwargs, "starts_dir"), (int)dict_get(kwargs, "starts_heldout"), &env->cfg);
 }
 
 // Export order: outcomes first (score/depth/reaches/deaths), then action
