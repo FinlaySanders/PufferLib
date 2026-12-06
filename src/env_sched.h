@@ -362,7 +362,6 @@ static int es_pop_lf_seq(EnvSched* s, int* ids, int max, double window_s, int* f
         if (s->trace) { ESAgent* g = &s->agent[ids[i]]; g->t_pop = tp; g->w_ring += tp - g->sent; } }
     return k;
 }
-static int es_pop_lf(EnvSched* s, int* ids, int max, double window_s, int* first_pos) { long q; return es_pop_lf_seq(s, ids, max, window_s, first_pos, &q); }
 static void es_release_lf(EnvSched* s, int first, int n) {
     ESRing* r = &s->infer;
     es_lock(&r->lock);

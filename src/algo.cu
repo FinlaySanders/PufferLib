@@ -298,11 +298,6 @@ void puf_mm_nn(Prec* a, Prec* b, Prec* out, cudaStream_t stream,
 
 // Queue dW (mm_tn) on side stream once inputs are ready on main. Per-layer
 // wgrad buffers are disjoint so multiple dWs can queue; puf_dw_join before muon.
-/* SMs the learner's streams can use (the green partition under PUF_GREEN_TRAIN, else the device). Fixed-grid learner kernels size
-   their grids from it (PUF_LEARNER_GRIDS, default 1) so a resident wave fills the learner's SMs instead of the device's. */
-static int g_learner_sms = 0;
-static int puf_learner_sms() { if (!g_learner_sms) { int d, n; cudaGetDevice(&d); cudaDeviceGetAttribute(&n, cudaDevAttrMultiProcessorCount, d); g_learner_sms = n; } return g_learner_sms; }
-static int puf_grid_sms() { static int on = getenv("PUF_LEARNER_GRIDS") ? atoi(getenv("PUF_LEARNER_GRIDS")) : 1; if (on) return puf_learner_sms(); int d, n; cudaGetDevice(&d); cudaDeviceGetAttribute(&n, cudaDevAttrMultiProcessorCount, d); return n; }
 void puf_mm_tn_async_after(Prec* a, Prec* b, Prec* out, cudaStream_t main_stream) {
     cudaStream_t dw = g_dw_streams[g_dw_rr++ % DW_STREAMS];
     cudaEventRecord(g_main_ready, main_stream);

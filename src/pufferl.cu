@@ -77,7 +77,7 @@ static inline int infer_grid(int blocks) {
 // Compile vs a single env: -DENV_HEADER=ocean/<env>/<env>.h or .cu (--cu)
 /* set when the inference streams live in a green context: side streams for the encoder branches are created in the same partition */
 static cudaStream_t (*g_infer_stream_hook)(int prio) = NULL;
-extern volatile int g_learner_busy;
+volatile int g_learner_busy = 0; /* the PPO update is running (elastic inference reads it) */
 /* green inference partition: while the learner is idle, inference runs a second graph set captured on plain streams (all SMs); PUF_GREEN_WIDE=0 disables */
 static cudaStream_t g_wide_stream[16];
 static bool green_wide() { static int on = -1; if (on < 0) on = g_infer_stream_hook && (!getenv("PUF_GREEN_WIDE") || atoi(getenv("PUF_GREEN_WIDE"))); return on; }
@@ -868,28 +868,6 @@ Float puf_slice(Float p, int t, int start, int count) {
     };
 }
 
-static // Contention probes: PUF_INFER_DUMMY=<n> appends n trivial kernels to the forward graph,
-// PUF_INFER_BURN=<blocks> appends one kernel holding <blocks> SMs for PUF_INFER_BURN_ITERS fma steps.
-__device__ float g_infer_probe[64];
-__global__ void infer_dummy_kernel() { if (threadIdx.x == 0) g_infer_probe[blockIdx.x & 63] += 1.f; }
-__global__ void infer_burn_kernel(int iters) {
-    float v = g_infer_probe[blockIdx.x & 63] + threadIdx.x;
-    for (int i = 0; i < iters; i++) v = fmaf(v, 1.000001f, 0.5f);
-    if (v == 12345.f) g_infer_probe[blockIdx.x & 63] = v;
-}
-static void infer_inject(cudaStream_t stream) {
-    static thread_local int dummy = -1, burn = 0, iters = 50000, blocks = 1, threads = 32;
-    if (dummy < 0) {
-        blocks = getenv("PUF_INFER_DUMMY_BLOCKS") ? atoi(getenv("PUF_INFER_DUMMY_BLOCKS")) : 1;
-        threads = getenv("PUF_INFER_DUMMY_THREADS") ? atoi(getenv("PUF_INFER_DUMMY_THREADS")) : 32;
-        dummy = getenv("PUF_INFER_DUMMY") ? atoi(getenv("PUF_INFER_DUMMY")) : 0;
-        burn = getenv("PUF_INFER_BURN") ? atoi(getenv("PUF_INFER_BURN")) : 0;
-        iters = getenv("PUF_INFER_BURN_ITERS") ? atoi(getenv("PUF_INFER_BURN_ITERS")) : 50000;
-    }
-    for (int i = 0; i < dummy; i++) infer_dummy_kernel<<<blocks, threads, 0, stream>>>();
-    if (burn > 0) infer_burn_kernel<<<burn, 256, 0, stream>>>(iters);
-}
-
 static thread_local int g_sched_skipdup = 0; /* scheduler path: the pre-kernel already zeroed terminal rows */
 thread_local Activations* g_fwd_acts = NULL; thread_local Prec* g_fwd_state = NULL; /* PUF_SCHED_BUCKETS: the bucket's activations and state */
 void pufferl_forward_step(PuffeRL* pufferl, int buf, int t,
@@ -1032,7 +1010,6 @@ void pufferl_forward_step(PuffeRL* pufferl, int buf, int t,
             mask_b.data, mask_stride);
 #endif
     }
-    infer_inject(stream);
 }
 
 #ifdef PUF_REUSE_ROLLOUT
@@ -1148,61 +1125,11 @@ __global__ void sched_post_kernel(Prec full_state, Prec st, curandStatePhilox4_3
     }
 }
 static int g_sched_fold = -1; static const char* g_sched_dump = getenv("PUF_SCHED_DUMP");
-/* Mock forward (PUF_SCHED_MOCK_FORWARD=K): K dependent tiny kernels in place of the whole forward body. With recorded actions the forward's
- * outputs never reach the environments, so this measures how SPS, round trip and the hot cap respond to the kernel count alone. */
-static int g_mock_k = 0, g_mock_iters = 64; static float* g_mock_buf[64];
-__global__ void sched_mock_kernel(float* buf, int iters) {
-    int i = threadIdx.x + blockIdx.x * blockDim.x; float v = buf[i];
-    for (int k = 0; k < iters; k++) v = v * 0.999f + 0.001f;
-    buf[i] = v;
-}
-/* Shaped mock (PUF_MOCK_NR=16|48|96 live accumulators): PUF_MOCK_GRID/THREADS/SMEM_KB set the CTA shape, PUF_MOCK_LOAD_KB is read per CTA
-   from a shared 16 MB buffer at a per-kernel offset before the ALU chain */
-static int g_mock_nr = 0, g_mock_grid = 128, g_mock_thr = 256, g_mock_smem = 0, g_mock_load = 0; static float4* g_mock_src;
-template<int NR> __global__ void sched_mock_shape(float* buf, const float4* src, int iters, int load4, int kern) {
-    int i = threadIdx.x + blockIdx.x * blockDim.x; float acc[NR];
-#pragma unroll
-    for (int j = 0; j < NR; j++) acc[j] = buf[i] + j;
-    if (load4) {
-        const float4* q = src + ((size_t)(kern * gridDim.x + blockIdx.x) * load4) % ((1u << 20) - load4);
-        for (int k = threadIdx.x; k < load4; k += blockDim.x) { float4 v = q[k]; acc[0] += v.x + v.y + v.z + v.w; }
-    }
-    for (int k = 0; k < iters; k++) {
-#pragma unroll
-        for (int j = 0; j < NR; j++) acc[j] = acc[j] * 0.999f + 0.001f;
-    }
-    float v = 0.f;
-#pragma unroll
-    for (int j = 0; j < NR; j++) v += acc[j];
-    buf[i] = v;
-}
-static void mock_shape_launch(float* buf, int k, cudaStream_t stream) {
-    int l4 = g_mock_load * 64; size_t sm = (size_t)g_mock_smem * 1024;
-    if (g_mock_nr == 16) sched_mock_shape<16><<<g_mock_grid, g_mock_thr, sm, stream>>>(buf, g_mock_src, g_mock_iters, l4, k);
-    else if (g_mock_nr == 48) sched_mock_shape<48><<<g_mock_grid, g_mock_thr, sm, stream>>>(buf, g_mock_src, g_mock_iters, l4, k);
-    else sched_mock_shape<96><<<g_mock_grid, g_mock_thr, sm, stream>>>(buf, g_mock_src, g_mock_iters, l4, k);
-}
-static float4* mock_shape_init() {
-    g_mock_nr = atoi(getenv("PUF_MOCK_NR"));
-    if (getenv("PUF_MOCK_GRID")) g_mock_grid = atoi(getenv("PUF_MOCK_GRID"));
-    if (getenv("PUF_MOCK_THREADS")) g_mock_thr = atoi(getenv("PUF_MOCK_THREADS"));
-    if (getenv("PUF_MOCK_SMEM_KB")) g_mock_smem = atoi(getenv("PUF_MOCK_SMEM_KB"));
-    if (getenv("PUF_MOCK_LOAD_KB")) g_mock_load = atoi(getenv("PUF_MOCK_LOAD_KB"));
-    int mx = 99 * 1024;
-    cudaFuncSetAttribute(sched_mock_shape<16>, cudaFuncAttributeMaxDynamicSharedMemorySize, mx);
-    cudaFuncSetAttribute(sched_mock_shape<48>, cudaFuncAttributeMaxDynamicSharedMemorySize, mx);
-    cudaFuncSetAttribute(sched_mock_shape<96>, cudaFuncAttributeMaxDynamicSharedMemorySize, mx);
-    float4* src; assert(cudaMalloc(&src, 16 << 20) == cudaSuccess); cudaMemset(src, 0, 16 << 20);
-    fprintf(stderr, "MOCK_SHAPE nr=%d grid=%d threads=%d smem_kb=%d load_kb=%d iters=%d\n", g_mock_nr, g_mock_grid, g_mock_thr, g_mock_smem, g_mock_load, g_mock_iters);
-    return src;
-}
 /* PUF_SCHED_EARLY_ACT: the actions' D2H and an external event sit inside the slot graph right after the sampler, so the slot thread
    hands actions back while the scheduler's post kernel (state/rng/record scatter) still runs */
 static int g_early_act = -1;
 static cudaEvent_t g_act_ev[16];
 static void sched_forward_body(PuffeRL* p, int s, cudaStream_t stream) {
-    if (g_mock_k > 0) { for (int k = 0; k < g_mock_k; k++) { if (g_mock_nr) mock_shape_launch(g_mock_buf[s], k, stream);
-        else sched_mock_kernel<<<128, 256, 0, stream>>>(g_mock_buf[s], g_mock_iters); } return; }
     VecEnv* vec = p->vec; int R = g_fwd_rows ? g_fwd_rows : vec->agents_per_buf, start = s * vec->agents_per_buf, H = p->hypers.horizon;
     if (g_apply_in_graph > 0 && !vec->dl_verify) sched_apply_launch(p, s, stream, g_ctl_d[s], 0, 0, 0); /* the staging kernel is the graph's first node */
     Policy* pol = &p->policies[0]; Prec* st = g_fwd_state ? g_fwd_state : &pol->buffer_states[s];
@@ -1419,10 +1346,6 @@ static void* sched_slot_main(void* arg) {
 #ifdef PUFFER_NETHACK
     nh_tables_external = tables_ext != 0;
 #endif
-    if (getenv("PUF_SCHED_MOCK_FORWARD")) { g_mock_k = atoi(getenv("PUF_SCHED_MOCK_FORWARD")); if (getenv("PUF_SCHED_MOCK_ITERS")) g_mock_iters = atoi(getenv("PUF_SCHED_MOCK_ITERS"));
-        if (g_mock_k > 0 && getenv("PUF_MOCK_NR")) { static float4* src = mock_shape_init(); g_mock_src = src; }
-        size_t mn = (size_t)std::max(128 * 256, g_mock_grid * g_mock_thr);
-        if (g_mock_k > 0) { assert(cudaMalloc(&g_mock_buf[s], mn * sizeof(float)) == cudaSuccess); cudaMemset(g_mock_buf[s], 0, mn * sizeof(float)); } }
     int* idx = vec->st_idx[s]; int* tt = vec->st_tt[s]; float* srew = vec->st_rew[s]; float* sterm = vec->st_term[s];
     float* sact = vec->st_act[s]; EnvBuf* e = &p->env; int start = s * R;
     void** bdst = (void**)calloc(2 * R, sizeof(void*)); const void** bsrc = (const void**)calloc(2 * R, sizeof(void*)); size_t* bsz = (size_t*)calloc(2 * R, sizeof(size_t));
@@ -1728,22 +1651,6 @@ __global__ void sched_delta_check(const obs_t* a, const obs_t* b, const unsigned
     for (int i = threadIdx.x; i < mask; i += blockDim.x) if (am[(size_t)r * mask + i] != bm[(size_t)r * mask + i]) diff = 1;
     __syncthreads(); if (threadIdx.x == 0 && diff) atomicAdd(bad, 1ULL);
 }
-/* PUF_SM_HOG=N: park an idle persistent block (max shared memory, 1024 threads) on N SMs for PUF_SM_HOG_S seconds, to measure what
-   reserving SMs for a resident inference kernel costs training. Needs CUDA_MODULE_LOADING=EAGER. */
-__global__ void sm_hog_kernel(unsigned long long ns) {
-    extern __shared__ unsigned char hog_smem[]; unsigned long long t0; asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t0));
-    if (threadIdx.x == 0) hog_smem[0] = 1;
-    for (;;) { unsigned long long t; asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t)); if (t - t0 > ns) break; __nanosleep(2000); }
-}
-static void sm_hog_launch() {
-    int n = getenv("PUF_SM_HOG") ? atoi(getenv("PUF_SM_HOG")) : 0; if (n <= 0) return;
-    double s = getenv("PUF_SM_HOG_S") ? atof(getenv("PUF_SM_HOG_S")) : 150.0; int smem = 99 * 1024;
-    cudaFuncSetAttribute(sm_hog_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, smem);
-    int lo, hi; cudaDeviceGetStreamPriorityRange(&lo, &hi); cudaStream_t st; cudaStreamCreateWithPriority(&st, cudaStreamNonBlocking, hi);
-    sm_hog_kernel<<<n, 1024, smem, st>>>((unsigned long long)(s * 1e9));
-    fprintf(stderr, "SM_HOG blocks=%d seconds=%.0f launch=%s\n", n, s, cudaGetErrorString(cudaGetLastError()));
-}
-/* PUF_GREEN_SM=N: inference slot streams live in an N-SM green context; graphs captured on them stay on those SMs */
 static CUgreenCtx g_green_rest, g_green_inf;
 static void green_streams(cudaStream_t* streams, int n, int nsm) {
     CUdevice dev; CUdevResource all, grp, rest; unsigned ng = 1; CUdevResourceDesc d, dr; CUgreenCtx gc;
@@ -1764,7 +1671,6 @@ static void green_streams(cudaStream_t* streams, int n, int nsm) {
 /* PUF_GREEN_TRAIN=1: learner streams move to the remaining SMs so training never occupies the inference partition */
 static void green_train(PuffeRL* p) {
     cudaDeviceSynchronize(); CUstream s;
-    { CUdevResource r; assert(cuGreenCtxGetDevResource(g_green_rest, &r, CU_DEV_RESOURCE_TYPE_SM) == CUDA_SUCCESS); g_learner_sms = r.sm.smCount; }
     assert(cuGreenCtxStreamCreate(&s, g_green_rest, CU_STREAM_NON_BLOCKING, 0) == CUDA_SUCCESS); p->train_stream = (cudaStream_t)s; cublas_init_stream(p->train_stream);
     assert(cuGreenCtxStreamCreate(&s, g_green_rest, CU_STREAM_NON_BLOCKING, 0) == CUDA_SUCCESS); g_dw_stream = (cudaStream_t)s; cublas_init_stream(g_dw_stream);
     /* every other learner stream too, so nothing of the learner runs on the inference partition */
@@ -1776,333 +1682,7 @@ static void green_train(PuffeRL* p) {
     g_train_stream_hook = [](int prio) -> cudaStream_t { CUstream t; assert(cuGreenCtxStreamCreate(&t, g_green_rest, CU_STREAM_NON_BLOCKING, prio) == CUDA_SUCCESS); return (cudaStream_t)t; };
     fprintf(stderr, "GREEN train streams on the remaining SMs (dw %d, muon lanes %d, train branches via hook)\n", DW_STREAMS, m->lanes);
 }
-/* PUF_INTERFERE=spin|dram|l2|storm|storm96 with PUF_GREEN_SM: a synthetic co-runner on the remaining SMs, to find which shared
-   resource slows the forward (compute only / DRAM bandwidth / L2 capacity / kernel dispatch) */
-__device__ __forceinline__ unsigned long long itf_now() { unsigned long long t; asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t)); return t; }
-__global__ void itf_spin(unsigned long long ns, float* sink) {
-    float a = threadIdx.x, b = 1.0001f; unsigned long long t0 = itf_now();
-    while (itf_now() - t0 < ns) for (int i = 0; i < 256; i++) a = a * b + 1e-7f;
-    if (a == 12345.f) *sink = a;
-}
-__global__ void itf_dram(unsigned long long ns, float4* buf, long n) {
-    long h = n / 2, i0 = (long)blockIdx.x * blockDim.x + threadIdx.x, st = (long)gridDim.x * blockDim.x; unsigned long long t0 = itf_now();
-    while (itf_now() - t0 < ns) for (long i = i0; i < h; i += st) buf[h + i] = buf[i];
-}
-__global__ void itf_l2(unsigned long long ns, const unsigned* buf, long n, unsigned* sink) {
-    unsigned x = blockIdx.x * 1024 + threadIdx.x + 1, acc = 0; unsigned long long t0 = itf_now();
-    while (itf_now() - t0 < ns) for (int i = 0; i < 64; i++) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; acc += __ldcg(buf + (x % (unsigned)n) / 32 * 32); }
-    if (acc == 7u) *sink = acc;
-}
-__global__ void itf_tiny(int* c) { if (threadIdx.x == 0) atomicAdd(c, 1); }
-/* register-holding sleeper: N live floats per thread keep ~N+16 registers allocated while it sleeps (a learner GEMM CTA's footprint) */
-template <int N> __global__ void itf_regs(unsigned long long ns, float* sink) {
-    extern __shared__ unsigned char rg_smem[]; if (threadIdx.x == 0) rg_smem[0] = 1;
-    float v[N];
-#pragma unroll
-    for (int i = 0; i < N; i++) v[i] = threadIdx.x * 1e-3f + i;
-    unsigned long long t0 = itf_now();
-    while (itf_now() - t0 < ns) {
-        __nanosleep(4000);
-#pragma unroll
-        for (int i = 0; i < N; i++) asm volatile("" : "+f"(v[i]));
-    }
-    float a = 0;
-#pragma unroll
-    for (int i = 0; i < N; i++) a += v[i];
-    if (a == 12345.f) *sink = a;
-}
-/* PUF_INTERFERE=probe_lo|probe_hi: a forward-like kernel on a high-priority stream; each CTA stamps its start and end (globaltimer),
-   a 1-thread stamp kernel marks when the probe became runnable -> waiting for SM room vs running slower beside the learner */
-volatile int g_learner_busy = 0;
-__global__ void itf_stamp(unsigned long long* t) { if (threadIdx.x == 0) *t = itf_now(); }
-template <int HEAVY> __global__ void itf_probe(int iters, const float* buf, unsigned long long* rec, int smem_floats) {
-    extern __shared__ float pr_smem[];
-    unsigned long long t0 = itf_now();
-    constexpr int NV = HEAVY ? 96 : 1;
-    float a = threadIdx.x * 1e-3f, v[NV];
-#pragma unroll
-    for (int i = 0; i < NV; i++) v[i] = a + i;
-    for (int it = 0; it < iters; it++) {
-        a += __ldcg(buf + ((blockIdx.x * 1024 + it * blockDim.x + threadIdx.x + (int)(a * 0.f)) & ((1 << 20) - 1)));
-#pragma unroll
-        for (int i = 0; i < NV; i++) v[i] = v[i] * 1.0001f + a * 1e-9f;
-    }
-    for (int i = threadIdx.x; i < smem_floats; i += blockDim.x) pr_smem[i] = a + i;
-    __syncthreads();
-    if (smem_floats) a += pr_smem[(threadIdx.x * 7) % smem_floats];
-#pragma unroll
-    for (int i = 0; i < NV; i++) a += v[i];
-    unsigned long long t1 = itf_now();
-    if (threadIdx.x == 0) { rec[blockIdx.x * 2] = t0; rec[blockIdx.x * 2 + 1] = t1; }
-    if (a == 12345.f) rec[0] = 0;
-}
-__global__ void itf_occ(unsigned long long ns) { extern __shared__ unsigned char occ_smem[]; if (threadIdx.x == 0) occ_smem[0] = 1; unsigned long long t0 = itf_now(); while (itf_now() - t0 < ns) __nanosleep(2000); }
-__global__ void itf_small(float* buf, int iters) {
-    float a = buf[blockIdx.x * blockDim.x + threadIdx.x];
-    for (int i = 0; i < iters; i++) a = a * 1.0001f + 1e-7f;
-    buf[blockIdx.x * blockDim.x + threadIdx.x] = a;
-}
-#include <mma.h>
-/* Resident forward probe (PUF_INTERFERE=rprobe|lprobe): a forward-like chain of PUF_RP_STEPS dependent steps (PUF_RP_WORK=0: a few L2
-   reads per thread, 1: a 144 x 512 x 512 bf16 wmma GEMM against that step's own 0.5 MB weights). rprobe serves each request inside one
-   resident kernel (grid barriers between steps, PUF_RP_EPISODE_US episodes so device syncs never hang); lprobe launches the same steps
-   as one CUDA graph per request. Host round trip and device span per request, split by learner phase. */
-struct RpHost { volatile unsigned req, done, ready, exited; volatile unsigned long long t_go, t_end; };
-struct RpDev { unsigned arrived, count, gen, go, exit, dcount; };
-__device__ __forceinline__ void rp_step(int s, int work, const __nv_bfloat16* A, const __nv_bfloat16* W, float* C, const float* buf, float* sink) {
-    if (!work) {
-        float a = 0.f;
-        for (int it = 0; it < 10; it++) a += __ldcg(buf + ((blockIdx.x * 1024 + it * blockDim.x + threadIdx.x) & ((1 << 20) - 1)));
-        if (a == 12345.f) *sink = a;
-        return;
-    }
-    using namespace nvcuda;
-    int warp = threadIdx.x >> 5, nw = blockDim.x >> 5, cs = blockIdx.x % 32, ks = (blockIdx.x / 32) % 4;
-    const __nv_bfloat16* Ws = W + (size_t)s * 512 * 512 + (size_t)ks * 128 * 512 + cs * 16;
-    for (int rt = warp; rt < 9; rt += nw) {
-        wmma::fragment<wmma::accumulator, 16, 16, 16, float> acc; wmma::fill_fragment(acc, 0.f);
-        for (int h = 0; h < 2; h++) {
-            wmma::fragment<wmma::matrix_a, 16, 16, 16, __nv_bfloat16, wmma::row_major> fa[4];
-            wmma::fragment<wmma::matrix_b, 16, 16, 16, __nv_bfloat16, wmma::row_major> fb[4];
-#pragma unroll
-            for (int kk = 0; kk < 4; kk++) {
-                wmma::load_matrix_sync(fa[kk], A + (size_t)rt * 16 * 512 + ks * 128 + (h * 4 + kk) * 16, 512);
-                wmma::load_matrix_sync(fb[kk], Ws + (size_t)(h * 4 + kk) * 16 * 512, 512);
-            }
-#pragma unroll
-            for (int kk = 0; kk < 4; kk++) wmma::mma_sync(acc, fa[kk], fb[kk], acc);
-        }
-        wmma::store_matrix_sync(C + (size_t)ks * 144 * 512 + (size_t)rt * 16 * 512 + cs * 16, acc, 512, wmma::mem_row_major);
-    }
-}
-__device__ __forceinline__ void rp_bar(RpDev* d, unsigned nb) {
-    __syncthreads();
-    if (threadIdx.x == 0) {
-        volatile unsigned* gen = &d->gen; unsigned g = *gen;
-        __threadfence();
-        if (atomicAdd(&d->count, 1) == nb - 1) { atomicExch(&d->count, 0); __threadfence(); atomicAdd(&d->gen, 1); }
-        else while (*gen == g) {}
-        __threadfence();
-    }
-    __syncthreads();
-}
-__global__ void __launch_bounds__(128) rp_resident(RpHost* h, RpDev* d, int steps, int work, const __nv_bfloat16* A, const __nv_bfloat16* W,
-        float* C, const float* buf, unsigned long long dur_ns, unsigned seen) {
-    extern __shared__ unsigned char rp_smem[];
-    __shared__ unsigned s_exit;
-    unsigned nb = gridDim.x, go_seen = 0;
-    if (threadIdx.x == 0) { rp_smem[0] = 1; atomicAdd(&d->arrived, 1); }
-    unsigned long long t0 = itf_now();
-    if (blockIdx.x == 0 && threadIdx.x == 0) { while (*(volatile unsigned*)&d->arrived < nb) __nanosleep(500); h->ready = 1; __threadfence_system(); }
-    for (;;) {
-        if (threadIdx.x == 0) {
-            if (blockIdx.x == 0) {
-                unsigned r; int ex = 0;
-                for (;;) { r = h->req; if (r != seen) break; if (itf_now() - t0 > dur_ns) { ex = 1; break; } __nanosleep(256); }
-                if (!ex) { seen = r; h->t_go = itf_now(); } else d->exit = 1;
-                __threadfence(); atomicAdd(&d->go, 1);
-            }
-            volatile unsigned* go = &d->go;
-            while (*go == go_seen) __nanosleep(128);
-            go_seen = *go; __threadfence(); s_exit = *(volatile unsigned*)&d->exit;
-        }
-        __syncthreads();
-        if (s_exit) break;
-        for (int st = 0; st < steps; st++) { rp_step(st, work, A, W, C, buf, (float*)rp_smem); rp_bar(d, nb); }
-        if (blockIdx.x == 0 && threadIdx.x == 0) { h->t_end = itf_now(); __threadfence_system(); h->done = seen; __threadfence_system(); }
-    }
-    if (blockIdx.x == 0 && threadIdx.x == 0) { __threadfence_system(); h->exited = 1; __threadfence_system(); }
-}
-__global__ void __launch_bounds__(128) rp_lstep(RpHost* h, int s, int work, const __nv_bfloat16* A, const __nv_bfloat16* W, float* C, const float* buf) {
-    extern __shared__ unsigned char rp_smem[];
-    if (s == 0 && blockIdx.x == 0 && threadIdx.x == 0) h->t_go = itf_now();
-    if (threadIdx.x == 0) rp_smem[0] = 1;
-    rp_step(s, work, A, W, C, buf, (float*)rp_smem);
-}
-__global__ void rp_ldone(RpHost* h, RpDev* d) {
-    if (threadIdx.x == 0) { unsigned v = ++d->dcount; h->t_end = itf_now(); __threadfence_system(); h->done = v; __threadfence_system(); }
-}
-static double rp_host_us() { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e6 + t.tv_nsec * 1e-3; }
-static void* rp_main(PuffeRL* p, const float* buf, int grid, int thr, int smem) {
-    int resident = !strcmp(getenv("PUF_INTERFERE"), "rprobe");
-    int steps = getenv("PUF_RP_STEPS") ? atoi(getenv("PUF_RP_STEPS")) : 20, work = getenv("PUF_RP_WORK") ? atoi(getenv("PUF_RP_WORK")) : 0;
-    double period = getenv("PUF_RP_PERIOD_US") ? atof(getenv("PUF_RP_PERIOD_US")) : 220, ep_us = getenv("PUF_RP_EPISODE_US") ? atof(getenv("PUF_RP_EPISODE_US")) : 2000;
-    int lo, hi; cudaDeviceGetStreamPriorityRange(&lo, &hi); cudaStream_t st; cudaStreamCreateWithPriority(&st, cudaStreamNonBlocking, hi);
-    cudaFuncSetAttribute(rp_resident, cudaFuncAttributeMaxDynamicSharedMemorySize, 99 * 1024); cudaFuncSetAttribute(rp_lstep, cudaFuncAttributeMaxDynamicSharedMemorySize, 99 * 1024);
-    RpHost* h; assert(cudaHostAlloc((void**)&h, sizeof(RpHost), cudaHostAllocMapped | cudaHostAllocPortable) == cudaSuccess); memset((void*)h, 0, sizeof(RpHost));
-    RpHost* hd; assert(cudaHostGetDevicePointer((void**)&hd, (void*)h, 0) == cudaSuccess);
-    RpDev* d; cudaMalloc(&d, sizeof(RpDev)); cudaMemsetAsync(d, 0, sizeof(RpDev), st);
-    __nv_bfloat16 *A, *W; float* C; cudaMalloc(&A, 144 * 512 * 2); cudaMalloc(&W, (size_t)steps * 512 * 512 * 2); cudaMalloc(&C, 4 * 144 * 512 * 4);
-    cudaMemsetAsync(A, 0, 144 * 512 * 2, st); cudaMemsetAsync(W, 0, (size_t)steps * 512 * 512 * 2, st); cudaMemsetAsync(C, 0, 4 * 144 * 512 * 4, st); cudaStreamSynchronize(st);
-    cudaFuncAttributes fa; cudaFuncGetAttributes(&fa, resident ? (const void*)rp_resident : (const void*)rp_lstep);
-    fprintf(stderr, "RPROBE start mode=%s work=%d steps=%d grid=%d threads=%d smem=%d regs=%d period_us=%.0f episode_us=%.0f\n",
-        resident ? "resident" : "launched", work, steps, grid, thr, smem, fa.numRegs, period, ep_us);
-    cudaGraphExec_t ge = NULL;
-    if (!resident) {
-        cudaGraph_t g; assert(cudaStreamBeginCapture(st, cudaStreamCaptureModeThreadLocal) == cudaSuccess);
-        for (int s = 0; s < steps; s++) rp_lstep<<<grid, thr, smem, st>>>(hd, s, work, A, W, C, buf);
-        rp_ldone<<<1, 32, 0, st>>>(hd, d);
-        assert(cudaStreamEndCapture(st, &g) == cudaSuccess); assert(cudaGraphInstantiate(&ge, g, 0) == cudaSuccess); cudaGraphDestroy(g);
-    }
-    std::vector<double> rt[2], span[2], rdy[2]; unsigned seq = 0; long lost = 0; double next = rp_host_us();
-    auto shut = [&]() { return __atomic_load_n(&p->vec->shutdown, __ATOMIC_SEQ_CST) != 0; };
-    while (!shut()) {
-        if (resident) {
-            h->ready = 0; h->exited = 0; __atomic_thread_fence(__ATOMIC_SEQ_CST);
-            cudaMemsetAsync(d, 0, sizeof(RpDev), st);
-            int b0 = g_learner_busy; double tl = rp_host_us();
-            rp_resident<<<grid, thr, smem, st>>>(hd, d, steps, work, A, W, C, buf, (unsigned long long)(ep_us * 1000), seq);
-            while (!h->ready && !shut()) __builtin_ia32_pause();
-            if (b0 == g_learner_busy) rdy[b0].push_back(rp_host_us() - tl);
-        }
-        while (!shut() && !(resident && h->exited)) {
-            while (rp_host_us() < next) __builtin_ia32_pause();
-            next = rp_host_us() + period;
-            int busy = g_learner_busy; double t0 = rp_host_us(); seq++;
-            if (resident) __atomic_store_n(&h->req, seq, __ATOMIC_RELEASE); else cudaGraphLaunch(ge, st);
-            while (h->done != seq && !(resident && h->exited) && !shut()) __builtin_ia32_pause();
-            if (h->done != seq) { lost++; if (!resident) cudaStreamSynchronize(st); break; }
-            double t1 = rp_host_us();
-            if (busy == g_learner_busy) { rt[busy].push_back(t1 - t0); span[busy].push_back((double)(h->t_end - h->t_go) / 1e3); }
-        }
-        if (resident) { cudaStreamSynchronize(st); seq = h->req; }
-    }
-    for (int b = 0; b < 2; b++) {
-        char line[512]; int o = snprintf(line, sizeof line, "RPROBE %s work=%d %s n=%zu", resident ? "resident" : "launched", work, b ? "learner_busy" : "learner_idle", rt[b].size());
-        std::vector<double>* vs[3] = {&rt[b], &span[b], &rdy[b]}; const char* nm[3] = {"host_rt", "device_span", "ready_wait"};
-        for (int k = 0; k < 3; k++) { auto& v = *vs[k]; if (v.empty()) continue; std::sort(v.begin(), v.end());
-            o += snprintf(line + o, sizeof line - o, " %s p50=%.1f p90=%.1f", nm[k], v[v.size() / 2], v[v.size() * 9 / 10]); }
-        fprintf(stderr, "%s lost=%ld\n", line, lost);
-    }
-    return NULL;
-}
-static void* itf_main(void* arg) {
-    PuffeRL* p = (PuffeRL*)arg; const char* type = getenv("PUF_INTERFERE"); CUstream cs; cudaSetDevice(p->hypers.gpu_id);
-    int in_train = getenv("PUF_INTERFERE_PHASE") && !strcmp(getenv("PUF_INTERFERE_PHASE"), "train"); /* train: on the inference SMs while the PPO update runs */
-    cudaStream_t st; int nsm = 0; unsigned long long ns = 500000ULL;
-    if (g_green_rest) {
-        CUgreenCtx home = in_train ? g_green_inf : g_green_rest;
-        assert(cuGreenCtxStreamCreate(&cs, home, CU_STREAM_NON_BLOCKING, 0) == CUDA_SUCCESS); st = (cudaStream_t)cs;
-        CUdevResource r; assert(cuGreenCtxGetDevResource(home, &r, CU_DEV_RESOURCE_TYPE_SM) == CUDA_SUCCESS); nsm = r.sm.smCount;
-    } else { /* shared SMs, like the learner: low-priority stream on the whole device (PUF_INTERFERE_PRIO=1: highest priority) */
-        int plo, phi; cudaDeviceGetStreamPriorityRange(&plo, &phi);
-        assert(cudaStreamCreateWithPriority(&st, cudaStreamNonBlocking, getenv("PUF_INTERFERE_PRIO") && atoi(getenv("PUF_INTERFERE_PRIO")) ? phi : 0) == cudaSuccess);
-        cudaDeviceGetAttribute(&nsm, cudaDevAttrMultiProcessorCount, p->hypers.gpu_id);
-    }
-    int grid = getenv("PUF_INTERFERE_GRID") ? atoi(getenv("PUF_INTERFERE_GRID")) : nsm * 4; /* intensity: blocks per launch */
-    double gap_us = getenv("PUF_INTERFERE_GAP_US") ? atof(getenv("PUF_INTERFERE_GAP_US")) : 0; /* duty cycle: idle time between launches */
-    cublasHandle_t gh = NULL; void *ga = NULL, *gb = NULL, *gc = NULL; int gm = 32768, gn = 1536, gk = 512;
-    if (!strcmp(type, "gemm")) { assert(cublasCreate(&gh) == CUBLAS_STATUS_SUCCESS); cublasSetStream(gh, st);
-        cudaMalloc(&ga, (size_t)gm * gk * 2); cudaMalloc(&gb, (size_t)gn * gk * 2); cudaMalloc(&gc, (size_t)gm * gn * 2);
-        cudaMemset(ga, 0, (size_t)gm * gk * 2); cudaMemset(gb, 0, (size_t)gn * gk * 2); }
-    int ithr = getenv("PUF_INTERFERE_THREADS") ? atoi(getenv("PUF_INTERFERE_THREADS")) : 0; /* occ: 1024, spin: 256 by default */
-    int ismem = (getenv("PUF_INTERFERE_SMEM_KB") ? atoi(getenv("PUF_INTERFERE_SMEM_KB")) : 99) * 1024;
-    if (!strcmp(type, "occ")) cudaFuncSetAttribute(itf_occ, cudaFuncAttributeMaxDynamicSharedMemorySize, 99 * 1024);
-    if (getenv("PUF_INTERFERE_NS_US")) ns = (unsigned long long)(atof(getenv("PUF_INTERFERE_NS_US")) * 1000);
-    cudaFuncSetAttribute(itf_regs<192>, cudaFuncAttributeMaxDynamicSharedMemorySize, 99 * 1024); cudaFuncSetAttribute(itf_regs<48>, cudaFuncAttributeMaxDynamicSharedMemorySize, 99 * 1024);
-    if (getenv("PUF_INTERFERE_CARVE")) { int cv = atoi(getenv("PUF_INTERFERE_CARVE")); /* preferred L1/shared split of the co-runner, percent shared */
-        cudaFuncSetAttribute(itf_occ, cudaFuncAttributePreferredSharedMemoryCarveout, cv); cudaFuncSetAttribute(itf_spin, cudaFuncAttributePreferredSharedMemoryCarveout, cv);
-        cudaFuncSetAttribute(itf_regs<192>, cudaFuncAttributePreferredSharedMemoryCarveout, cv); cudaFuncSetAttribute(itf_regs<48>, cudaFuncAttributePreferredSharedMemoryCarveout, cv); }
-    void* buf; size_t bytes = (size_t)1 << 30; assert(cudaMalloc(&buf, bytes) == cudaSuccess); cudaMemset(buf, 0, bytes); int* cnt; cudaMalloc(&cnt, 64);
-    cudaGraphExec_t ge = NULL;
-    if (!strcmp(type, "storm") || !strcmp(type, "storm96")) {
-        cudaGraph_t g; assert(cudaStreamBeginCapture(st, cudaStreamCaptureModeThreadLocal) == cudaSuccess);
-        for (int k = 0; k < 256; k++) { if (!strcmp(type, "storm")) itf_tiny<<<1, 32, 0, st>>>(cnt); else itf_small<<<nsm, 128, 0, st>>>((float*)buf, 2000); }
-        assert(cudaStreamEndCapture(st, &g) == cudaSuccess); assert(cudaGraphInstantiate(&ge, g, 0) == cudaSuccess);
-    }
-    fprintf(stderr, "INTERFERE type=%s sms=%d phase=%s grid=%d threads=%d smem=%d ns=%llu\n", type, nsm, in_train ? "train" : "rollout", grid, ithr, ismem, ns);
-    if (!strcmp(type, "rprobe") || !strcmp(type, "lprobe")) return rp_main(p, (const float*)buf, grid, ithr ? ithr : 128, getenv("PUF_INTERFERE_SMEM_KB") ? ismem : 16 * 1024);
-    if (!strncmp(type, "probe", 5)) {
-        int heavy = !strcmp(type, "probe_hi"), thr = ithr ? ithr : 128, iters = getenv("PUF_PROBE_ITERS") ? atoi(getenv("PUF_PROBE_ITERS")) : 10;
-        int smem = getenv("PUF_INTERFERE_SMEM_KB") ? atoi(getenv("PUF_INTERFERE_SMEM_KB")) * 1024 : 0;
-        if (heavy) cudaFuncSetAttribute(itf_probe<1>, cudaFuncAttributeMaxDynamicSharedMemorySize, 99 * 1024); else cudaFuncSetAttribute(itf_probe<0>, cudaFuncAttributeMaxDynamicSharedMemorySize, 99 * 1024);
-        int lo, hi; cudaDeviceGetStreamPriorityRange(&lo, &hi); cudaStream_t pst;
-        if (g_green_inf) { CUstream gs; assert(cuGreenCtxStreamCreate(&gs, g_green_inf, CU_STREAM_NON_BLOCKING, hi) == CUDA_SUCCESS); pst = (cudaStream_t)gs; } /* probe on the inference partition */
-        else cudaStreamCreateWithPriority(&pst, cudaStreamNonBlocking, hi);
-        unsigned long long *d_rec, *h_rec, *d_st; cudaMalloc(&d_rec, (size_t)grid * 2 * 8 + 64); cudaHostAlloc((void**)&h_rec, (size_t)grid * 2 * 8 + 64, 0); d_st = d_rec + grid * 2;
-        int chain = getenv("PUF_PROBE_CHAIN") ? atoi(getenv("PUF_PROBE_CHAIN")) : 0, use_graph = getenv("PUF_PROBE_GRAPH") ? atoi(getenv("PUF_PROBE_GRAPH")) : 0;
-        if (chain > 0) { /* a forward-like chain of dependent probe kernels, as one CUDA graph or as stream launches */
-            size_t nrec = (size_t)chain * grid * 2; unsigned long long *d_r, *h_r; cudaMalloc(&d_r, (nrec + 8) * 8); cudaHostAlloc((void**)&h_r, (nrec + 8) * 8, 0);
-            unsigned long long* d_s = d_r + nrec;
-            auto enqueue = [&](cudaStream_t q) { itf_stamp<<<1, 32, 0, q>>>(d_s);
-                for (int k = 0; k < chain; k++) { if (heavy) itf_probe<1><<<grid, thr, smem, q>>>(iters, (const float*)buf, d_r + (size_t)k * grid * 2, smem / 4);
-                    else itf_probe<0><<<grid, thr, smem, q>>>(iters, (const float*)buf, d_r + (size_t)k * grid * 2, smem / 4); } };
-            cudaGraphExec_t cge = NULL;
-            if (use_graph) { cudaGraph_t g; assert(cudaStreamBeginCapture(pst, cudaStreamCaptureModeThreadLocal) == cudaSuccess); enqueue(pst);
-                assert(cudaStreamEndCapture(pst, &g) == cudaSuccess); assert(cudaGraphInstantiate(&cge, g, 0) == cudaSuccess); cudaGraphDestroy(g); }
-            std::vector<double> cv[2][4];
-            while (!__atomic_load_n(&p->vec->shutdown, __ATOMIC_SEQ_CST)) {
-                int busy = g_learner_busy;
-                if (use_graph) cudaGraphLaunch(cge, pst); else enqueue(pst);
-                cudaMemcpyAsync(h_r, d_r, (nrec + 1) * 8, cudaMemcpyDeviceToHost, pst);
-                if (cudaStreamSynchronize(pst) != cudaSuccess) break;
-                if (busy == g_learner_busy) {
-                    unsigned long long stamp = h_r[nrec], prev = stamp;
-                    for (int k = 0; k < chain; k++) { unsigned long long s0 = ~0ULL, s1 = 0, e1 = 0; double dsum = 0;
-                        for (int b = 0; b < grid; b++) { unsigned long long a0 = h_r[(size_t)k * grid * 2 + 2 * b], a1 = h_r[(size_t)k * grid * 2 + 2 * b + 1];
-                            s0 = a0 < s0 ? a0 : s0; s1 = a0 > s1 ? a0 : s1; e1 = a1 > e1 ? a1 : e1; dsum += (double)(a1 - a0); }
-                        cv[busy][0].push_back(((double)s0 - (double)prev) / 1e3); cv[busy][1].push_back((double)(s1 - s0) / 1e3); cv[busy][2].push_back(dsum / grid / 1e3); prev = e1; }
-                    cv[busy][3].push_back((double)(prev - stamp) / 1e3);
-                }
-                if (gap_us > 0) { struct timespec ts = {0, (long)(gap_us * 1000)}; nanosleep(&ts, NULL); }
-            }
-            const char* cn[4] = {"gap_after_prev", "start_skew", "cta_runtime", "chain_span"};
-            for (int b = 0; b < 2; b++) { char line[512]; int o = snprintf(line, sizeof line, "PROBE_CHAIN %s %s n=%zu", use_graph ? "graph" : "stream", b ? "learner_busy" : "learner_idle", cv[b][3].size());
-                for (int k = 0; k < 4; k++) { auto& v = cv[b][k]; if (v.empty()) continue; std::sort(v.begin(), v.end());
-                    o += snprintf(line + o, sizeof line - o, " %s p50=%.1f p90=%.1f", cn[k], v[v.size() / 2], v[v.size() * 9 / 10]); }
-                fprintf(stderr, "%s\n", line); }
-            return NULL;
-        }
-        std::vector<double> st_v[2][4];
-        while (!__atomic_load_n(&p->vec->shutdown, __ATOMIC_SEQ_CST)) {
-            int busy = g_learner_busy;
-            itf_stamp<<<1, 32, 0, pst>>>(d_st);
-            if (heavy) itf_probe<1><<<grid, thr, smem, pst>>>(iters, (const float*)buf, d_rec, smem / 4); else itf_probe<0><<<grid, thr, smem, pst>>>(iters, (const float*)buf, d_rec, smem / 4);
-            cudaMemcpyAsync(h_rec, d_rec, (size_t)grid * 2 * 8 + 8, cudaMemcpyDeviceToHost, pst);
-            if (cudaStreamSynchronize(pst) != cudaSuccess) break;
-            if (busy == g_learner_busy) {
-                unsigned long long t_st = h_rec[grid * 2], s0 = ~0ULL, s1 = 0, e1 = 0; double dsum = 0;
-                for (int b = 0; b < grid; b++) { unsigned long long a0 = h_rec[2 * b], a1 = h_rec[2 * b + 1]; s0 = a0 < s0 ? a0 : s0; s1 = a0 > s1 ? a0 : s1; e1 = a1 > e1 ? a1 : e1; dsum += (double)(a1 - a0); }
-                st_v[busy][0].push_back((double)(s0 - t_st) / 1e3); st_v[busy][1].push_back((double)(s1 - s0) / 1e3);
-                st_v[busy][2].push_back(dsum / grid / 1e3); st_v[busy][3].push_back((double)(e1 - t_st) / 1e3);
-            }
-
-            if (gap_us > 0) { struct timespec ts = {0, (long)(gap_us * 1000)}; nanosleep(&ts, NULL); }
-        }
-        const char* nm[4] = {"first_cta_delay", "start_skew", "cta_runtime", "span"};
-        for (int b = 0; b < 2; b++) { char line[512]; int o = snprintf(line, sizeof line, "PROBE %s n=%zu", b ? "learner_busy" : "learner_idle", st_v[b][0].size());
-            for (int k = 0; k < 4; k++) { auto& v = st_v[b][k]; if (v.empty()) continue; std::sort(v.begin(), v.end());
-                o += snprintf(line + o, sizeof line - o, " %s p50=%.1f p90=%.1f", nm[k], v[v.size() / 2], v[v.size() * 9 / 10]); }
-            fprintf(stderr, "%s\n", line); }
-        return NULL;
-    }
-    long iters = 0;
-    int always = getenv("PUF_INTERFERE_ALWAYS") && atoi(getenv("PUF_INTERFERE_ALWAYS")); /* also during the PPO update: a permanent per-SM reservation */
-    while (!__atomic_load_n(&p->vec->shutdown, __ATOMIC_SEQ_CST)) {
-        EnvSched* es = p->vec->sched; /* only while a rollout segment runs, so the PPO update is untouched */
-        int run = es && __atomic_load_n(&es->running, __ATOMIC_ACQUIRE);
-        if (!always && (!es || run == in_train)) { struct timespec ts = {0, 50000}; nanosleep(&ts, NULL); continue; }
-        if (!strcmp(type, "spin")) itf_spin<<<grid, ithr ? ithr : 256, 0, st>>>(ns, (float*)buf);
-        else if (!strncmp(type, "dram", 4)) itf_dram<<<type[4] ? atoi(type + 4) * 4 : grid, 256, 0, st>>>(ns, (float4*)buf, (long)(bytes / sizeof(float4)));
-        else if (!strcmp(type, "l2")) itf_l2<<<grid, 256, 0, st>>>(ns, (const unsigned*)buf, (long)((256L << 20) / sizeof(unsigned)), (unsigned*)cnt);
-        else if (!strncmp(type, "l2fit", 5)) itf_l2<<<grid, 256, 0, st>>>(ns, (const unsigned*)buf, (long)(((long)(type[5] ? atoi(type + 5) : 32) << 20) / sizeof(unsigned)), (unsigned*)cnt);
-        else if (!strcmp(type, "occ")) itf_occ<<<grid, ithr ? ithr : 1024, ismem, st>>>(ns);
-        else if (!strcmp(type, "regs192")) itf_regs<192><<<grid, ithr ? ithr : 64, ismem, st>>>(ns, (float*)buf);
-        else if (!strcmp(type, "regs48")) itf_regs<48><<<grid, ithr ? ithr : 128, ismem, st>>>(ns, (float*)buf);
-        else if (!strcmp(type, "gemm")) { float one = 1, zero = 0; for (int k = 0; k < 2; k++) cublasGemmEx(gh, CUBLAS_OP_T, CUBLAS_OP_N, gn, gm, gk, &one, gb, CUDA_R_16BF, gk, ga, CUDA_R_16BF, gk, &zero, gc, CUDA_R_16BF, gn, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT); }
-        else cudaGraphLaunch(ge, st);
-        if (cudaStreamSynchronize(st) != cudaSuccess) break;
-        iters++;
-        if (gap_us > 0) { struct timespec ts = {0, (long)(gap_us * 1000)}; nanosleep(&ts, NULL); }
-    }
-    fprintf(stderr, "INTERFERE done iters=%ld\n", iters);
-    return NULL;
-}
 static void sched_setup(PuffeRL* p) {
-    if (getenv("PUF_CARVE_DEVICE") && atoi(getenv("PUF_CARVE_DEVICE"))) { cudaError_t e = cudaDeviceSetCacheConfig(cudaFuncCachePreferShared); /* probe: every kernel prefers max shared */
-        fprintf(stderr, "CARVE_DEVICE prefer shared: %s\n", cudaGetErrorString(e)); }
-    sm_hog_launch();
-    if (getenv("PUF_INTERFERE")) { pthread_t t; pthread_create(&t, NULL, itf_main, p); pthread_detach(t); } /* without PUF_GREEN_SM: co-runner on shared SMs */
     VecEnv* vec = p->vec; Hypers* h = &p->hypers;
     assert(vec->size == vec->total_agents && "PUF_SCHED assumes one agent per env");
     assert(p->num_policies == 1 && "PUF_SCHED: single policy only");
