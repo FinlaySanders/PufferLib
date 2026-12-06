@@ -637,13 +637,14 @@ static int nh_take_nearest(int* cells, int n, int hx, int hy) {
     return c;
 }
 static void nethack_pack_obs(Nethack* env) {
+    unsigned char* o = (unsigned char*)env->agents[0].observations;
     nethack_kn_overlay(env);
-    if ((short*)(((obs_t*)env->agents[0].observations) + NETHACK_OFF_GLYPHS) != env->glyphs)
-        memcpy(((obs_t*)env->agents[0].observations) + NETHACK_OFF_GLYPHS, env->glyphs, NH_GRID * sizeof(short));
+    if ((short*)(o + NETHACK_OFF_GLYPHS) != env->glyphs)
+        memcpy(o + NETHACK_OFF_GLYPHS, env->glyphs, NH_GRID * sizeof(short));
     static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "obs ints are little-endian bytes");
     for (int i = 0; i < NLE_BLSTATS_SIZE; i++) { // the blstats as 32-bit ints
         int32_t v = (int32_t)env->blstats[i];
-        memcpy(((obs_t*)env->agents[0].observations) + NETHACK_OFF_BLSTATS + 4 * i, &v, 4);
+        memcpy(o + NETHACK_OFF_BLSTATS + 4 * i, &v, 4);
     }
     int32_t extra[NETHACK_EXTRA_INTS] = {0};
     // engraving state 0/1/2 (bit 2 = engulfed, mask-only -- keep it out of obs)
@@ -687,11 +688,11 @@ static void nethack_pack_obs(Nethack* env) {
     extra[NETHACK_EXTRA_SHOP + 1] = (price > 0)
         ? (int32_t)(gold >= price ? 100 : (gold * 100) / price) : 0;
 
-    memcpy(((obs_t*)env->agents[0].observations) + NETHACK_OFF_EXTRA, extra, sizeof extra);
+    memcpy(o + NETHACK_OFF_EXTRA, extra, sizeof extra);
     // slot glyphs: a known type is its true glyph, an unknown shuffled type its appearance token, corpses and statues their
     // species glyph. The discovered-type channel carries the true glyph, or for an object glyph a wand's engrave-test tag
-    unsigned char* inv = ((obs_t*)env->agents[0].observations) + NETHACK_OFF_INV;
-    unsigned char* itrue = ((obs_t*)env->agents[0].observations) + NETHACK_OFF_INVTRUE;
+    unsigned char* inv = o + NETHACK_OFF_INV;
+    unsigned char* itrue = o + NETHACK_OFF_INVTRUE;
     for (int i = 0; i < NETHACK_INV_SLOTS; i++) {
         int g = NETHACK_PAD_GLYPH, t = NETHACK_PAD_GLYPH;
         if (env->inv_oclasses[i] < NETHACK_NUM_OCLASSES) {
@@ -719,7 +720,7 @@ static void nethack_pack_obs(Nethack* env) {
             if (g >= 0 && g < NETHACK_GLYPH_BODY_OFF && c != hero && nmon < 256) mon[nmon++] = c; // monsters, pets, detected
             if (env->obj_mem[c] && nitem < 256) item[nitem++] = c; // a monster on top keeps the object as last seen
         }
-        unsigned char* mp = ((obs_t*)env->agents[0].observations) + NETHACK_OFF_TOKM;
+        unsigned char* mp = o + NETHACK_OFF_TOKM;
         memset(mp, 0, NETHACK_V3_K * NETHACK_V3_MONF);
         for (int k = 0; k < NETHACK_V3_K; k++) { // nearest first by Chebyshev distance, ties in cell order
             int c = nh_take_nearest(mon, nmon, hx, hy);
@@ -733,7 +734,7 @@ static void nethack_pack_obs(Nethack* env) {
             t[4] = (unsigned char)((peace ? 2 : 1) | (det ? 4 : 0) | (pet ? 8 : 0));
             t[5] = (unsigned char)NH_MON_DIFF[sp], t[6] = (unsigned char)NH_MON_SPEED[sp];
         }
-        unsigned char* ip = ((obs_t*)env->agents[0].observations) + NETHACK_OFF_TOKI;
+        unsigned char* ip = o + NETHACK_OFF_TOKI;
         memset(ip, 0, NETHACK_V3_K * NETHACK_V3_ITEMF);
         for (int k = 0; k < NETHACK_V3_K; k++) {
             int c = nh_take_nearest(item, nitem, hx, hy);
@@ -745,11 +746,8 @@ static void nethack_pack_obs(Nethack* env) {
             t[5] = (unsigned char)((dx == 0 && dy == 0 ? 1 : 0) | (row >= 454 && row < 835 ? 2 : 0)); // underfoot, a body
         }
     }
-    // topline
-    unsigned char* mv = ((obs_t*)env->agents[0].observations) + NETHACK_OFF_MSG;
-    size_t mlen = strnlen((const char*)env->message, NETHACK_MSG_LEN);
-    memcpy(mv, env->message, mlen);
-    if (mlen < (size_t)NETHACK_MSG_LEN) memset(mv + mlen, 0, NETHACK_MSG_LEN - mlen);
+    size_t n = strnlen((const char*)env->message, NETHACK_MSG_LEN); // the topline, zero-padded
+    memcpy(o + NETHACK_OFF_MSG, env->message, n), memset(o + NETHACK_OFF_MSG + n, 0, NETHACK_MSG_LEN - n);
 
     if (env->action_mask != NULL) nethack_compute_mask(env, price);
 }
