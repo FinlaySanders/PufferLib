@@ -35,7 +35,7 @@ static void nethack_engine_step(Nethack* env) {
     env->eng_n++;
     if (env->engid_app >= 0 || env->engid_pre) nethack_kn_scan(env);
     if (nethack_msg_tap) nethack_msg_tap(env);
-    if (nle_in_getpos && !env->obs.done && nle_in_getpos(env->ctx)) nethack_answer_getpos(env);
+    if (!env->obs.done && nle_in_getpos(env->ctx)) nethack_answer_getpos(env);
 }
 
 static void nethack_send_key(Nethack* env, int key) {
@@ -137,8 +137,6 @@ static int nethack_parse_candidates(const Nethack* env, char* cand, int cap) {
 
 // prompts
 
-// dismiss passive prompts (welcome, --More--, getline) until the game is back
-// at the main command prompt
 // a wish ("For what do you wish?"): the first entry of a fixed list not wished for yet this episode and not already
 // carried (identified items); the last entry repeats
 static const char* const nh_wish_text[] = {"blessed +2 gray dragon scale mail", "blessed amulet of life saving",
@@ -176,6 +174,8 @@ static int nethack_answer_wish(Nethack* env) {
     return 1;
 }
 
+// dismiss passive prompts (welcome, --More--, getline) until the game is back
+// at the main command prompt
 static void nethack_drain_prompts(Nethack* env) {
     for (int i = 0; i < NETHACK_AUTODISMISS_MAX && !env->obs.done; i++) {
         if (nethack_answer_wish(env)) continue;
@@ -192,13 +192,13 @@ static void nethack_drain_prompts(Nethack* env) {
 
 // Answer sub-prompts the agent can't: yn prompts commit 'y' EXCEPT the
 // no-return climb (ends the game as ESCAPED) and peaceful-attack confirms
-// (hostilizes Minetown); those and everything else get ESC. Returns 1 if a
-// sub-prompt fired (the illegal_penalty condition).
-static int nethack_handle_prompts(Nethack* env) {
-    if (nethack_answer_wish(env)) { nethack_drain_prompts(env); return 0; }
+// (hostilizes Minetown); those and everything else get ESC. A fired
+// sub-prompt counts as an illegal action.
+static void nethack_handle_prompts(Nethack* env) {
+    if (nethack_answer_wish(env)) { nethack_drain_prompts(env); return; }
     // direction prompts stay live — the agent's next key answers them
     if (env->misc[NETHACK_MISC_YN] && nethack_msg_contains(env, "n what direction"))
-        return 0;
+        return;
     // the pray confirm is a deliberate action's own prompt: commit, no penalty
     int praying = env->misc[NETHACK_MISC_YN] && nethack_msg_contains(env, "to pray");
     // ring PUTON asks "Which ring-finger, Right or Left?" ('y' is invalid and
@@ -208,7 +208,7 @@ static int nethack_handle_prompts(Nethack* env) {
                || nethack_msg_is_prompt(env));
     if (!illegal && !praying && !ringq) {
         if (env->misc[NETHACK_MISC_XWAIT]) nethack_drain_prompts(env);
-        return 0;
+        return;
     }
     for (int i = 0; i < NETHACK_AUTODISMISS_MAX && !env->obs.done; i++) {
         if (nethack_answer_wish(env)) continue;
@@ -235,7 +235,6 @@ static int nethack_handle_prompts(Nethack* env) {
         nethack_engine_step(env);
     }
     if (illegal) env->stats.illegal_actions++;
-    return illegal;
 }
 
 static void nethack_answer_direction(Nethack* env, int key) {
@@ -289,8 +288,7 @@ static int nethack_item_use(Nethack* env, int cmd, const char* gate,
         else if (env->misc[NETHACK_MISC_YN] && floor && nethack_msg_has(env, floor, nh_nd_len(floor))) {
             // quaff: decline fountain/sink offers so the potion prompt follows;
             // eat: accept floor food except the cockatrice family
-            int chose_food = 0;
-            if (cmd == 'q' || chose_food || nethack_msg_contains(env, "atrice")) env->obs.action = 'n';
+            if (cmd == 'q' || nethack_msg_contains(env, "atrice")) env->obs.action = 'n';
             else {
                 env->stats.floor_eats++;
                 nethack_send_key(env, 'y');
@@ -422,18 +420,16 @@ static int nethack_app_block(int a) {
 // every pack
 static void nethack_kn_overlay(Nethack* env) {
     if (env->wish_ttl > 0) {
-        {
-            int wa = nethack_app_index(env->wish_otyp);
-            for (int i = 0; i < NETHACK_INV_SLOTS && env->inv_letters[i]; i++) {
-                if (env->inv_letters[i] != env->wish_letter) continue;
-                int gl = env->inv_glyphs[i];
-                int a = gl >= NETHACK_GLYPH_OBJ_LO && gl < NETHACK_GLYPH_OBJ_HI ? nethack_app_index(gl - NETHACK_GLYPH_OBJ_LO) : -1;
-                if (a >= 0 && wa >= 0 && nethack_app_block(a) == nethack_app_block(wa) && env->inv_true[i] == NETHACK_PAD_GLYPH)
-                    nethack_kn_learn(env, a, env->wish_otyp);
-                break;
-            }
-            env->wish_ttl = 0;
+        int wa = nethack_app_index(env->wish_otyp);
+        for (int i = 0; i < NETHACK_INV_SLOTS && env->inv_letters[i]; i++) {
+            if (env->inv_letters[i] != env->wish_letter) continue;
+            int gl = env->inv_glyphs[i];
+            int a = gl >= NETHACK_GLYPH_OBJ_LO && gl < NETHACK_GLYPH_OBJ_HI ? nethack_app_index(gl - NETHACK_GLYPH_OBJ_LO) : -1;
+            if (a >= 0 && wa >= 0 && nethack_app_block(a) == nethack_app_block(wa) && env->inv_true[i] == NETHACK_PAD_GLYPH)
+                nethack_kn_learn(env, a, env->wish_otyp);
+            break;
         }
+        env->wish_ttl = 0;
     }
     // a candidate known to be this appearance is its type; one known elsewhere is out; the last one left is the type
     for (int a = 0; env->kn_open > 0 && a < NETHACK_APP_N; a++) {

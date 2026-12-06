@@ -72,7 +72,6 @@ static inline int nethack_app_index(int otyp) {
 #define NETHACK_GLYPH_UPLADDER 2384
 #define NETHACK_GLYPH_DNLADDER 2385
 #define NETHACK_GLYPH_ALTAR 2386
-#define NETHACK_GLYPH_FOUNTAIN 2390
 
 // obs layout: glyphs | blstats | extra | inventory | item state | discovered | message
 
@@ -94,18 +93,11 @@ static inline int nethack_app_index(int otyp) {
 // encumbrance percent (unclipped past 100) + raw carry capacity
 #define NETHACK_SPELL_SLOTS 8
 #define NETHACK_OFF_EXTRA (NETHACK_OFF_BLSTATS + NLE_BLSTATS_SIZE * 4)
-// intrinsics (NH_KPROPS: nle_known_props' 32 bits, extrinsics with an identified source too): 8 player-knowable intrinsic bits (poison/fire/cold/sleep/shock
-// res, telepathy, see-invis, fast) -- 7% of deaths are poison instadeath at
-// full HP and the policy has no persistent representation of resistance
-// typed token streams (encoder side nethack.cu); implies
-// the lean token lists.
-// flag, default off since the aux-heads score verdict).
-// aux target count: 10 = original probe set, 26 = mega-spec (NH_LAB)
+// intrinsics (NH_KPROPS): nle_known_props' 32 bits the player knows (resistances, telepathy, see invisible, speed; extrinsics
+// with an identified source too) -- 7% of deaths were poison instadeath at full HP with no persistent resistance input
 #define NETHACK_EXTRA_INTS (2 + NETHACK_NUM_OCLASSES + 2 + 1 + 4 * NETHACK_SPELL_SLOTS + 2 + 13 + 5 + 2 + 1)
 #define NETHACK_EXTRA_ROLEOH (2 + NETHACK_NUM_OCLASSES + 2 + 1 + 4 * NETHACK_SPELL_SLOTS + 2)
 #define NETHACK_EXTRA_INTRINS (NETHACK_EXTRA_ROLEOH + 20)
-// threat block: [dist, bearing, adj_cnt, near3_cnt, vis_cnt, diff, speed]
-#define NETHACK_EXTRA_THREAT (NETHACK_EXTRA_INTRINS + 1)
 #define NETHACK_EXTRA_SHOP (2 + NETHACK_NUM_OCLASSES)
 #define NETHACK_EXTRA_SPELL (NETHACK_EXTRA_SHOP + 2)
 #define NETHACK_EXTRA_WEIGHT (NETHACK_EXTRA_SPELL + 1 + 4 * NETHACK_SPELL_SLOTS)
@@ -121,33 +113,18 @@ static inline int nethack_app_index(int otyp) {
 // raw topline chars, null-padded; must match NH_MSG_LEN in ocean/nethack/nethack.cu
 #define NETHACK_OFF_MSG (NETHACK_OFF_INVTRUE + NETHACK_INV_SLOTS * 2)
 #define NETHACK_MSG_LEN 128
-// v2 split planes: remembered-terrain byte map (0 = never seen, else
-// cmap_index+1) and a K-nearest visible entity list. Player-fair: terrain
-// memory only records cmap glyphs the display has shown; the entity list is a
-// re-indexing of the visible glyph map plus the farlook-public attitude bit.
 #define NETHACK_GLYPH_CMAP_OFF 2359
-#define NETHACK_ENT_K 32
-#define NETHACK_ENT_FIELDS 6 // glyph u16 | dx i8 | dy i8 | flags u8 | pad
-#define NETHACK_OFF_TERR (NETHACK_OFF_MSG + NETHACK_MSG_LEN)
-#define NETHACK_OFF_ENTS (NETHACK_OFF_TERR + NH_GRID)
-// v3 typed-level planes: remembered terrain (as split), remembered floor
-// objects (u16 item-row+1 per cell, 0 = none seen; kept while occluded by a
-// monster, cleared when the bare floor is shown), and two typed K-nearest
-// token lists. Requires NH_THREAT_OBS=1 (set by the build).
+// typed K-nearest token lists: remembered floor objects (u16 item-row+1 per cell, 0 = none seen; kept while occluded by a
+// monster, cleared when the bare floor is shown) and visible monsters
 #define NETHACK_GLYPH_PET_OFF 381
 #define NETHACK_GLYPH_DET_OFF 762
 #define NETHACK_GLYPH_BODY_HI (NETHACK_GLYPH_BODY_OFF + NETHACK_NUMMONS)
 // item rows: objects (1906..2358) -> 1..453, bodies (1144..1524) -> 454..834
-#define NETHACK_ITEM_ROWS 840
-#define NETHACK_MON_ROWS 384
 #ifndef NETHACK_V3_K
 #define NETHACK_V3_K 16 // nearest-token cap per typed list (K=32 arm: -DNETHACK_V3_K=32)
 #endif
 #define NETHACK_V3_MONF 8  // species u16 | dx i8 | dy i8 | flags u8 | diff u8 | speed u8 | pad
 #define NETHACK_V3_ITEMF 8 // itemrow u16 | dx i8 | dy i8 | oclass u8 | flags u8 | pad | pad
-#define NETHACK_OFF_OBJM (NETHACK_OFF_TERR + NH_GRID)
-#define NETHACK_OFF_VMON (NETHACK_OFF_OBJM + NH_GRID * 2)
-#define NETHACK_OFF_VITEM (NETHACK_OFF_VMON + NETHACK_V3_K * NETHACK_V3_MONF)
 // lean token block (NH_TOK_OBS): the two typed K-nearest lists WITHOUT the
 // dense memory planes (obs H2D dominates rollout; the planes are 5KB/step).
 // terr_mem/obj_mem stay env-internal so item tokens keep occlusion memory.
@@ -173,22 +150,17 @@ enum { NETHACK_MISC_YN = 0, NETHACK_MISC_GETLIN = 1, NETHACK_MISC_XWAIT = 2 };
 
 // actions
 
-// action space: verb head (26) + 12 item-slot heads (55) + 6 per-verb
+// action space: verb head (31) + 13 item-slot heads (55) + 6 per-verb
 // direction heads (8 each: MOVE RUN KICK THROW ZAP APPLY) + spell-slot head (8)
-// ZAPDOWN (zap a wand at '>': a wand of digging digs a hole) is on unless NH_NO_ZAPDOWN (the 26-verb policies);
-// NH_DIP adds #dip (an item into a fountain underfoot: Excalibur for a lawful XL 5+ long sword); both change the model
-#define NH_ZAPDOWN
-// NH_ACTFIX (the action-audit fixes; needs ZAPDOWN, not NH_DIP): APPLYDOWN (apply a digging tool at '>') takes the pad's
+// NH_ACTFIX (the action-audit fixes): ZAPDOWN zaps a wand at '>', APPLYDOWN (apply a digging tool at '>') takes the pad's
 // place, APPLY digs in the chosen direction, EAT eats the chosen item, rays are masked only toward peacefuls, horns fire,
 // DOWN plunges through a seen trap door or hole, WIELD and THROW take any item, APPLY anything the engine applies, and
 // ZAPSELF / CASTSELF aim a wand or a spell at '.'
 #define NETHACK_NUM_ACTIONS 31 // + a pad verb: the 13th slot head would leave the mask odd
-#define NH_PAD_VERB
-#define NH_APPLYDOWN
 #define NETHACK_NUM_DIRS 8
 #define NETHACK_DIR_HEADS 6
-// NH_TARGET adds a 13th slot head, TARGET (12): the second item READ hands the engine (the item an identify menu picks
-// first, the item a charging scroll charges); changes the model
+// NH_TARGET: a 13th slot head, TARGET (12): the second item READ hands the engine (the item an identify menu picks
+// first, the item a charging scroll charges)
 #define NETHACK_SLOT_HEADS 13
 #define NETHACK_TARGET_HEAD 12
 #define NETHACK_ACT_DIR0 (1 + NETHACK_SLOT_HEADS) // actions[] index of the first dir head
@@ -375,7 +347,6 @@ typedef struct Log {
     float reads_book;
     float discoveries; // object types discovered this episode (oc_name_known delta)
     float sells; // shop sale offers accepted (deliberate drop in a shop)
-    float ach_lev; // NH_ACH_LEV: episodes that first held an identified ring of levitation
     float buys; // shop pickups paid for
     float role_ix; // multi-role: sampled engine role index (mixing signature)
     float burdened_frac; // steps with encumbrance > Unencumbered
@@ -411,7 +382,7 @@ typedef struct Stats {
     int min_ac;
     int last_ac; // AC on the last living obs (death-step blstats are torn down)
     int last_xlvl; // xp level on the last living obs
-    int last_hp, last_hpmax, last_depth; // vitals on the last living obs
+    int last_hp, last_hpmax; // vitals on the last living obs
     int last_hunger;
     int max_depth;
     int max_xp;
@@ -427,7 +398,6 @@ typedef struct Stats {
     long reads_scroll;
     long reads_book;
     long sells;
-    long ach_lev; // NH_ACH_LEV payments (0/1 per episode)
     long buys;
     int on_astral_altar;
     int offers;
