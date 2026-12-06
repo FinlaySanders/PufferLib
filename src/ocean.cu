@@ -46,7 +46,6 @@ __device__ static const float OSRS_ITEM_OBS_TABLE_DEV
 #endif
 #ifdef PUFFER_NETHACK
 #include "../ocean/nethack/nethack.cu"
-#include "../ocean/nethack/nethack_policy.cu"
 #endif
 #ifdef PUFFER_CRAFTAX
 #include "../ocean/craftax/craftax.cu"

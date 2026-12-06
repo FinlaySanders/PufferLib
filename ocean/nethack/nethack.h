@@ -826,7 +826,7 @@ void puf_log(Log* log, Dict* out) {
     dict_set(out, "offers", log->offers);
 }
 
-// Per-(verb,head) consumption map for PPO consumed-head gating (read by nethack_policy.cu). heads: [0]=verb, [1..13]=slot
+// Per-(verb,head) consumption map for PPO consumed-head gating (read by the action distribution in nethack.cu). heads: [0]=verb, [1..13]=slot
 // heads 0..12 (12 = TARGET), [14..19]=per-verb dir heads, [20]=spell-slot head (CAST). A head is "consumed" iff the sampled
 // verb actually uses it.
 const signed char* env_head_consume_map(int* n_verbs, int* n_atns) {
