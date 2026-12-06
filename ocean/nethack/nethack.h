@@ -9,9 +9,6 @@
 #include <stdint.h>
 #include <string.h>
 #include <assert.h>
-#ifdef __AVX2__
-#include <immintrin.h>
-#endif
 #include "fs.h"
 typedef unsigned char obs_t;
 #include "pufferenv.h"
@@ -41,8 +38,8 @@ extern void nle_weight(nle_ctx_t*, int*, int*);
 extern int nle_spells(nle_ctx_t*, short*, signed char*, signed char*, int*, int);
 extern int nle_cast_blocked(nle_ctx_t*);
 extern long nle_moves_used(nle_ctx_t*); // the moves the hero has spent (PufferHack d39f3fe)
-extern int nle_known_props(nle_ctx_t*) __attribute__((weak)); // NH_KPROPS: the 32 property bits the player knows
-extern int nle_type_known(nle_ctx_t*, int) __attribute__((weak)); // an identified type's appearance slot (the discoveries list), -1
+extern int nle_known_props(nle_ctx_t*); // NH_KPROPS: the 32 property bits the player knows
+extern int nle_type_known(nle_ctx_t*, int); // an identified type's appearance slot (the discoveries list), -1
 extern void nle_end(nle_ctx_t*);
 extern void nle_identity(nle_ctx_t*, int*, int*, int*, int*);
 extern int nle_app_token(nle_ctx_t*, int, int); // NH_APPTOK: the model's token for the object at a map cell
@@ -250,8 +247,6 @@ static void nethack_init_settings(Nethack* env) {
 }
 
 void init(Nethack* env) {
-    if (!nle_type_known) { fprintf(stderr, "nethack: the engine has no nle_type_known (install PufferHack 434db90 or later)\n"); abort(); }
-    if (!nle_known_props) { fprintf(stderr, "NH_KPROPS: the engine has no nle_known_props (install PufferHack da1f261 or later)\n"); abort(); }
     env->seed = 0xCAFEBEEFUL + (unsigned long)env->rng; // rng = env index
     // nle_start deferred to first puf_reset
     nethack_init_settings(env);
@@ -317,82 +312,12 @@ static int nethack_ray_box_empty(const Nethack* env) { // no ray candidate withi
     return any == 0;
 }
 
-#ifdef __AVX2__
-// per-slot masks over the first 32 * halves slots (2: all of them): classes (cut to pre_m), wands, cursed / worn / wielded state (the
-// first 4 * nq slots)
-// (state field 0 = BUC, 1 cursed; field 5 bit 0 worn = word bit 40, bit 1 wielded = bit 41), armour and container glyph ranges
-static inline __attribute__((always_inline)) void nh_slot_masks(const Nethack* env, const int halves, const int nq, __m256i o0, __m256i o1,
-        uint64_t pre_m, uint64_t let_m, unsigned long long* class_m, unsigned long long* wand, unsigned long long* cursed,
-        unsigned long long* worn, unsigned long long* wep, unsigned long long* arm, unsigned long long* cont) {
-#pragma GCC unroll 32
-    for (int c = 0; c < NETHACK_NUM_OCLASSES; c++) {
-        uint64_t eq = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(o0, _mm256_set1_epi8((char)c)));
-        if (halves > 1) eq |= (uint64_t)(uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(o1, _mm256_set1_epi8((char)c))) << 32;
-        class_m[c] = pre_m & eq;
-        if (c == 11) *wand = eq & let_m;
-    }
-    const __m256i lo8 = _mm256_set1_epi64x(0xff), one = _mm256_set1_epi64x(1);
-    unsigned long long cu = 0, wo = 0, wi = 0;
-    for (int q = 0; q < nq; q++) { // the state words of the lettered slots, four at a time
-        __m256i v = _mm256_loadu_si256((const __m256i*)(env->obs.inv_state + 32 * q));
-        cu |= (unsigned long long)_mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpeq_epi64(_mm256_and_si256(v, lo8), one))) << (4 * q);
-        wo |= (unsigned long long)_mm256_movemask_pd(_mm256_castsi256_pd(_mm256_slli_epi64(v, 23))) << (4 * q);
-        wi |= (unsigned long long)_mm256_movemask_pd(_mm256_castsi256_pd(_mm256_slli_epi64(v, 22))) << (4 * q);
-    }
-    *cursed = cu, *worn = wo, *wep = wi;
-    const __m256i a_lo = _mm256_set1_epi16(NH_GLYPH_OBJ_OFF + 70), a_hi = _mm256_set1_epi16(NH_GLYPH_OBJ_OFF + 150); // armour otyps 71..149
-    const __m256i c_lo = _mm256_set1_epi16(NH_GLYPH_OBJ_OFF + 188), c_hi = _mm256_set1_epi16(NH_GLYPH_OBJ_OFF + 195); // LARGE_BOX .. BAG_OF_HOLDING
-    __m256i ar[4], co[4];
-    for (int q = 0; q < 2 * halves; q++) {
-        __m256i g = _mm256_loadu_si256((const __m256i*)(env->inv_glyphs + 16 * q));
-        ar[q] = _mm256_and_si256(_mm256_cmpgt_epi16(g, a_lo), _mm256_cmpgt_epi16(a_hi, g));
-        co[q] = _mm256_and_si256(_mm256_cmpgt_epi16(g, c_lo), _mm256_cmpgt_epi16(c_hi, g));
-    }
-#define NH_CELLS32(a, b) ((uint64_t)(uint32_t)_mm256_movemask_epi8(_mm256_permute4x64_epi64(_mm256_packs_epi16((a), (b)), 0xD8)))
-    *arm = NH_CELLS32(ar[0], ar[1]), *cont = NH_CELLS32(co[0], co[1]);
-    if (halves > 1) *arm |= NH_CELLS32(ar[2], ar[3]) << 32, *cont |= NH_CELLS32(co[2], co[3]) << 32;
-#undef NH_CELLS32
-}
-#endif
 // item slot heads before the per-step ray filter (bit i = slot i): per-slot facts as bitmasks in one walk, the
 // verb x class union unrolled over the constant verb table, the WEAR layering rule as per-category slot masks
 static void nethack_item_cands(const Nethack* env, unsigned long long* cand_out, unsigned long long* wand_out) { // cand_out by slot head; wand_out: lettered wand slots
     unsigned long long class_m[NETHACK_NUM_OCLASSES + 1] = {0}, catm[8] = {0}; // class_m[18], catm[0]: not counted
     unsigned long long worn_a = 0, cursed_a = 0, cont_m = 0, wep_cursed = 0;
     unsigned int worn_cats = 0, worn_cursed_cats = 0; // worn armour categories over every lettered slot (the WEAR layering rule)
-#ifdef __AVX2__
-    // every per-slot fact from whole-vector compares: letters and classes as bytes, the 8-byte state words four slots at a
-    // time, container / armour glyph ranges as 16-bit lanes; armour categories looked up only for the few armour glyphs.
-    // Loads run up to 18 bytes past an array into the next Env field (lanes >= 55 masked off).
-    static_assert(offsetof(Nethack, inv_true) == offsetof(Nethack, inv_glyphs) + sizeof(((Nethack*)0)->inv_glyphs)
-                   && offsetof(Nethack, inv_oclasses) + 64 <= sizeof(Nethack)
-                   && offsetof(Nethack, inv_state) + 14 * 32 <= sizeof(Nethack) && NETHACK_OFF_INVST + 14 * 32 <= NETHACK_OBS_SIZE,
-                   "slot vector loads stay in Env and in the observation row");
-    const unsigned long long slot_m = (1ULL << NETHACK_INV_SLOTS) - 1;
-    const __m256i z = _mm256_setzero_si256();
-    const __m256i l0 = _mm256_loadu_si256((const __m256i*)env->inv_letters), l1 = _mm256_loadu_si256((const __m256i*)(env->inv_letters + 32));
-    uint64_t zero_m = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(l0, z)) | (uint64_t)(uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(l1, z)) << 32;
-    int m = __builtin_ctzll(zero_m | ~slot_m); // lettered slots
-    const __m256i o0 = _mm256_loadu_si256((const __m256i*)env->inv_oclasses), o1 = _mm256_loadu_si256((const __m256i*)(env->inv_oclasses + 32));
-    const __m256i top = _mm256_set1_epi8(NETHACK_NUM_OCLASSES - 1);
-    uint64_t ok = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_min_epu8(o0, top), o0))
-                | (uint64_t)(uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_min_epu8(o1, top), o1)) << 32;
-    int inv_n = __builtin_ctzll(~ok | 1ULL << m); // the class-ordered prefix (padded tail stops it)
-    unsigned long long pre_m = (1ULL << inv_n) - 1, let_m = (1ULL << m) - 1, wep_a = 0, arm_m = 0;
-    // every mask below is cut to the lettered prefix, so an inventory within the first 32 slots reads half the vectors
-    // the state masks are read only for the lettered slots (every use is cut to them)
-    if (m > 32) nh_slot_masks(env, 2, (m + 3) >> 2, o0, o1, pre_m, let_m, class_m, wand_out, &cursed_a, &worn_a, &wep_a, &arm_m, &cont_m);
-    else nh_slot_masks(env, 1, (m + 3) >> 2, o0, o1, pre_m, let_m, class_m, wand_out, &cursed_a, &worn_a, &wep_a, &arm_m, &cont_m);
-    cursed_a &= let_m, worn_a &= let_m, wep_cursed = cursed_a & wep_a & let_m;
-    arm_m &= let_m;
-    for (unsigned long long c = arm_m; c; c &= c - 1) {
-        int i = __builtin_ctzll(c), k = nh_obj_armcat[env->inv_glyphs[i] - NH_GLYPH_OBJ_OFF]; // 0..6 over the armour range
-        unsigned w = (unsigned)(worn_a >> i) & 1u;
-        catm[k + 1] |= 1ULL << i;
-        worn_cats |= w << k;
-        worn_cursed_cats |= (w & (unsigned)(cursed_a >> i)) << k;
-    }
-#else
     int m = 0; // lettered slots
     while (m < NETHACK_INV_SLOTS && env->inv_letters[m]) m++;
     int inv_n = 0; // the class-ordered prefix (padded tail stops it)
@@ -416,7 +341,6 @@ static void nethack_item_cands(const Nethack* env, unsigned long long* cand_out,
         worn_cats |= (unsigned)((catm[k + 1] & worn_a) != 0) << k;
         worn_cursed_cats |= (unsigned)((catm[k + 1] & worn_a & cursed_a) != 0) << k;
     }
-#endif
     unsigned long long inv_m = (1ULL << inv_n) - 1;
     unsigned long long worn_m = worn_a & inv_m, cursed_m = cursed_a & inv_m;
     cont_m &= inv_m;
@@ -442,18 +366,15 @@ static void nethack_item_cands(const Nethack* env, unsigned long long* cand_out,
                  || env->inv_true[i] == NH_GLYPH_OBJ_OFF + 296; // POT_OIL, known
         apply_m |= (unsigned long long)ok << i;
     }
-#pragma GCC unroll 32
     for (int a = 0; a < NETHACK_NUM_ACTIONS; a++) {
         const Verb* verb = &NETHACK_VERBS[a];
         if (verb->head < 0) continue; // direct verb, no item argument
         unsigned long long cand = 0;
         if (__builtin_popcount(verb->item_classes & ((1u << NETHACK_NUM_OCLASSES) - 1u)) > NETHACK_NUM_OCLASSES / 2) {
             cand = inv_m; // most classes (DROP): every class-ordered slot minus the excluded classes' slots
-#pragma GCC unroll 32
             for (int c = 0; c < NETHACK_NUM_OCLASSES; c++)
                 if (!(verb->item_classes >> c & 1)) cand &= ~class_m[c];
         } else {
-#pragma GCC unroll 32
             for (int c = 0; c < NETHACK_NUM_OCLASSES; c++)
                 if (verb->item_classes >> c & 1) cand |= class_m[c];
         }
@@ -475,7 +396,7 @@ static void nethack_item_cands(const Nethack* env, unsigned long long* cand_out,
 }
 // branch-free bit expansions: per-game data-dependent loop exits mispredict when a core rotates through many games
 static uint64_t nh_bb_lut[256];
-static uint64_t nh_row_m[NH_ROWS][4] __attribute__((aligned(32))); // per map row: the 79 ones at its bit offset base & 63, as words w .. w + 3 (base = 79 * row)
+static uint64_t nh_row_m[NH_ROWS][4]; // per map row: the 79 ones at its bit offset base & 63, as words w .. w + 3 (base = 79 * row)
 __attribute__((constructor)) static void nh_bit_luts(void) {
     for (int b = 0; b < 256; b++) { uint64_t v = 0;
         for (int i = 0; i < 8; i++) if (b >> i & 1) v |= 1ull << (8 * i);
@@ -488,18 +409,6 @@ __attribute__((constructor)) static void nh_bit_luts(void) {
     }
 }
 static inline void nh_bits_to_bytes(unsigned char* dst, unsigned long long bits, int n) { // dst[k] = bit k of bits, k < n (n >= 8)
-#ifdef __AVX2__
-    if (n == 55) { // the slot heads: bytes 0-31 and 23-54 (the overlap written twice, same values), each a byte shuffle of one
-                   // broadcast, the byte's bit kept and clamped to 1
-        const __m256i v = _mm256_set1_epi64x((long long)bits), one = _mm256_set1_epi8(1);
-        const __m256i s0 = _mm256_setr_epi8(0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3);
-        const __m256i s1 = _mm256_setr_epi8(2, 3, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6, 6, 6);
-        const __m256i m0 = _mm256_set1_epi64x((long long)0x8040201008040201ULL), m1 = _mm256_set1_epi64x((long long)0x4020100804020180ULL);
-        _mm256_storeu_si256((__m256i*)dst, _mm256_min_epu8(_mm256_and_si256(_mm256_shuffle_epi8(v, s0), m0), one));
-        _mm256_storeu_si256((__m256i*)(dst + 23), _mm256_min_epu8(_mm256_and_si256(_mm256_shuffle_epi8(v, s1), m1), one));
-        return;
-    }
-#endif
     int j = 0;
     for (; j + 8 <= n; j += 8) { uint64_t v = nh_bb_lut[(bits >> j) & 0xff]; memcpy(dst + j, &v, 8); }
     if (j < n) { uint64_t v = nh_bb_lut[(bits >> (n - 8)) & 0xff]; memcpy(dst + n - 8, &v, 8); }
@@ -512,9 +421,8 @@ static inline int nh_bitset_cells(const uint64_t* words, uint32_t nz, int* out, 
         n += __builtin_popcountll(b);
         // the first four set bits without a data-dependent exit (an emptied word writes past the count, into later
         // entries or the slack); denser words finish in the loop
-#pragma GCC unroll 4
         for (int j = 0; j < 4; j++, b &= b - 1) out[p + j] = base + __builtin_ctzll(b | 1ull << 63);
-        if (__builtin_expect(b != 0, 0)) // a word with more than four (rare): the rest one at a time
+        if (b != 0) // a word with more than four (rare): the rest one at a time
             for (p += 4; b && p < cap; b &= b - 1) out[p++] = base + __builtin_ctzll(b);
     }
     return n < cap ? n : cap;
@@ -610,7 +518,6 @@ static void nethack_compute_mask(Nethack* env, const int* mon_cell, int nmon, lo
     // underfoot (any-object gating kept EAT legal on inedible piles -- refusal loop); unrolled over the verb table, no branch per head
     const int eat_h = NETHACK_VERBS[NETHACK_ACT_EAT].head;
     const int floor_food = (on_object || on_corpse) && !cands[eat_h] && nle_food_underfoot(env->ctx);
-#pragma GCC unroll 32
     for (int a = 0; a < NETHACK_NUM_ACTIONS; a++) {
         const int h = NETHACK_VERBS[a].head;
         if (h < 0) continue;
@@ -638,33 +545,12 @@ static void nethack_compute_mask(Nethack* env, const int* mon_cell, int nmon, lo
         // one read of the eight neighbours; each adjacent monster's attitude asked once for MOVE and RUN
         const short* gc = env->glyphs + hero_y * NH_COLS + hero_x;
         unsigned wall = 0, mon = 0, door = 0, peace = 0;
-#ifdef __AVX2__
-        { // the neighbours in direction order N S W E NW NE SW SE from the rows above and below (cells x-1 .. x+2; the last one
-          // is unused and, below row 19, one cell past the grid, inside the observation or Env) and the hero's row, then the
-          // three range tests on all eight
-            static_assert(NETHACK_OFF_BLSTATS == NETHACK_OFF_GLYPHS + NH_GRID * 2
-                          && offsetof(Nethack, glyphs_local) + sizeof(((Nethack*)0)->glyphs_local) + 2 <= sizeof(Nethack), "a cell past the grid is readable");
-            uint64_t up, dn, row;
-            memcpy(&up, gc - NH_COLS - 1, 8), memcpy(&dn, gc + NH_COLS - 1, 8), memcpy(&row, gc - 1, 8);
-            __m128i ab = _mm_set_epi64x((long long)dn, (long long)up), c = _mm_cvtsi64_si128((long long)row);
-            __m128i g = _mm_or_si128(_mm_shuffle_epi8(ab, _mm_setr_epi8(2, 3, 10, 11, -1, -1, -1, -1, 0, 1, 4, 5, 8, 9, 12, 13)),
-                                     _mm_shuffle_epi8(c, _mm_setr_epi8(-1, -1, -1, -1, 0, 1, 4, 5, -1, -1, -1, -1, -1, -1, -1, -1)));
-            __m128i lt_dr = _mm_cmpgt_epi16(_mm_set1_epi16(NETHACK_WALL_GLYPH_HI + 1), g); // g <= wall hi (2370), below the doors
-            __m128i wl = _mm_and_si128(_mm_cmpgt_epi16(g, _mm_set1_epi16(NETHACK_WALL_GLYPH_LO - 1)), lt_dr);
-            __m128i mn = _mm_and_si128(_mm_cmpgt_epi16(g, _mm_set1_epi16(-1)), _mm_cmpgt_epi16(_mm_set1_epi16(381), g));
-            __m128i dr = _mm_andnot_si128(lt_dr, _mm_cmpgt_epi16(_mm_set1_epi16(2374), g));
-            unsigned wm = (unsigned)_mm_movemask_epi8(_mm_packs_epi16(wl, mn));
-            wall = wm & 0xffu, mon = wm >> 8, door = (unsigned)_mm_movemask_epi8(_mm_packs_epi16(dr, dr)) & 0xffu;
-        }
-#else
-#pragma GCC unroll 8
         for (int d = 0; d < NETHACK_NUM_DIRS; d++) {
             int g = gc[NETHACK_DIR_DY[d] * NH_COLS + NETHACK_DIR_DX[d]];
             wall |= (unsigned)(g >= NETHACK_WALL_GLYPH_LO && g <= NETHACK_WALL_GLYPH_HI) << d;
             mon |= (unsigned)(g >= 0 && g < 381) << d;
             door |= (unsigned)(g >= 2371 && g <= 2373) << d;
         }
-#endif
         unsigned legal = ~wall & 0xffu;
         if (!legal) legal = 0xffu;
         for (unsigned m = mon & legal; m; m &= m - 1) {
@@ -800,130 +686,11 @@ static void nethack_compute_mask(Nethack* env, const int* mon_cell, int nmon, lo
 
 // observations
 
-#ifdef __AVX2__
-// words w .. w + 3 of a cell bitmap set to a row's bits there (d: the row shifted to bit base & 63; m: the same of all-ones; words the
-// row misses are stored back unchanged, up to two past the plane's end), nz updated with those words' nonzero bits (past the end too)
-static_assert(offsetof(Nethack, tok_item) == offsetof(Nethack, tok_mon) + sizeof(((Nethack*)0)->tok_mon)
-              && offsetof(Nethack, tok_item) + sizeof(((Nethack*)0)->tok_item) + 16 <= offsetof(Nethack, tok_hero),
-              "a row insert's words past tok_mon are tok_item's, past tok_item warn_rows and the nz words (written after the rows)");
-static inline uint32_t nethack_put_row(uint64_t* map, uint32_t nz, int w, __m256i m, __m256i d) {
-    const __m256i a = _mm256_or_si256(_mm256_andnot_si256(m, _mm256_loadu_si256((const __m256i*)(map + w))), d);
-    _mm256_storeu_si256((__m256i*)(map + w), a);
-    return (nz & ~(15u << w)) | (~(uint32_t)_mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpeq_epi64(a, _mm256_setzero_si256()))) & 15u) << w;
-}
-// 32 cells from two 16-cell compare results, cell order kept
-static inline uint32_t nethack_cells32(__m256i a, __m256i b) {
-    return (uint32_t)_mm256_movemask_epi8(_mm256_permute4x64_epi64(_mm256_packs_epi16(a, b), 0xD8));
-}
-// the NH_TOK_CELL rule for the map rows in the mask rows, 16 cells at a time (the last vector overlaps; reclassifying a cell is idempotent).
-// Range tests share their bounds (objects and the cmap glyphs after them form one run [OBJ_LO, CMAP_OFF + 96)); cell masks are packed
-// two vectors at a time, the item cells as the complement of the empty ones
-static void nethack_tok_rows(Nethack* env, unsigned rows, long hero_cell) {
-    static_assert(NETHACK_GLYPH_OBJ_HI == NETHACK_GLYPH_CMAP_OFF && NETHACK_GLYPH_OBJ_LO > NETHACK_GLYPH_BODY_HI, "glyph runs in order");
-    const short* gl = env->glyphs;
-    unsigned short* om_p = env->obj_mem;
-    const __m256i neg = _mm256_set1_epi16(-1), z = _mm256_setzero_si256();
-    const __m256i bo0 = _mm256_set1_epi16(NETHACK_GLYPH_BODY_OFF - 1), bo1 = _mm256_set1_epi16(NETHACK_GLYPH_BODY_HI);
-    const __m256i ob0 = _mm256_set1_epi16(NETHACK_GLYPH_OBJ_LO - 1), cm0 = _mm256_set1_epi16(NETHACK_GLYPH_CMAP_OFF - 1);
-    const __m256i cm1 = _mm256_set1_epi16(NETHACK_GLYPH_CMAP_OFF + 96), bod = _mm256_set1_epi16(NETHACK_GLYPH_BODY_OFF - 454);
-    const __m256i wa0 = _mm256_set1_epi16(5588), wa1 = _mm256_set1_epi16(5595);
-    const unsigned all_rows = rows;
-    uint32_t mnz = env->tok_mon_nz, inz = env->tok_item_nz;
-    unsigned wr = env->warn_rows;
-    for (; rows; rows &= rows - 1) {
-        const int y = __builtin_ctz(rows), base = y * NH_COLS;
-        __m256i wrn = z;
-        uint32_t mb[3], eb[3]; // monster / empty-memory cells of vectors 0-1, 2-3 and the tail vector
-        // the row's item bits before this pass (tok_item bit == obj_mem != 0): cells 0..63 and 64..78. A vector with no item bit
-        // and no object or corpse glyph keeps its zeros, so its obj_mem cells are neither read nor written
-        uint64_t olo, ohi;
-        {
-            const int s = base & 63;
-            const uint64_t* t = env->tok_item + (base >> 6); // t[2] of the last row is past the plane (warn_rows, nz words): only its bits >= 20 are read
-            const uint64_t t0 = t[0], t1 = t[1], t2 = t[2];
-            olo = t0 >> s | (t1 << 1) << (63 - s), ohi = t1 >> s | (t2 << 1) << (63 - s);
-        }
-#define NH_TOK_VEC(k, mon, emp)                                                                                        \
-        do {                                                                                                           \
-            const int c = base + ((k) < 4 ? 16 * (k) : NH_COLS - 16);                                                  \
-            __m256i g = _mm256_loadu_si256((const __m256i*)(gl + c)), om = z;                                         \
-            __m256i gbo = _mm256_cmpgt_epi16(g, bo0), gcm = _mm256_cmpgt_epi16(g, cm0), gob = _mm256_cmpgt_epi16(g, ob0); \
-            __m256i bdy = _mm256_and_si256(gbo, _mm256_cmpgt_epi16(bo1, g)), put = _mm256_or_si256(_mm256_andnot_si256(gcm, gob), bdy); \
-            if (((k) < 4 ? olo >> (16 * ((k) & 3)) : olo >> 63 | ohi << 1) & 0xffffu || !_mm256_testz_si256(put, put)) { \
-                om = _mm256_loadu_si256((const __m256i*)(om_p + c));                                                   \
-                __m256i run = _mm256_and_si256(gob, _mm256_cmpgt_epi16(cm1, g)); /* object or cmap */                  \
-                om = _mm256_blendv_epi8(om, _mm256_andnot_si256(gcm, _mm256_sub_epi16(g, ob0)), run); /* cmap: 0 */        \
-                om = _mm256_blendv_epi8(om, _mm256_sub_epi16(g, bod), bdy);                                            \
-                _mm256_storeu_si256((__m256i*)(om_p + c), om);                                                         \
-            }                                                                                                          \
-            mon = _mm256_andnot_si256(gbo, _mm256_cmpgt_epi16(g, neg)); /* monsters, pets and detected */              \
-            wrn = _mm256_or_si256(wrn, _mm256_and_si256(_mm256_cmpgt_epi16(g, wa0), _mm256_cmpgt_epi16(wa1, g)));        \
-            emp = _mm256_cmpeq_epi16(om, z);                                                                           \
-        } while (0)
-        {
-            __m256i m0, m1, e0, e1;
-            NH_TOK_VEC(0, m0, e0); NH_TOK_VEC(1, m1, e1);
-            mb[0] = nethack_cells32(m0, m1), eb[0] = nethack_cells32(e0, e1);
-            NH_TOK_VEC(2, m0, e0); NH_TOK_VEC(3, m1, e1);
-            mb[1] = nethack_cells32(m0, m1), eb[1] = nethack_cells32(e0, e1);
-            NH_TOK_VEC(4, m0, e0);
-            mb[2] = nethack_cells32(m0, m0), eb[2] = nethack_cells32(e0, e0);
-        }
-#undef NH_TOK_VEC
-        // cells 0..63 from vectors 0-3, cells 64..78 from the tail vector (its lanes 1..15)
-        uint64_t mlo = mb[0] | (uint64_t)mb[1] << 32, ilo = ~(eb[0] | (uint64_t)eb[1] << 32);
-        uint64_t mhi = (mb[2] & 0xffffu) >> 1, ihi = (~eb[2] & 0xffffu) >> 1;
-        {
-            const int w = base >> 6, s = base & 63;
-            // both 79-bit rows shifted to bit s at once (lanes mlo mhi | ilo ihi; a count of 64 gives 0, so s = 0 needs no case), then
-            // each plane as words w .. w + 3: its two shifted words, the bits shifted out of the second (zero unless s > 49), a zero;
-            // the all-ones row from the table. No branch on whether the row reaches word w + 2
-            const __m256i v = _mm256_setr_epi64x((long long)mlo, (long long)mhi, (long long)ilo, (long long)ihi), cs = _mm256_set1_epi64x(s);
-            const __m256i l = _mm256_sllv_epi64(v, cs), r = _mm256_srlv_epi64(v, _mm256_sub_epi64(_mm256_set1_epi64x(64), cs));
-            const __m256i d = _mm256_or_si256(l, _mm256_slli_si256(r, 8)), sp = _mm256_unpackhi_epi64(r, _mm256_setzero_si256());
-            const __m256i m = _mm256_load_si256((const __m256i*)nh_row_m[y]);
-            mnz = nethack_put_row(env->tok_mon, mnz, w, m, _mm256_permute2x128_si256(d, sp, 0x20));
-            inz = nethack_put_row(env->tok_item, inz, w, m, _mm256_permute2x128_si256(d, sp, 0x31));
-        }
-        wr = (wr & ~(1u << y)) | (unsigned)!_mm256_testz_si256(wrn, wrn) << y;
-    }
-    if (hero_cell >= 0 && all_rows) { // the hero's own cell is no monster token: cleared once after the rows (a no-op when its row was kept)
-        const long w = hero_cell >> 6;
-        const uint64_t m = env->tok_mon[w] & ~(1ull << (hero_cell & 63));
-        env->tok_mon[w] = m;
-        mnz = (mnz & ~(1u << w)) | (uint32_t)(m != 0) << w;
-    }
-    const uint32_t nw = (1u << (NH_GRID + 63) / 64) - 1; // the words past a plane's end are no cells
-    env->tok_mon_nz = mnz & nw, env->tok_item_nz = inz & nw, env->warn_rows = wr;
-}
-#endif
 
 // order[r] = i for the n <= 32 entries ranked by (d[i], i): the stable distance order, by all-pairs key compares
 // (no 0..80 bucket clear and prefix pass for the few tokens a step usually has). Keys d << 5 | i fit 16 bits (d <= 255):
 // 16 to a vector, built whole from the distance bytes, INT16_MAX from n on (above every real key); one vector up to 16 entries
 static inline void nh_rank_order32(const unsigned char* d, int n, short* order) {
-#ifdef __AVX2__
-    if (!n) return;
-    int16_t key[32] __attribute__((aligned(32)));
-    const __m256i io = _mm256_setr_epi16(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15), mx = _mm256_set1_epi16(INT16_MAX);
-    const __m256i nn = _mm256_set1_epi16((short)n);
-    __m256i k0 = _mm256_or_si256(_mm256_slli_epi16(_mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i*)d)), 5), io);
-    k0 = _mm256_blendv_epi8(mx, k0, _mm256_cmpgt_epi16(nn, io));
-    _mm256_store_si256((__m256i*)key, k0);
-    if (n <= 16) {
-        for (int i = 0; i < n; i++)
-            order[__builtin_popcount(_mm256_movemask_epi8(_mm256_cmpgt_epi16(_mm256_set1_epi16(key[i]), k0))) >> 1] = (short)i;
-        return;
-    }
-    const __m256i io1 = _mm256_add_epi16(io, _mm256_set1_epi16(16));
-    __m256i k1 = _mm256_or_si256(_mm256_slli_epi16(_mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i*)(d + 16))), 5), io1);
-    k1 = _mm256_blendv_epi8(mx, k1, _mm256_cmpgt_epi16(nn, io1));
-    _mm256_store_si256((__m256i*)(key + 16), k1);
-    for (int i = 0; i < n; i++) {
-        __m256i b = _mm256_set1_epi16(key[i]);
-        order[(__builtin_popcount(_mm256_movemask_epi8(_mm256_cmpgt_epi16(b, k0))) + __builtin_popcount(_mm256_movemask_epi8(_mm256_cmpgt_epi16(b, k1)))) >> 1] = (short)i;
-    }
-#else
     int32_t key[32];
     for (int i = 0; i < n; i++) key[i] = d[i] << 5 | i;
     for (int i = 0; i < n; i++) {
@@ -931,25 +698,7 @@ static inline void nh_rank_order32(const unsigned char* d, int n, short* order) 
         for (int j = 0; j < n; j++) r += key[j] < key[i];
         order[r] = (short)i;
     }
-#endif
 }
-#ifdef __AVX2__
-// Chebyshev distance and offsets (dx byte | dy byte << 8) of n cells from a hero cell (hx, hy) in the map, 16 cells a step (whole
-// steps written, lanes past n are scratch): y = c / 79 as a 16-bit multiply-high (exact for c < 1664), |dx| <= 78, |dy| <= 20
-static inline void nh_cell_dist(const int* cell, int n, int hx, int hy, unsigned char* d, uint16_t* xy) {
-    const __m256i mul = _mm256_set1_epi16((short)53093), cols = _mm256_set1_epi16(NH_COLS);
-    const __m256i vhx = _mm256_set1_epi16((short)hx), vhy = _mm256_set1_epi16((short)hy);
-    for (int i = 0; i < n; i += 16) {
-        __m256i c = _mm256_permute4x64_epi64(_mm256_packs_epi32(_mm256_loadu_si256((const __m256i*)(cell + i)),
-                                                                _mm256_loadu_si256((const __m256i*)(cell + i + 8))), 0xD8);
-        __m256i y = _mm256_srli_epi16(_mm256_mulhi_epu16(c, mul), 6), x = _mm256_sub_epi16(c, _mm256_mullo_epi16(y, cols));
-        __m256i ddx = _mm256_sub_epi16(x, vhx), ddy = _mm256_sub_epi16(y, vhy);
-        __m256i dd = _mm256_max_epi16(_mm256_abs_epi16(ddx), _mm256_abs_epi16(ddy));
-        _mm256_storeu_si256((__m256i*)(xy + i), _mm256_or_si256(_mm256_and_si256(ddx, _mm256_set1_epi16(0xff)), _mm256_slli_epi16(ddy, 8)));
-        _mm_storeu_si128((__m128i*)(d + i), _mm256_castsi256_si128(_mm256_permute4x64_epi64(_mm256_packus_epi16(dd, dd), 0xD8)));
-    }
-}
-#endif
 // the first step after a record snapshots the row's tail and mask at step entry, before the engine rewrites the item state in place
 static void nethack_od_begin(Nethack* env) {
     int od_a = nh_od_row(env);
@@ -965,7 +714,7 @@ static void nethack_od_begin(Nethack* env) {
 // the record carries any change) and the engine, seeing a new buffer, rewrites every slot there
 static inline void nethack_inv_state_rebind(Nethack* env) {
     const unsigned char* base = env->agents[0].observations;
-    if (__builtin_expect(env->obs.inv_state == env->inv_state, 0) && base) {
+    if (env->obs.inv_state == env->inv_state && base) {
         signed char* ist = (signed char*)(base + NETHACK_OFF_INVST);
         memcpy(ist, env->inv_state, sizeof(env->inv_state));
         env->obs.inv_state = ist;
@@ -993,11 +742,6 @@ static void nethack_pack_obs(Nethack* env) {
     { // low halves of the long blstats, four per AVX2 permute
         unsigned char* bo = ((unsigned char*)env->agents[0].observations) + NETHACK_OFF_BLSTATS;
         int i = 0;
-#ifdef __AVX2__
-        const __m256i lo = _mm256_setr_epi32(0, 2, 4, 6, 1, 3, 5, 7);
-        for (; i + 4 <= NLE_BLSTATS_SIZE; i += 4)
-            _mm_storeu_si128((__m128i*)(bo + 4 * i), _mm256_castsi256_si128(_mm256_permutevar8x32_epi32(_mm256_loadu_si256((const __m256i*)(env->blstats + i)), lo)));
-#endif
         for (; i < NLE_BLSTATS_SIZE; i++) { int32_t v = (int32_t)env->blstats[i]; memcpy(bo + 4 * i, &v, 4); }
     }
     // every int is written below; only the class counts and the identity one-hots start from zero
@@ -1007,56 +751,17 @@ static void nethack_pack_obs(Nethack* env) {
     // engraving state 0/1/2 (bit 2 = engulfed, mask-only -- keep it out of obs)
     extra[0] = env->internal[6] & 3;
     extra[1] = env->prev_action;
-#ifdef __AVX2__
-    { // per-class counts over the slots before the first padded class, eight slots a step: the slots from it on count as class
-      // NUM_OCLASSES, whose int is the shop flag's (written below)
-        static_assert(2 + NETHACK_NUM_OCLASSES == NETHACK_EXTRA_SHOP, "the spill count lands on an int set later");
-        const __m256i top = _mm256_set1_epi8(NETHACK_NUM_OCLASSES - 1), pad = _mm256_set1_epi8(NETHACK_NUM_OCLASSES);
-        const __m256i o0 = _mm256_loadu_si256((const __m256i*)env->inv_oclasses), o1 = _mm256_loadu_si256((const __m256i*)(env->inv_oclasses + 32));
-        uint64_t ok = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_min_epu8(o0, top), o0))
-                    | (uint64_t)(uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_min_epu8(o1, top), o1)) << 32;
-        size_t n = (size_t)__builtin_ctzll(~ok | ~0ULL << NLE_INVENTORY_SIZE);
-        const __m256i io = _mm256_setr_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28,
-                                            29, 30, 31), nn = _mm256_set1_epi8((char)n);
-        unsigned char cls[64] __attribute__((aligned(32)));
-        _mm256_store_si256((__m256i*)cls, _mm256_blendv_epi8(pad, o0, _mm256_cmpgt_epi8(nn, io)));
-        _mm256_store_si256((__m256i*)(cls + 32), _mm256_blendv_epi8(pad, o1, _mm256_cmpgt_epi8(nn, _mm256_add_epi8(io, _mm256_set1_epi8(32)))));
-        for (size_t i = 0; i < n; i += 8)
-#pragma GCC unroll 8
-            for (size_t j = 0; j < 8; j++) extra[2 + (size_t)cls[i + j]]++;
-    }
-#else
     for (int i = 0; i < NLE_INVENTORY_SIZE; i++) {
         int oc = env->inv_oclasses[i];
         if (oc >= NETHACK_NUM_OCLASSES) break; // padded tail
         extra[2 + oc]++;
     }
-#endif
 
     // 8-slot spell channel with retention (know 0 = forgotten, the re-read cue)
     env->n_spells = nle_spells(env->ctx, env->spell_ids, env->spell_levs,
                                 env->spell_fails, env->spell_knows,
                                 NETHACK_SPELL_SLOTS);
     extra[NETHACK_EXTRA_SPELL] = env->n_spells;
-#ifdef __AVX2__
-    { // the 8 slots' (id, level, fail, retention) as one 8 x 4 transpose, unknown slots zero
-        static_assert(NETHACK_SPELL_SLOTS == 8, "one vector of slots");
-        __m256i id = _mm256_cvtepi16_epi32(_mm_loadu_si128((const __m128i*)env->spell_ids));
-        __m256i lv = _mm256_cvtepi8_epi32(_mm_loadl_epi64((const __m128i*)env->spell_levs));
-        __m256i fl = _mm256_cvtepi8_epi32(_mm_loadl_epi64((const __m128i*)env->spell_fails));
-        __m256i kn = _mm256_loadu_si256((const __m256i*)env->spell_knows);
-        __m256i known = _mm256_and_si256(_mm256_cmpgt_epi32(_mm256_set1_epi32(env->n_spells), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7)),
-                                         _mm256_cmpgt_epi32(id, _mm256_setzero_si256()));
-        id = _mm256_and_si256(id, known), lv = _mm256_and_si256(lv, known), fl = _mm256_and_si256(fl, known), kn = _mm256_and_si256(kn, known);
-        __m256i a = _mm256_unpacklo_epi32(id, lv), b = _mm256_unpackhi_epi32(id, lv), c = _mm256_unpacklo_epi32(fl, kn), d = _mm256_unpackhi_epi32(fl, kn);
-        __m256i s0 = _mm256_unpacklo_epi64(a, c), s1 = _mm256_unpackhi_epi64(a, c), s2 = _mm256_unpacklo_epi64(b, d), s3 = _mm256_unpackhi_epi64(b, d);
-        int* q = extra + NETHACK_EXTRA_SPELL + 1; // slots 0,1 | 2,3 | 4,5 | 6,7
-        _mm256_storeu_si256((__m256i*)q, _mm256_permute2x128_si256(s0, s1, 0x20));
-        _mm256_storeu_si256((__m256i*)(q + 8), _mm256_permute2x128_si256(s2, s3, 0x20));
-        _mm256_storeu_si256((__m256i*)(q + 16), _mm256_permute2x128_si256(s0, s1, 0x31));
-        _mm256_storeu_si256((__m256i*)(q + 24), _mm256_permute2x128_si256(s2, s3, 0x31));
-    }
-#else
     for (int s = 0; s < NETHACK_SPELL_SLOTS; s++) {
         int* q = extra + NETHACK_EXTRA_SPELL + 1 + 4 * s;
         int known = s < env->n_spells && env->spell_ids[s] > 0;
@@ -1065,7 +770,6 @@ static void nethack_pack_obs(Nethack* env) {
         q[2] = known ? env->spell_fails[s] : 0;
         q[3] = known ? env->spell_knows[s] : 0;
     }
-#endif
 
     extra[NETHACK_EXTRA_INTRINS] = nle_known_props(env->ctx);
     extra[NETHACK_EXTRA_ROLEOH + env->role_idx] = 1;
@@ -1099,23 +803,6 @@ static void nethack_pack_obs(Nethack* env) {
     const int swap = dsw;
     unsigned char ivb[2 * NETHACK_INV_SLOTS], itb[2 * NETHACK_INV_SLOTS];
     int i0 = 0;
-#ifdef __AVX2__
-    {
-        const __m256i pad = _mm256_set1_epi16((short)NETHACK_PAD_GLYPH), ncls = _mm256_set1_epi16(NETHACK_NUM_OCLASSES);
-        const __m256i sw = _mm256_set1_epi16(swap ? -1 : 0);
-#pragma GCC unroll 4
-        for (int k = 0; k < (NETHACK_INV_SLOTS + 15) / 16; k++) {
-            int i = 16 * k + 16 <= NETHACK_INV_SLOTS ? 16 * k : NETHACK_INV_SLOTS - 16; // the tail vector overlaps (same slots, same values)
-            __m256i has = _mm256_cmpgt_epi16(ncls, _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i*)(env->inv_oclasses + i))));
-            __m256i tg = _mm256_loadu_si256((const __m256i*)(env->inv_true + i));
-            __m256i gl = _mm256_loadu_si256((const __m256i*)(env->inv_glyphs + i));
-            __m256i use_t = _mm256_andnot_si256(_mm256_cmpeq_epi16(tg, pad), sw);
-            _mm256_storeu_si256((__m256i*)(ivb + 2 * i), _mm256_blendv_epi8(pad, _mm256_blendv_epi8(gl, tg, use_t), has));
-            _mm256_storeu_si256((__m256i*)(itb + 2 * i), _mm256_blendv_epi8(pad, tg, _mm256_andnot_si256(sw, has)));
-        }
-        i0 = NETHACK_INV_SLOTS;
-    }
-#endif
     for (int i = i0; i < NETHACK_INV_SLOTS; i++) {
         int has = env->inv_oclasses[i] < NETHACK_NUM_OCLASSES;
         uint16_t tg = (uint16_t)env->inv_true[i];
@@ -1200,23 +887,15 @@ static void nethack_pack_obs(Nethack* env) {
             env->warn_rows = 0;
             memset(env->tok_item, 0, sizeof(env->tok_item));
             env->tok_mon_nz = env->tok_item_nz = 0;
-#ifdef __AVX2__
-            nethack_tok_rows(env, (1u << NH_ROWS) - 1, hero_cell);
-#else
             for (int cell = 0; cell < NH_GRID; cell++) NH_TOK_CELL(cell);
-#endif
         } else {
             unsigned rows = nle_glyph_take_rows();
             if (od_a >= 0 && g_od.valid && g_od.row == od_a) g_od.rows |= rows;
-#ifdef __AVX2__
-            nethack_tok_rows(env, rows & ((1u << NH_ROWS) - 1), hero_cell);
-#else
             for (int y = 0; y < NH_ROWS; y++)
                 if (rows & (1u << y)) {
                     env->warn_rows &= ~(1u << y);
                     for (int cell = y * NH_COLS; cell < (y + 1) * NH_COLS; cell++) NH_TOK_CELL(cell);
                 }
-#endif
             if (hero_cell != env->tok_hero) {
                 if (env->tok_hero >= 0) NH_TOK_CELL(env->tok_hero);
                 if (hero_cell >= 0) NH_TOK_CELL(hero_cell);
@@ -1233,11 +912,6 @@ static void nethack_pack_obs(Nethack* env) {
         // produced, in O(n) instead of O(K n).
         memset(mp, 0, NETHACK_V3_K * NETHACK_V3_MONF);
         unsigned char mn_d[256]; short mn_order[256]; int mn_cnt[82];
-#ifdef __AVX2__
-        uint16_t mn_xy[256]; // offset bytes, kept when the hero is in the map (they fit a byte there)
-        if (hero_cell >= 0) nh_cell_dist(mon_cell, nmon, (int)hx, (int)hy, mn_d, mn_xy); // every d < 80
-        else
-#endif
         for (int i = 0; i < nmon; i++) {
             int dx = mon_cell[i] % NH_COLS - (int)hx, dy = mon_cell[i] / NH_COLS - (int)hy;
             int d = abs(dx) > abs(dy) ? abs(dx) : abs(dy);
@@ -1254,10 +928,6 @@ static void nethack_pack_obs(Nethack* env) {
             int best = mn_order[k];
             int cell = mon_cell[best], g = env->glyphs[cell];
             uint64_t xy;
-#ifdef __AVX2__
-            if (hero_cell >= 0) xy = mn_xy[best];
-            else
-#endif
             xy = (uint8_t)(cell % NH_COLS - (int)hx) | (uint64_t)(uint8_t)(cell / NH_COLS - (int)hy) << 8;
             int det = g >= NETHACK_GLYPH_DET_OFF;
             int pet = g >= NETHACK_GLYPH_PET_OFF && g < NETHACK_GLYPH_DET_OFF;
@@ -1276,11 +946,6 @@ static void nethack_pack_obs(Nethack* env) {
         unsigned char* ip = ((obs_t*)env->agents[0].observations) + NETHACK_OFF_TOKI;
         memset(ip, 0, NETHACK_V3_K * NETHACK_V3_ITEMF);
         unsigned char it_d[256]; short it_order[256]; int it_cnt[257]; int dmax = 0;
-#ifdef __AVX2__
-        uint16_t it_xy[256];
-        if (hero_cell >= 0) nh_cell_dist(it_cell, nit, (int)hx, (int)hy, it_d, it_xy); // dmax < 80 (counted as 0)
-        else
-#endif
         for (int i = 0; i < nit; i++) {
             int dx = it_cell[i] % NH_COLS - (int)hx, dy = it_cell[i] / NH_COLS - (int)hy;
             int d = abs(dx) > abs(dy) ? abs(dx) : abs(dy);
@@ -1299,16 +964,6 @@ static void nethack_pack_obs(Nethack* env) {
             for (int i = 0; i < nit; i++) it_order[it_cnt[it_d[i]]++] = (short)i;
             nord = nit;
         }
-#ifdef __AVX2__
-        if (hero_cell >= 0) { // ordered (nord == nit); the hero's own cell is the one at distance 0, so only the first can be it
-            for (int k = 0; k < NETHACK_V3_K && k < nit; k++) {
-                int best = it_order[k], row = nethack_item_row(env, it_cell[best], env->obj_mem[it_cell[best]]);
-                uint64_t e = (uint64_t)(uint16_t)row | (uint64_t)it_xy[best] << 16 | (uint64_t)(row >= 454 && row < 835) << 41;
-                memcpy(ip + k * NETHACK_V3_ITEMF, &e, 8);
-            }
-            if (nit && it_d[it_order[0]] == 0) ip[5] |= 1; // flag bit 40
-        } else
-#endif
         for (int k = 0; k < NETHACK_V3_K && k < nit; k++) {
             int best = -1;
             if (nord) best = it_order[k];
@@ -1333,29 +988,9 @@ static void nethack_pack_obs(Nethack* env) {
     }
     // topline
     unsigned char* mv = ((obs_t*)env->agents[0].observations) + NETHACK_OFF_MSG;
-#ifdef __AVX2__
-    { // the first 128 bytes kept before the first NUL and zeroed from it: byte j kept iff j - 128 < len - 128 (signed bytes)
-        static_assert(NETHACK_MSG_LEN == 128 && NLE_MESSAGE_SIZE >= NETHACK_MSG_LEN, "four topline vectors");
-        const __m256i z = _mm256_setzero_si256();
-        __m256i a0 = _mm256_loadu_si256((const __m256i*)env->message), a1 = _mm256_loadu_si256((const __m256i*)(env->message + 32));
-        __m256i a2 = _mm256_loadu_si256((const __m256i*)(env->message + 64)), a3 = _mm256_loadu_si256((const __m256i*)(env->message + 96));
-        uint64_t z0 = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(a0, z)) | (uint64_t)(uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(a1, z)) << 32;
-        uint64_t z1 = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(a2, z)) | (uint64_t)(uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(a3, z)) << 32;
-        int mlen = z0 ? __builtin_ctzll(z0) : z1 ? 64 + __builtin_ctzll(z1) : NETHACK_MSG_LEN;
-        const __m256i lim = _mm256_set1_epi8((char)(mlen - 128)), io = _mm256_setr_epi8(-128, -127, -126, -125, -124, -123, -122, -121,
-            -120, -119, -118, -117, -116, -115, -114, -113, -112, -111, -110, -109, -108, -107, -106, -105, -104, -103, -102, -101, -100, -99, -98, -97);
-        const __m256i s32 = _mm256_set1_epi8(32);
-        __m256i i1 = _mm256_add_epi8(io, s32), i2 = _mm256_add_epi8(i1, s32), i3 = _mm256_add_epi8(i2, s32);
-        _mm256_storeu_si256((__m256i*)mv, _mm256_and_si256(a0, _mm256_cmpgt_epi8(lim, io)));
-        _mm256_storeu_si256((__m256i*)(mv + 32), _mm256_and_si256(a1, _mm256_cmpgt_epi8(lim, i1)));
-        _mm256_storeu_si256((__m256i*)(mv + 64), _mm256_and_si256(a2, _mm256_cmpgt_epi8(lim, i2)));
-        _mm256_storeu_si256((__m256i*)(mv + 96), _mm256_and_si256(a3, _mm256_cmpgt_epi8(lim, i3)));
-    }
-#else
     size_t mlen = strnlen((const char*)env->message, NETHACK_MSG_LEN);
     memcpy(mv, env->message, mlen);
     if (mlen < (size_t)NETHACK_MSG_LEN) memset(mv + mlen, 0, NETHACK_MSG_LEN - mlen);
-#endif
 
     if (env->action_mask != NULL) nethack_compute_mask(env, mon_cell, nmon, price, price_eng);
 }

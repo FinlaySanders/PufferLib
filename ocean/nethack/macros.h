@@ -54,34 +54,9 @@ static int nethack_msg_is_prompt(const Nethack* env) {
 
 // a topline needle: a 2..31-byte literal as a 32-byte zero-padded array (one vector load; the padding ends it)
 #define NH_ND(s) (__extension__({ static_assert(sizeof(s) >= 3 && sizeof(s) <= 32, "a needle of 2..31 bytes");          \
-                                  static const char nh_nd_[32] __attribute__((aligned(32))) = s; nh_nd_; }))
+                                  static const char nh_nd_[32] = s; nh_nd_; }))
 // strstr on the topline (NUL-terminated, or all NLE_MESSAGE_SIZE bytes) for a padded needle nd of len bytes: the first and last
 // bytes compared at 32 start positions a step, a candidate confirmed by one vector compare of its len bytes
-#ifdef __AVX2__
-static int nethack_msg_has(const Nethack* env, const char* nd, size_t len) {
-    static_assert(offsetof(Nethack, message) + NLE_MESSAGE_SIZE + 64 <= sizeof(Nethack), "shifted topline loads stay in Env");
-    const unsigned char* m = env->message;
-    const __m256i nv = _mm256_load_si256((const __m256i*)nd), z = _mm256_setzero_si256();
-    const __m256i f = _mm256_broadcastb_epi8(_mm256_castsi256_si128(nv)), l = _mm256_set1_epi8(nd[len - 1]);
-    const uint32_t need = (1u << len) - 1u; // len < 32
-    for (size_t i = 0; i < NLE_MESSAGE_SIZE; i += 32) {
-        __m256i a = _mm256_loadu_si256((const __m256i*)(m + i)), b = _mm256_loadu_si256((const __m256i*)(m + i + len - 1));
-        uint32_t zm = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(a, z));
-        size_t end = zm ? i + (size_t)__builtin_ctz(zm) : NLE_MESSAGE_SIZE; // the topline ends here or later
-        for (uint32_t c = (uint32_t)_mm256_movemask_epi8(_mm256_and_si256(_mm256_cmpeq_epi8(a, f), _mm256_cmpeq_epi8(b, l))); c; c &= c - 1) {
-            size_t p = i + (size_t)__builtin_ctz(c);
-            if (p + len > end) break;
-            const uint32_t eq = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i*)(m + p)), nv));
-            if (!(~eq & need)) return 1;
-        }
-        if (zm) return 0;
-    }
-    return 0;
-}
-static inline size_t nh_nd_len(const char* nd) {
-    return (size_t)__builtin_ctz((uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_load_si256((const __m256i*)nd), _mm256_setzero_si256())));
-}
-#else
 static int nethack_msg_has(const Nethack* env, const char* nd, size_t len) {
     (void)len;
     if (memchr(env->message, 0, NLE_MESSAGE_SIZE)) return strstr((const char*) env->message, nd) != NULL;
@@ -91,7 +66,6 @@ static int nethack_msg_has(const Nethack* env, const char* nd, size_t len) {
     return strstr(buf, nd) != NULL;
 }
 static inline size_t nh_nd_len(const char* nd) { return strlen(nd); }
-#endif
 #define nethack_msg_contains(env, needle) nethack_msg_has((env), NH_ND(needle), sizeof(needle) - 1)
 
 // what the agent learns from messages, as a player would: the engrave-test tells while one is in progress (stock
