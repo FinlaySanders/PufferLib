@@ -234,6 +234,8 @@ static void nethack_init_settings(Nethack* env) {
              nethack_rc_path(nethack_options_override ? nethack_options_override
                  : nethack_want_chars ? NETHACK_DEFAULT_OPTIONS : NETHACK_TRAIN_DEFAULT_OPTIONS));
     env->settings.fix_moon_phase = true; // moon phase from seed
+    const char* ver = getenv("NETHACK_VERSION"); // 367: NetHack 3.6.7 as NLE 1.3.0 plays it (default 3.6.6)
+    env->settings.version = ver && !strcmp(ver, "367") ? 367 : 0;
     const char* skip_logs = getenv("NLE_SKIP_GAMELOGS"); // nothing reads the log files unless asked for (recorders)
     env->settings.skip_gamelogs = skip_logs ? (*skip_logs && *skip_logs != '0') : (!nethack_options_override && !nethack_want_chars);
 }
@@ -1781,8 +1783,12 @@ void puf_step(Nethack* env) {
     nethack_od_begin(env);
     nethack_inv_state_rebind(env);
     if (env->pending_reset) {
+        // the actions were picked on the frame before this reset: return the new game's first frame instead of playing them
         env->pending_reset = 0;
         nethack_do_reset(env);
+        env->agents[0].rewards[0] = 0.0f;
+        env->agents[0].terminals[0] = 1.0f; // as an eager reset: the recurrent state from the stale frame is zeroed
+        return;
     }
 
     int verb = (int)env->agents[0].actions[0];

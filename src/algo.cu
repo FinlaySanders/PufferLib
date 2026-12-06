@@ -2,7 +2,6 @@
 #include <string>
 #include <mutex>
 #include <cublasLt.h>
-#include "entity_fused.cuh"
 thread_local cublasLtHandle_t g_nh_epilogue_handle = NULL;
 // PufferNet model API + architecture
 // Writing custom nets in 4.0+ requires a fair bit of code because you are
@@ -124,7 +123,6 @@ static cublasHandle_t cublas_handle(cudaStream_t stream) {
 }
 
 void cublas_init_handle() {
-    entity_fused_init();
     if (getenv("NH_FUSED_BR") && atoi(getenv("NH_FUSED_BR")) && !g_nh_epilogue_handle)
         assert(cublasLtCreate(&g_nh_epilogue_handle) == CUBLAS_STATUS_SUCCESS);
     // Evaluation creates another trainer on this thread with new streams.

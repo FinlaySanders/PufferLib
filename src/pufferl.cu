@@ -249,7 +249,9 @@ struct Allocator {
     void* mem;
     long total_elems;
     long total_bytes;
+    int align; // tensor start alignment in bytes, 16 if 0; activation pools use 256 (params keep the packed checkpoint layout)
 };
+static inline long alloc_round(const Allocator* a, long off) { long al = a->align ? a->align : 16; return (off + al - 1) / al * al; }
 
 void _alloc_register(Allocator* alloc,
         void** data_ptr, long* shape, int elem_size) {
@@ -258,7 +260,7 @@ void _alloc_register(Allocator* alloc,
     alloc->regs[alloc->num_regs++] = {data_ptr, shape, elem_size};
     long n = numel(shape);
     alloc->total_elems += n;
-    alloc->total_bytes = (alloc->total_bytes + 15) & ~15;
+    alloc->total_bytes = alloc_round(alloc, alloc->total_bytes);
     alloc->total_bytes += n * elem_size;
 }
 void alloc_register(Allocator* a, Prec* t) {
@@ -283,7 +285,7 @@ static int alloc_param_shift(Allocator* alloc, const char* name) {
     for (int d = 0; d < 64; d += 16) {
         long off = 0, aligned = 0;
         for (int i = 0; i < alloc->num_regs; i++) {
-            off = (off + 15) & ~15; long b = numel(alloc->regs[i].shape) * alloc->regs[i].elem_size;
+            off = alloc_round(alloc, off); long b = numel(alloc->regs[i].shape) * alloc->regs[i].elem_size;
             if (ndim(alloc->regs[i].shape) >= 2 && b >= 65536) { if (d == 0) total += b; if ((d + off) % 64 == 0) aligned += b; }
             off += b;
         }
@@ -300,7 +302,7 @@ void alloc_create(Allocator* alloc, int shift = 0) {
     cudaMemset(alloc->mem, 0, alloc->total_bytes);
     long offset = 0;
     for (int i = 0; i < alloc->num_regs; i++) {
-        offset = (offset + 15) & ~15;
+        offset = alloc_round(alloc, offset);
         *alloc->regs[i].data_ptr = (char*)alloc->mem + offset;
         offset += numel(alloc->regs[i].shape) * alloc->regs[i].elem_size;
     }
@@ -1130,8 +1132,8 @@ __global__ void sched_pre_kernel(Prec st, Prec full_state, Prec init_states, Flo
     }
 }
 __global__ void sched_post_kernel(Prec full_state, Prec st, curandStatePhilox4_32_10_t* rng_dst, const curandStatePhilox4_32_10_t* rng_src,
-        StepRecord dst, StepRecord src, const int* idx, const int* tt, int R, int B, int Op, int Mp, int Ap, int Hh, int amaj, int part = 0) {
-    int L = st.shape[0], H = st.shape[2], A = (int)full_state.shape[1]; long nstate = part == 1 ? 0 : (long)L * R * H;
+        StepRecord dst, StepRecord src, const int* idx, const int* tt, int R, int B, int Op, int Mp, int Ap, int Hh, int amaj) {
+    int L = st.shape[0], H = st.shape[2], A = (int)full_state.shape[1]; long nstate = (long)L * R * H;
     int maxp = max(Op, max(Mp, Ap)); long nrec = (long)R * maxp; long total = nstate > nrec ? nstate : nrec;
     for (long i = blockIdx.x * (long)blockDim.x + threadIdx.x; i < total; i += (long)gridDim.x * blockDim.x) {
         if (i < nstate) { int h = i % H, r = (i / H) % R, layer = i / ((long)R * H); int a = idx[r];
@@ -1141,8 +1143,8 @@ __global__ void sched_post_kernel(Prec full_state, Prec st, curandStatePhilox4_3
                 if (e < Op) dst.obs[row * Op + e] = src.obs[(long)r * Op + e];
                 if (e < Mp) dst.mask[row * Mp + e] = src.mask[(long)r * Mp + e];
                 if (e < Ap) dst.actions[row * Ap + e] = src.actions[(long)r * Ap + e];
-                if (e == 0 && part != 1) { dst.lp[row] = src.lp[r]; dst.val[row] = src.val[r]; dst.rew[row] = src.rew[r]; dst.term[row] = src.term[r]; } } }
-        if (i < R && part != 1) { int a = idx[i]; if (a >= 0) rng_dst[a] = rng_src[i]; }
+                if (e == 0) { dst.lp[row] = src.lp[r]; dst.val[row] = src.val[r]; dst.rew[row] = src.rew[r]; dst.term[row] = src.term[r]; } } }
+        if (i < R) { int a = idx[i]; if (a >= 0) rng_dst[a] = rng_src[i]; }
     }
 }
 static int g_sched_fold = -1; static const char* g_sched_dump = getenv("PUF_SCHED_DUMP");
@@ -1224,36 +1226,16 @@ static void sched_forward_body(PuffeRL* p, int s, cudaStream_t stream) {
         return;
     }
     if (g_sched_fold) {
-#ifdef PUFFER_NETHACK
-        cudaStream_t pre_st = nh_pre_branch_begin(stream);
-#else
-        cudaStream_t pre_st = stream;
-#endif
-        sched_pre_kernel<<<infer_grid(grid_size(state_n)), BLOCK_SIZE, 0, pre_st>>>(*st, p->sched_state, p->rollouts.initial_states, p->env.terminals,
+        sched_pre_kernel<<<infer_grid(grid_size(state_n)), BLOCK_SIZE, 0, stream>>>(*st, p->sched_state, p->rollouts.initial_states, p->env.terminals,
             p->rng_states[s], p->sched_rng, vec->d_idx[s], vec->d_tt[s], R, start, H);
-#ifdef PUFFER_NETHACK
-        nh_pre_branch_end(stream, pre_st);
-#endif
-        /* PUF_SCHED_POST_SPLIT: the obs/mask record copy needs only the inputs, so it runs on the pre-branch stream beside the forward;
-           the post kernel after the sampler keeps state, rng, actions, logprobs, values */
-        static int post_split = getenv("PUF_SCHED_POST_SPLIT") ? atoi(getenv("PUF_SCHED_POST_SPLIT")) : 0;
-        thread_local cudaEvent_t post_ev = NULL; bool split_on = post_split && pre_st != stream;
-        if (split_on) {
-            if (!post_ev) assert(cudaEventCreateWithFlags(&post_ev, cudaEventDisableTiming) == cudaSuccess);
-            long nrec1 = (long)R * max(Op, Mp);
-            sched_post_kernel<<<infer_grid(grid_size(nrec1)), BLOCK_SIZE, 0, pre_st>>>(p->sched_state, *st, p->sched_rng, p->rng_states[s], dst, src,
-                vec->d_idx[s], vec->d_tt[s], R, p->hypers.total_agents, Op, Mp, 0, p->hypers.horizon, puf_roll_amaj(), 1);
-            assert(cudaEventRecord(post_ev, pre_st) == cudaSuccess);
-        }
         g_row_valid = vec->d_idx[s]; g_row_valid_rows = R; pufferl_forward_step(p, s, 0, stream); g_row_valid = NULL;
         if (g_early_act > 0) {
             assert(cudaMemcpyAsync(vec->st_act[s], p->env.actions.data + (size_t)start * NUM_ATNS, (size_t)R * NUM_ATNS * sizeof(float), cudaMemcpyDeviceToHost, stream) == cudaSuccess);
             assert(cudaEventRecordWithFlags(g_act_ev[s], stream, cudaEventRecordExternal) == cudaSuccess);
         }
-        long npost = split_on ? max((long)state_n, (long)R * max(Ap, 1)) : max((long)state_n, (long)R * max(Op, max(Mp, Ap)));
+        long npost = max((long)state_n, (long)R * max(Op, max(Mp, Ap)));
         sched_post_kernel<<<infer_grid(grid_size(npost)), BLOCK_SIZE, 0, stream>>>(p->sched_state, *st, p->sched_rng, p->rng_states[s], dst, src,
-            vec->d_idx[s], vec->d_tt[s], R, p->hypers.total_agents, split_on ? 0 : Op, split_on ? 0 : Mp, Ap, p->hypers.horizon, puf_roll_amaj(), split_on ? 2 : 0);
-        if (split_on) assert(cudaStreamWaitEvent(stream, post_ev, 0) == cudaSuccess);
+            vec->d_idx[s], vec->d_tt[s], R, p->hypers.total_agents, Op, Mp, Ap, p->hypers.horizon, puf_roll_amaj());
         return;
     }
     sched_gather_state<<<grid_size(state_n), BLOCK_SIZE, 0, stream>>>(*st, p->sched_state, vec->d_idx[s], R, 0);
@@ -1348,10 +1330,9 @@ __global__ void minv_restore_kernel(Prec full, curandStatePhilox4_32_10_t* rng, 
 struct MinvBuf { const char* name; Prec t; };
 static int minv_collect(Activations* a, MinvBuf* out) {
     NethackEncoderActivations* e = (NethackEncoderActivations*)a->encoder; MinGRUActivations* g = (MinGRUActivations*)a->network; NethackDecoderActivations* d = (NethackDecoderActivations*)a->decoder;
-    MinvBuf list[] = {{"x_local", e->x_local}, {"e_eff", e->e_eff}, {"terr_h", e->terr_h}, {"loc_h1", e->loc_h1}, {"loc_out", e->loc_out}, {"glb_out", e->glb_out}, {"inv_sfeat", e->inv_sfeat},
-        {"inv_out", e->inv_out}, {"mh1", e->mh1}, {"mvv", e->mvv}, {"mrp", e->mrp}, {"mh1m", e->mh1m}, {"mvm", e->mvm}, {"irp", e->irp}, {"mh1i", e->mh1i}, {"mvi", e->mvi}, {"spk_keys", e->spk_keys},
-        {"sph1", e->sph1}, {"spv", e->spv}, {"bl_feats", e->bl_feats}, {"bl_out", e->bl_out}, {"msg_out", e->msg_out}, {"concat", e->concat}, {"enc_out", e->out}, {"gru_out", g->out}, {"gru_next", g->next_state},
-        {"dec_tmp", d->tmp}, {"dec_q", d->q}, {"dec_kmat", d->kmat}, {"dec_qn", d->qn}, {"dec_slot", d->slot_logits}, {"dec_out", d->out}};
+    MinvBuf list[] = {{"x_local", e->x_local}, {"e_eff", e->e_eff}, {"terr_h", e->terr_h}, {"loc_h1", e->loc_h1}, {"loc_out", e->loc_out}, {"glb_out", e->glb_out},
+        {"inv_out", e->inv_out}, {"spk_keys", e->spk_keys}, {"bl_feats", e->bl_feats}, {"bl_out", e->bl_out}, {"concat", e->concat}, {"enc_out", e->out}, {"gru_out", g->out},
+        {"gru_next", g->next_state}, {"dec_lq", d->lq}, {"dec_qn", d->qn}, {"dec_slot", d->slot_logits}, {"dec_out", d->out}};
     int n = sizeof list / sizeof list[0]; for (int i = 0; i < n; i++) out[i] = list[i]; return n;
 }
 static long minv_cmp(const void* f, const void* b, size_t bytes, size_t* first) {
@@ -1401,14 +1382,11 @@ static void* sched_slot_main(void* arg) {
     cudaStream_t stream = p->streams[s]; cublas_init_stream(stream);
 #ifdef PUFFER_NETHACK
     nh_thread_no_splitk = getenv("NH_NO_SPLITK") && atoi(getenv("NH_NO_SPLITK"));
-    nh_branch_streams_init(stream);
+    nethack_streams_init();
 #endif
     if (green_wide()) { /* wide twin of this slot's stream: same priority, all SMs */
         int pri = 0; assert(cudaStreamGetPriority(stream, &pri) == cudaSuccess);
         assert(cudaStreamCreateWithPriority(&g_wide_stream[s], cudaStreamNonBlocking, pri) == cudaSuccess); cublas_init_stream(g_wide_stream[s]);
-#ifdef PUFFER_NETHACK
-        nh_br_plain = 1; nh_branch_streams_init(g_wide_stream[s]); nh_br_plain = 0;
-#endif
     }
     cudaEvent_t pf_ev; cudaEventCreateWithFlags(&pf_ev, cudaEventDisableTiming);
     bool dup_h2d = getenv("PUF_SCHED_DUP_H2D") && atoi(getenv("PUF_SCHED_DUP_H2D")); obs_t* dup_obs = NULL; unsigned char* dup_mask = NULL;
@@ -1441,7 +1419,7 @@ static void* sched_slot_main(void* arg) {
         for (char* tok = strtok(buf, ","); tok && nbk < NBK_MAX; tok = strtok(NULL, ",")) { int b = atoi(tok); if (b > 0 && b < R && (nbk == 0 || b > bk[nbk - 1])) bk[nbk++] = b; }
         Policy* pol = &p->policies[0]; int L = (int)pol->buffer_states[s].shape[0], hh = (int)pol->buffer_states[s].shape[2];
         for (int i = 0; i < nbk; i++) {
-            Allocator al; memset(&al, 0, sizeof al);
+            Allocator al; memset(&al, 0, sizeof al); al.align = 256;
             bacts[i] = arch_reg_rollout(&pol->arch, pol->weights, &al, bk[i]);
             bstate[i] = {.shape = {L, bk[i], hh}}; alloc_register(&al, &bstate[i]);
             alloc_create(&al); bgraph[i] = NULL;
@@ -3337,7 +3315,7 @@ void train_impl(PuffeRL* pufferl, RolloutBuf* src_arg) {
     if (first) {
         double t_cap = wall_clock();
 #ifdef PUFFER_NETHACK
-        nh_train_branch_init(train_stream);
+        nethack_streams_init();
 #endif
         assert(cudaStreamBeginCapture(
             train_stream, cudaStreamCaptureModeThreadLocal)
@@ -3685,6 +3663,7 @@ PuffeRL* create_pufferl(Ini* ini, TrainContext* ctx) {
     cublas_init_stream(pufferl->train_stream);
     Allocator* acts = &pufferl->activ_alloc;
     Allocator* grads = &pufferl->grads_alloc;
+    acts->align = 256;
 
     // All policies: policies[0] trainable, rest historical/frozen (rollout-only).
     int hist_hidden = dict_get(&vec_kwargs, "hist_policy_hidden_size");
@@ -3706,6 +3685,7 @@ PuffeRL* create_pufferl(Ini* ini, TrainContext* ctx) {
             decoder_output_size, is_continuous, hypers.horizon);
         pol->weights = weights_create(&pol->arch, &pol->params_alloc);
         Allocator* aalloc = pol->frozen ? &pol->activ_alloc : acts;
+        aalloc->align = 256;
         pol->buf_acts = (Activations*)calloc(
             1, num_buffers * sizeof(Activations));
         pol->buffer_states = (Prec*)calloc(1, num_buffers * sizeof(Prec));
@@ -3778,7 +3758,7 @@ PuffeRL* create_pufferl(Ini* ini, TrainContext* ctx) {
             Allocator* wa = &pufferl->weight_alloc; long off = 0, maxb = 0;
             char* base = (char*)(((uintptr_t)wa->mem + 255) & ~(uintptr_t)255);
             for (int i = 0; i < wa->num_regs; i++) {
-                off = (off + 15) & ~15; long b = numel(wa->regs[i].shape) * wa->regs[i].elem_size;
+                off = alloc_round(wa, off); long b = numel(wa->regs[i].shape) * wa->regs[i].elem_size;
                 *wa->regs[i].data_ptr = base + (((uintptr_t)wa->mem + off) & 255);
                 if (b > maxb) maxb = b;
                 off += b;
@@ -5053,13 +5033,6 @@ TrainResult run_train(Ini* ini, TrainContext* ctx) {
             (int)(pufferl->hypers.replay_ratio*pufferl->hypers.total_agents*pufferl->hypers.horizon/pufferl->hypers.minibatch_size));
         nvtxMarkA(age_marker);
         muon_grouped_report(&pufferl->muon, epoch, pufferl->grad.data);
-#ifdef PUFFER_NETHACK
-        nethack_ebf_report(epoch);
-        nethack_pack_report(epoch);
-        nethack_msg_report(epoch);
-        nethack_inv_report(epoch);
-        nethack_nhw_report(epoch);
-#endif
         fprintf(stderr,"PERF_EPOCH epoch=%ld steps=%ld seconds=%.9f mean_turn=%.2f max_turn=%ld over1k=%d over10k=%d depth8=%d envs=%d\n",
             epoch, pufferl->global_step, perf_epoch_seconds,
             (double)perf_turn_sum / pufferl->vec->size, perf_turn_max,

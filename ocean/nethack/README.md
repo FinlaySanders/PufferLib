@@ -3,7 +3,7 @@
 PufferLib environment for NetHack 3.6.6 over
 [PufferHack](https://github.com/FinlaySanders/PufferHack): 26-verb factored
 action space (verb, item slot, direction, spell slot), legality masking,
-decomposed-score reward, custom CUDA encoder/decoder (`ocean/nethack/nethack.cu`).
+decomposed-score reward, custom CUDA encoder and decoder (`ocean/nethack/nethack.cu`).
 
 ## Setup
 

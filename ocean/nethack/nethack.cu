@@ -1,17 +1,198 @@
-#ifdef PUF_BYTE_OBS
-using nh_obs_t=unsigned char;
-__device__ __forceinline__ float nh_obs_float(nh_obs_t v){return (float)v;}
-#else
-using nh_obs_t=precision_t;
-__device__ __forceinline__ float nh_obs_float(nh_obs_t v){return to_float(v);}
+// nethack.cu: the NetHack policy's encoder and decoder, in the style of ocean/minimal/minimal.cu. Included by src/ocean.cu.
+//
+// One glyph embedding feeds every view of the observation: a 9x9 egocentric crop (class table, two layers), terrain
+// counts and landmarks (two layers), blstats features (one layer), a trigram bag over the message, identity tables,
+// and four entity sets (inventory, nearby monsters, nearby items, spells) whose slot reps go through a 16 -> 64 -> 64
+// MLP and pool by sum and max. The concat (1698) projects to the trunk width.
+//
+// forward:  weight tables -> per-row features -> dense MLPs -> one warp per entity owner -> projection
+// backward: the mirror image. Weight grads accumulate in registers over a fixed grid and partials reduce in fixed
+//           order; embedding-indexed grads go through 2^24 fixed point, so every run is bit-deterministic.
+// Training rows whose entity bytes equal the previous row's form a run (cut every 16 rows): the run's first row
+// computes, the others copy its outputs, and the backward sums the run's gradients once.
+#include <vector>
+#include <mutex>
+#include "tile_gemm.h"
+#ifndef PUF_BYTE_OBS
+#error "nethack.cu reads byte observations (-DPUF_BYTE_OBS)"
 #endif
 
-// NetHack CUDA encoder: one shared glyph embedding feeding two views of the
-// full 79x21 map — an egocentric 9x9 crop at per-cell detail (flatten-linear)
-// and a global 5x5-patch view (fused embed+flatten->16->128 max over 16x5 = 80 tokens) — plus
-// the blstats MLP. Included by src/ocean.cu — requires trainer kernels/models.
-// Bit-deterministic backward: scatter/bias sums via fixed-point integer
-// atomics; GEMMs through the shared puf_mm cublas path.
+// ---- observation layout (written by ocean/nethack/netlib.h) and model widths ----
+
+static constexpr int NH_MAPW = 79, NH_MAPH = 21, NH_MGRID = NH_MAPW * NH_MAPH;
+static constexpr int NH_GLYPH_VOCAB = 5977;             // MAX_GLYPH + 1 (NetHack 3.6.6)
+static constexpr int NH_PAD_GLYPH = NH_GLYPH_VOCAB - 1;  // NO_GLYPH: empty slots, off-map cells
+static constexpr int NH_BODY_OFF = 1144, NH_OBJ_LO = 1906;
+static constexpr int NH_ACTIONS = 26, NH_OCLASSES = 18, NH_SPELL_SLOTS = 8, NH_INV = 55;
+static constexpr int NH_BL_RAW = 27, NH_ST_RAW = 8, NH_MSG_LEN = 128, NH_V3K = NETHACK_V3_K;
+static constexpr int NH_BL_HP = 10, NH_BL_ENE = 14, NH_BL_HUNGER = 21, NH_BL_DNUM = 23, NH_BL_CONDITION = 25;
+static constexpr int NH_EXTRA_SHOP = 2 + NH_OCLASSES;                                   // extra ints: shop pair
+static constexpr int NH_EX_ROLEOH = 2 + NH_OCLASSES + 2 + 1 + 4 * NH_SPELL_SLOTS + 2;   // role, race, gender one-hots
+static constexpr int NH_EX_INTRINS = NH_EX_ROLEOH + 20;                                 // intrinsic bits
+static constexpr int NH_BL_OFF = NETHACK_OFF_BLSTATS, NH_INV_OFF = NETHACK_OFF_INV, NH_INVST_OFF = NETHACK_OFF_INVST;
+static constexpr int NH_INVTRUE_OFF = NETHACK_OFF_INVTRUE, NH_MSG_OFF = NETHACK_OFF_MSG;
+static constexpr int NH_TOKM_OFF = NETHACK_OFF_TOKM, NH_TOKI_OFF = NETHACK_OFF_TOKI, NH_OBS_SIZE = NETHACK_OBS_SIZE;
+static_assert(NH_INV_OFF == 3738 && NH_MSG_OFF == 4398 && NH_TOKI_OFF == 4654 && NH_OBS_SIZE == 4782 && NH_V3K == 16, "obs layout");
+static_assert(NETHACK_INV_SLOTS == NH_INV && NLE_INV_STATE_FIELDS == NH_ST_RAW && NETHACK_MSG_LEN == NH_MSG_LEN, "obs layout");
+
+static constexpr int NH_EMBED_DIM = 32;
+static constexpr int NH_CROP = 9, NH_CHALF = 4, NH_CGRID = NH_CROP * NH_CROP;
+static constexpr int NH_LOCC_DIM = 8, NH_LOCC_CLASSES = 9;        // wall floor door hazard mon item stone other offmap
+static constexpr int NH_LOC_IN = NH_CGRID * NH_LOCC_DIM, NH_LOC_H1 = 256, NH_LOC_HID = 256;
+static constexpr int NH_TERRF = 12 * 4 + 8 * 4 * 17, NH_TERR_H1 = 256, NH_GLB_HID = 128; // landmarks, sector/band counts
+static constexpr int NH_F_HUNGER = 25, NH_F_COND = NH_F_HUNGER + 7, NH_F_PREV = NH_F_COND + 13; // blstats features
+static constexpr int NH_F_INV = NH_F_PREV + NH_ACTIONS, NH_F_FRAC = NH_F_INV + NH_OCLASSES, NH_F_DNUM = NH_F_FRAC + 2;
+static constexpr int NH_F_ENGR = NH_F_DNUM + 8, NH_F_SHOP = NH_F_ENGR + 2, NH_F_SPELL = NH_F_SHOP + 2;
+static constexpr int NH_F_WEIGHT = NH_F_SPELL + 1, NH_F_ROLE = NH_F_WEIGHT + 2, NH_F_INTRINS = NH_F_ROLE + 20;
+static constexpr int NH_BL_FEAT = NH_F_INTRINS + 8, NH_BL_HID = 64;
+static constexpr int NH_INV_HID = 16, NH_INV_FLAT = NH_INV * NH_INV_HID; // slot rep width = the decoder's key width
+static constexpr int NH_SFEAT = 24, NH_MV = 64, NH_LAB_IN = 48;         // slot state features, MLP width, token rep inputs
+static constexpr int NH_MSG_VOCAB = 1024, NH_MSG_LOG2V = 10, NH_MSG_HID = 256;
+static constexpr int NH_SPKEY = NH_INV_HID, NH_SPIN = NH_EMBED_DIM + 4, NH_SPM = 64;
+static constexpr int NH_IDE_ROLE = 16, NH_IDE_RACE = 8, NH_IDE_GEND = 8, NH_IDE_ALGN = 8;
+static constexpr int NH_IDE_DIM = NH_IDE_ROLE + NH_IDE_RACE + NH_IDE_GEND + NH_IDE_ALGN;
+// concat: local | terrain | blstats hidden | blstats features | message | spells (sum, max, 4 doorstep) | identity |
+// inventory (sum, max, pass-through panel 256) | monsters (sum, max, token-0) | items (sum, max, token-0, underfoot)
+static constexpr int NH_MSG_CONCAT_OFF = NH_LOC_HID + NH_GLB_HID + NH_BL_HID + NH_BL_FEAT;
+static constexpr int NH_SPELL_CONCAT_OFF = NH_MSG_CONCAT_OFF + NH_MSG_HID;
+static constexpr int NH_IDE_CONCAT_OFF = NH_SPELL_CONCAT_OFF + 2 * NH_SPM + 4;
+static constexpr int NH_MINV_OFF = NH_IDE_CONCAT_OFF + NH_IDE_DIM;
+static constexpr int NH_MLM_OFF = NH_MINV_OFF + 2 * NH_MV + 256;
+static constexpr int NH_MLI_OFF = NH_MLM_OFF + 2 * NH_MV + NH_INV_HID;
+static constexpr int NH_CONCAT = NH_MLI_OFF + 2 * NH_MV + 2 * NH_INV_HID;
+static_assert(NH_MSG_CONCAT_OFF == 582 && NH_MINV_OFF == 1010 && NH_MLI_OFF == 1538 && NH_CONCAT == 1698, "concat layout");
+
+// ---- lookup tables ----
+
+// E_eff = E + K[kind(g)] + S[sub(g)]: kind and sub (one row per monster species across its forms) from display.h
+#define NH_GM_QUAL static __device__ const
+#include "glyph_map.h"
+#undef NH_GM_QUAL
+static_assert(NH_GM_VOCAB == NH_GLYPH_VOCAB, "glyph map vocab");
+static constexpr int NH_NKIND = NH_GM_NKIND, NH_NSUB = NH_GM_NSUB;
+// armor category per otyp (ARM_SUIT 0 .. ARM_SHIRT 6, -1 not armor), device copy of nh_obj_armcat in netlib.h
+static __device__ const signed char nh_obj_armcat_dev[NH_NUM_OBJECTS] = {
+  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,2,2,2,2,2,2,2,2,2,
+  2,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+  0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,6,6,5,5,5,
+  5,5,5,5,5,5,5,5,5,1,1,1,1,1,1,1,3,3,3,3,
+  4,4,4,4,4,4,4,4,4,4,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+};
+
+// Per-blstat normalization: log1p fields get log1p(max(v,0))*scale, the rest
+// v*scale. Hunger (21) and condition (25) are expanded, not scaled.
+__constant__ float NH_BL_SCALE[NH_BL_RAW] = {
+    1.f/79, 1.f/21, // x, y
+    1.f/25, 1.f/125, 1.f/25, 1.f/25, 1.f/25, 1.f/25, 1.f/25,  // str25 str125 dex con int wis cha
+    0.1f, // score (log)
+    1.f/200, 1.f/200, 1.f/50, // hp, hpmax, depth
+    0.1f, // gold (log)
+    1.f/100, 1.f/100, 1.f/10, 1.f/10, 1.f/30, // ene, enemax, ac, hd, xp level
+    0.1f, 0.1f, // exp points, time (log)
+    0.f, // hunger (expanded)
+    1.f/4, 0.f, 1.f/50, // cap, dnum (one-hot), dlevel
+    0.f, // condition (expanded)
+    1.f, // align
+};
+__constant__ int NH_BL_ISLOG[NH_BL_RAW] = {
+    0,0,0,0,0,0,0,0,0, 1, 0,0,0, 1, 0,0,0,0,0, 1,1, 0, 0,0,0, 0, 0,
+};
+
+// (dx, dy) -> sector * 4 + band, dx in [-78, 78], dy in [-20, 20]; glyph -> local class and terrain class; species -> hazard bits
+static unsigned char* nh_secband_lut_dev = NULL;
+__global__ void nh_secband_init_kernel(unsigned char* lut) {
+    int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= 157 * 41) return;
+    int dy = idx / 157 - 20, dx = idx % 157 - 78;
+    int ady = dy < 0 ? -dy : dy, adx = dx < 0 ? -dx : dx;
+    int cheb = adx > ady ? adx : ady;
+    float a = atan2f((float)dy, (float)dx) + 3.14159265358979f;
+    int sct = ((int)(a / 0.78539816339745f)) & 7;
+    int band = cheb < 3 ? 0 : cheb < 7 ? 1 : cheb < 15 ? 2 : 3;
+    lut[idx] = (unsigned char)(sct * 4 + band);
+}
+static unsigned char* nh_locc_lut_dev = NULL;  // glyph -> 9-class local id
+static unsigned char* nh_terrc_lut_dev = NULL; // glyph -> 17-class terrain id
+static void nh_v5_luts_init(void) {
+    if (nh_locc_lut_dev) return;
+    unsigned char* loc = (unsigned char*)malloc(NH_GLYPH_VOCAB);
+    unsigned char* ter = (unsigned char*)malloc(NH_GLYPH_VOCAB);
+    for (int g = 0; g < NH_GLYPH_VOCAB; g++) {
+        int ci = (g >= 2359 && g < 2359 + 96) ? g - 2359 : -1;
+        unsigned char lc = 7; // other
+        if ((ci >= 1 && ci <= 11) || ci == 17 || ci == 18) lc = 0;      // wall/bars/tree
+        else if (ci >= 19 && ci <= 22) lc = 1;                          // floor/corridor
+        else if (ci >= 12 && ci <= 16) lc = 2;                          // door
+        else if (ci == 32 || ci == 34 || ci == 41
+                 || (ci >= 42 && ci <= 64)) lc = 3;                     // hazard terrain
+        else if (g >= 0 && g < 1144) lc = 4;                            // monster
+        else if ((g >= 1906 && g < 2359) || (g >= 1144 && g < 1525)) lc = 5; // item
+        else if (ci == 0) lc = 6;                                       // unexplored
+        if (g == NH_PAD_GLYPH) lc = 8;                                  // off-map
+        loc[g] = lc;
+        unsigned char tc = 255; // not counted
+        if (ci == 23 || ci == 25) tc = 0;                               // upstairs
+        else if (ci == 24 || ci == 26) tc = 1;                          // downstairs
+        else if (ci == 27) tc = 2;                                      // altar
+        else if (ci == 31) tc = 3;                                      // fountain
+        else if (ci == 30) tc = 4;                                      // sink
+        else if (ci == 29) tc = 5;                                      // throne
+        else if (ci >= 12 && ci <= 14) tc = 6;                          // open door
+        else if (ci == 15 || ci == 16) tc = 7;                          // closed door
+        else if (ci >= 42 && ci <= 64) tc = 8;                          // trap
+        else if (ci == 28) tc = 9;                                      // grave
+        else if (ci >= 1 && ci <= 11) tc = 10;                          // wall
+        else if (ci == 17 || ci == 18) tc = 11;                         // bars/tree
+        else if (ci == 0) tc = 12;                                      // stone
+        else if (ci >= 19 && ci <= 22) tc = 13;                         // floor
+        else if ((g >= 1906 && g < 2359) || (g >= 1144 && g < 1525)) tc = 14; // item
+        else if (g >= 0 && g < 1144) tc = (g % 381 == 267) ? 16 : 15;   // shk / monster
+        ter[g] = tc;
+    }
+    cudaMalloc(&nh_locc_lut_dev, NH_GLYPH_VOCAB);
+    cudaMalloc(&nh_terrc_lut_dev, NH_GLYPH_VOCAB);
+    cudaMalloc(&nh_secband_lut_dev, 157 * 41);
+    nh_secband_init_kernel<<<grid_size(157 * 41), BLOCK_SIZE>>>(nh_secband_lut_dev);
+    cudaMemcpy(nh_locc_lut_dev, loc, NH_GLYPH_VOCAB, cudaMemcpyHostToDevice);
+    cudaMemcpy(nh_terrc_lut_dev, ter, NH_GLYPH_VOCAB, cudaMemcpyHostToDevice);
+    free(loc); free(ter);
+}
+static unsigned char* nh_haz_lut_dev = NULL; // species -> hazard bits
+static void nh_haz_lut_init(void) {
+    if (nh_haz_lut_dev) return;
+    cudaMalloc(&nh_haz_lut_dev, NH_MONS_STATIC_N);
+    cudaMemcpy(nh_haz_lut_dev, NH_MON_HAZ, NH_MONS_STATIC_N, cudaMemcpyHostToDevice);
+}
+
+// message trigrams: lowercased chars hashed into NH_MSG_VOCAB buckets
+__device__ __forceinline__ int nh_msg_lc(int c) {
+    return (c >= 'A' && c <= 'Z') ? c + 32 : c; // lowercase; keep spaces/punct
+}
+__device__ __forceinline__ int nh_msg_hash(int c0, int c1, int c2) {
+    unsigned key = ((unsigned)c0 << 16) | ((unsigned)c1 << 8) | (unsigned)c2;
+    return (int)((key * 2654435761u) >> (32 - NH_MSG_LOG2V)); // top log2V bits
+}
+
+
+// ---- GEMM + bias + relu: a cuBLASLt epilogue plan per shape (the tile GEMM above 512 rows), else GEMM then bias-relu ----
 
 __global__ void nh_bias_relu_kernel(
     precision_t* __restrict__ data, const precision_t* __restrict__ bias, int total, int dim) {
@@ -20,14 +201,6 @@ __global__ void nh_bias_relu_kernel(
     data[idx] = from_float(fmaxf(0.0f, to_float(data[idx]) + to_float(bias[idx % dim])));
 }
 
-__global__ void nh_bias_kernel(
-    precision_t* __restrict__ data, const precision_t* __restrict__ bias, int total, int dim) {
-    int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    if (idx >= total) return;
-    data[idx] = from_float(to_float(data[idx]) + to_float(bias[idx % dim]));
-}
-
-#include <vector>
 struct NhEpiloguePlan {
     int M, N, K;
     cublasLtMatmulDesc_t desc;
@@ -40,7 +213,6 @@ thread_local bool nh_fused_br_active = false;
 thread_local int nh_thread_no_splitk = 0; /* set on inference (slot) threads under NH_NO_SPLITK: every fused plan they create forbids split-K, whatever its M */
 static int nh_fused_br_mode = getenv("NH_FUSED_BR") ? atoi(getenv("NH_FUSED_BR")) : 0;
 
-#include "tile_gemm.h"
 static bool nh_fused_br(Prec* input, Prec* weights, Prec* output, Prec bias, cudaStream_t stream) {
     if (!nh_fused_br_active) return false;
     int M = batch_size(input->shape) * input->shape[ndim(input->shape)-2];
@@ -158,2050 +330,8 @@ static bool nh_fused_br(Prec* input, Prec* weights, Prec* output, Prec bias, cud
         int64_t nn_ = numel((O)->shape); int dd_ = (int)(O)->shape[ndim((O)->shape) - 1]; \
         nh_bias_relu_kernel<<<grid_size(nn_), BLOCK_SIZE, 0, stream>>>((O)->data, (BIAS).data, (int)nn_, dd_); \
     } } while (0)
-// constants
-// Obs layout (must match ocean/nethack/nethack.h):
-//   [0, 2*NH_MGRID)  full 79x21 glyph grid, int16 LE (map memory included)
-//   [2*NH_MGRID, +4*NH_BL_RAW)  blstats, int32 LE (x,y first)
-//   [+4*NH_BL_RAW, +4*NH_EX_RAW)  extra stats, int32 LE: prayer cooldown,
-//                                 previous action, 18 inventory class counts
 
-static constexpr int NH_MAPW = 79, NH_MAPH = 21;
-static constexpr int NH_MGRID = NH_MAPW * NH_MAPH;
-static constexpr int NH_GLYPH_VOCAB = 5977; // MAX_GLYPH + 1 (NetHack 3.6.6)
-static constexpr int NH_PAD_GLYPH = NH_GLYPH_VOCAB - 1; // NO_GLYPH: off-map crop cells
-static constexpr int NH_EMBED_DIM = 32;
-static constexpr int NH_TERRC_DIM = 8; // v3 crop terrain code width (own tiny table)
-static constexpr int NH_RING = 9; // v3 3x3 adjacency ring, full-width monster rows
-static constexpr int NH_CROP = 9, NH_CHALF = 4; // NETHACK_CROP, egocentric
-static constexpr int NH_CGRID = NH_CROP * NH_CROP;
-static constexpr int NH_PW = 5, NH_PH = 5; // patch size (cells)
-static constexpr int NH_PX = 16, NH_PY = 5; // patch grid (ceil 79/5, 21/5)
-static constexpr int NH_TOK = NH_PX * NH_PY; // 80 global tokens
-static constexpr int NH_PCELLS = NH_PW * NH_PH; // cells per patch (off-map -> pad glyph)
-// v5 champion-candidate (ENCODER_V5.md): NH_LAB base + five gated changes,
-// each independently settable for the per-change screen.
-// NH_LOC3: 9-class semantic crop (croplab: danger .998, esc-dir .83;
-// classes ~= depth, both help; width flat 128-512 -> 256)
-static constexpr int NH_LOCC_DIM = 8;
-static constexpr int NH_LOCC_CLASSES = 9; // wall floor door hazard mon item stone other offmap
-// v3 local: terrain field (81x8, own table) + adjacency ring (9x32, T_mon)
-// + underfoot item (32, T_item). Positions share "what", loc_w keeps "where".
-static constexpr int NH_LOC_IN = NH_CGRID * NH_LOCC_DIM;
-static constexpr int NH_LOC_HID = 256;
-// two-layer local branch (crop -> NH_LOC_H1 -> NH_LOC_HID) so bearing
-// at 2-4 tiles has a nonlinearity to be represented in (audit: 0.63 decodable
-// from the single linear+relu, 0.39 in the direction logits). NH_LOC3 forces
-// the two-layer path at hidden 256.
-static constexpr int NH_LOC_H1 = 256; // hidden width; loc_w is (NH_LOC_H1, NH_LOC_IN)
-// NH_TERR: landmark table (12x4) + sector radar (8x4x17) -> MLP (terrain lab)
-static constexpr int NH_TERRF = 12 * 4 + 8 * 4 * 17; // 592 features
-static constexpr int NH_TERR_H1 = 256;
-// Global branch: per patch, embed+flatten (25 cells x 32 dims) + normalized
-// (dx,dy) patch-center offset from the hero -> 16 -> 128, then elementwise
-// MAX over the 80 tokens. The 16-dim bottleneck keeps the fused per-glyph
-// gather table (embed+flatten+first layer, NH_TROW cols) L2-resident, and
-// fusing the max means the (B, 80, 128) token activations never exist in
-// memory. The (dx,dy) slice lives in its own 16x2 weight tensor — same math
-// as concatenating onto the flatten.
-static constexpr int NH_P1 = 16;
-static constexpr int NH_GLB_HID = 128;
-static constexpr int NH_TROW = NH_PCELLS * NH_P1; // fused-table row: per-pos 16-dim
-static constexpr int NH_PAD_PER_SAMPLE = NH_TOK * NH_PCELLS - NH_MGRID;
-static constexpr int NH_HOT_G = 10; // hot-glyph dT smem slots (10x400 int64 = 32KB)
-// typed token streams (supervised-lab locked design, 2026-08). Typed K-nearest token
-// streams (monsters, items; lean NH_TOK_OBS lists env-side) with deep values
-// (2-layer MLP), 8-head attention pools scoring from raw token features, and
-// a rank feature; inventory gets the 8-query attention pool (NH_INV_ATTN);
-// aux mega-spec heads regress ~26 engine-truth targets off the concat
-// (training-time only shaping; targets ride the NH_AUX_OBS extras block and
-// are never featurized). All additive beside the champion branches.
-// component toggles for leave-one-out ablation
-static constexpr int NH_BL_RAW = 27; // NLE_BLSTATS_SIZE
-static constexpr int NH_BL_HUNGER = 21, NH_BL_CONDITION = 25;
-static constexpr int NH_BL_HP = 10, NH_BL_ENE = 14; // hp/hpmax at 10/11, ene/enemax at 14/15
-static constexpr int NH_ACTIONS = 26; // NETHACK_NUM_ACTIONS
-static constexpr int NH_OCLASSES = 18; // MAXOCLASSES
-static constexpr int NH_EXTRA_SHOP = 2 + NH_OCLASSES; // extra[] index of the shop pair
-static constexpr int NH_SPELL_SLOTS = 8; // NETHACK_SPELL_SLOTS
-static constexpr int NH_EX_ROLEOH = 2 + NH_OCLASSES + 2 + 1 + 4 * NH_SPELL_SLOTS + 2;
-static constexpr int NH_EX_RAW = NH_EX_ROLEOH + 13 + 5 + 2
-                               + 1
-; // NETHACK_EXTRA_INTS (+role/race/gender one-hots)
-// blstats feature map (cumulative offsets; each block documented at its
-// kernel branch). hp/ene fracs are the danger ratios the linear bl_w can't
-// synthesize from separate cur/max scalars; dnum is one-hot because dungeon
-// branch is nominal, not ordinal.
-static constexpr int NH_F_HUNGER = 25; // 7-way one-hot
-static constexpr int NH_F_COND = NH_F_HUNGER + 7; // 13 condition bits
-static constexpr int NH_F_PREV = NH_F_COND + 13; // prev-action one-hot
-static constexpr int NH_F_INV = NH_F_PREV + NH_ACTIONS; // inv class counts
-static constexpr int NH_F_FRAC = NH_F_INV + NH_OCLASSES; // hp_frac, ene_frac
-static constexpr int NH_F_DNUM = NH_F_FRAC + 2; // 8-way one-hot
-static constexpr int NH_F_ENGR = NH_F_DNUM + 8; // engraving bits
-static constexpr int NH_F_SHOP = NH_F_ENGR + 2; // in-shop, affordability
-// spell scalar feature: known count only — per-slot content rides the
-// spell-key path (v3 pointer), not the blstats block
-static constexpr int NH_F_SPELL = NH_F_SHOP + 2;
-// encumbrance ratio (softsign around the wall) + carry capacity /1000
-static constexpr int NH_F_WEIGHT = NH_F_SPELL + 1;
-static constexpr int NH_F_ROLE = NH_F_WEIGHT + 2; // 13 role + 5 race + 2 gender
-static constexpr int NH_F_INTRINS = NH_F_ROLE + 20; // 8 intrinsic bits
-// threat block: visible bit, proximity, bearing 8-onehot, adj/near3/vis
-// counts, nearest difficulty, difficulty-vs-xplvl, nearest speed
-static constexpr int NH_F_THREAT = NH_F_INTRINS + 8;
-static constexpr int NH_BL_FEAT = NH_F_THREAT;
-static constexpr int NH_EX_INTRINS = NH_EX_ROLEOH + 20;
-static constexpr int NH_EX_THREAT = NH_EX_INTRINS + 1;
-static constexpr int NH_BL_DNUM = 23;
-static constexpr int NH_BL_HID = 64;
-// Inventory entity branch: 55 slot glyphs, each embed -> shared 32->32
-// linear -> relu. The per-slot vectors are the pointer decoder's keys (slot
-// identity lives there); the trunk only gets the pooled summary below. Fused
-// per-glyph table T_inv = E @ inv1_w^T (5977xNH_INV_HID) rebuilt per forward.
-static constexpr int NH_INV = 55; // NETHACK_INV_SLOTS
-// 16-dim per-slot rep: doubles as the pooled-summary bottleneck AND the
-// decoder pointer key (unified, patch-encoder style). Halves the pool max
-// MACs, the deterministic max-backward atomics, and the max-kernel smem
-// footprint (better occupancy) vs the old 32; also shrinks the decoder.
-static constexpr int NH_INV_HID = 16;
-static constexpr int NH_INV_FLAT = NH_INV * NH_INV_HID;
-// The trunk sees a pooled inventory summary, not the 1760-dim flatten: per
-// slot 32 -> 128 with the elementwise max folded in (patch-encoder trick, the
-// (B,55,128) intermediate never exists). Slot identity for the action heads
-// comes from the pointer decoder's keys (inv_out), not the trunk.
-static constexpr int NH_INV_POOL = 128;
-// Trigram message branch: char-trigram bag over the raw topline. Each trigram
-// hashes into NH_MSG_VOCAB buckets, its NH_MSG_HID-dim embed row summed, then
-// scaled by 1/sqrt(count+1) (normalized bag / EmbeddingBag sum). The summary
-// is concatenated raw (signed, no relu) like the blstats raw features.
-static constexpr int NH_MSG_LEN = 128; // raw topline chars in obs tail
-#ifdef NH_MSG_V4096
-static constexpr int NH_MSG_VOCAB = 4096; // pretrained-code arms (4096x128 tables)
-static constexpr int NH_MSG_LOG2V = 12;
-#else
-static constexpr int NH_MSG_VOCAB = 1024; // champion: ~4.6K distinct trigrams, 1024 buckets tie 4096 (probe + RL n=8)
-static constexpr int NH_MSG_LOG2V = 10; // log2(NH_MSG_VOCAB)
-#endif
-#if defined(NH_MSG128)
-static constexpr int NH_MSG_HID = 128; // pretrained-code arms
-#else
-static constexpr int NH_MSG_HID = 256; // champion: width ladder 32/128/256 pooled n=13, 256 ahead on mean/median/tail
-#endif
-// NH_INV2 drops the max-pool trunk summary (half-dead in production);
-// its slice leaves the concat entirely.
-static constexpr int NH_INVP_DIM = 0;
-static constexpr int NH_MSG_CONCAT_OFF = NH_LOC_HID + NH_GLB_HID + NH_INVP_DIM + NH_BL_HID + NH_BL_FEAT;
-// spell-key path (v3 pointer): per slot, key = spk_w . [e_eff(book glyph) |
-// known, lev/7, fail/100, know/20000]; keys feed the CAST pointer head and a
-// sum-pooled 16-dim trunk summary. Empty slots are exact zeros end to end.
-static constexpr int NH_SPKEY = NH_INV_HID; // 16, shared key width
-static constexpr int NH_SPIN = NH_EMBED_DIM + 4; // 36 key inputs/slot
-// spell entity block (v6): keys r = relu(spk_w x) -> per-slot MLP 16->64->64
-// -> masked sum x0.25 | masked max + 4 exact doorstep scalars [min_fail,
-// max_lev, n/8, min_retention]. Same block as inventory/streams; trunk channel
-// backprops through the keys (dense gradient; the old spk2 raw-key max-pool
-// destroyed identity, AUC .18 vs .97 — this max is over post-depth values).
-static constexpr int NH_SPM = 64;
-static constexpr int NH_SPELL_SLICE = 2 * NH_SPM + 4;
-static constexpr int NH_SPELL_CONCAT_OFF = NH_MSG_CONCAT_OFF + NH_MSG_HID;
-// identity embeddings: explicit role/race/gend/align tables in a direct concat channel
-static constexpr int NH_IDE_ROLE = 16, NH_IDE_RACE = 8;
-static constexpr int NH_IDE_GEND = 8, NH_IDE_ALGN = 8;
-static constexpr int NH_IDE_DIM = NH_IDE_ROLE + NH_IDE_RACE + NH_IDE_GEND + NH_IDE_ALGN;
-static constexpr int NH_IDE_CONCAT_OFF = NH_SPELL_CONCAT_OFF + NH_SPELL_SLICE;
-static constexpr int NH_GMEAN_CONCAT_OFF = NH_IDE_CONCAT_OFF + NH_IDE_DIM;
-static constexpr int NH_TERR_VOCAB = 128; // cmap_index+1; 0 unseen; 127 off-map pad
-static constexpr int NH_ENT_K = 32;
-static constexpr int NH_ENT_F = 6;
-static constexpr int NH_ENT_IN = 40;
-static constexpr int NH_ENT_HID = 32;
-static constexpr int NH_ENT_TAIL = 36;
-// v3 typed-level: glyph ranges, tables, two K-nearest token lists
-static constexpr int NH_NUMMONS = 381, NH_PET_OFF = 381, NH_DET_OFF = 762;
-static constexpr int NH_BODY_OFF = 1144, NH_OBJ_LO = 1906;
-static constexpr int NH_MON_ROWS = 384;   // species+1 (0 = pad/empty)
-static constexpr int NH_ITEM_ROWS = 840;  // objects 1..453, bodies 454..834, 0 = pad
-#ifndef NETHACK_V3_K
-#define NETHACK_V3_K 16
-#endif
-static constexpr int NH_V3K = NETHACK_V3_K;
-static constexpr int NH_V3_MONF = 8, NH_V3_ITEMF = 8;
-static constexpr int NH_V3_IN = 40, NH_V3_HID = 32, NH_V3_TAIL = 36;
-static constexpr int NH_ITBL = NH_GLYPH_VOCAB; // inv/discovery table rows
-__global__ void nh_scale_kernel(precision_t* p, float a, int64_t n) {
-    int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < n) p[i] = from_float(to_float(p[i]) * a);
-}
-static constexpr int NH_AP_DIM = NH_P1 + 2;
-static constexpr int NH_TK_K = 8;
-static constexpr int NH_TK_DIM = NH_P1 + 2; // gated rep + (dx,dy)
-static constexpr int NH_ENT_CONCAT_OFF = NH_GMEAN_CONCAT_OFF;
-static constexpr int NH_IVA_M = 8; // invattn query heads (invattn8)
-static constexpr int NH_IVA_CONCAT_OFF = NH_ENT_CONCAT_OFF;
-// lab stream dims: 16 tokens x 48 inputs (emb 32 + dx dy cheb rank + flags +
-// diff speed), deep values 48 -> 64 -> 64, 8 heads x 8 dims
-static constexpr int NH_LABK = NETHACK_V3_K;
-static constexpr int NH_LAB_IN = 48;
-static constexpr int NH_LAB_HID = 64;
-static constexpr int NH_LAB_HEADS = 8;
-static constexpr int NH_AUXH = 32;   // aux head rows (26 used, %8 pad)
-static constexpr float NH_AUX_COEF = 0.05f;
-static constexpr int NH_LABM_CONCAT_OFF = NH_IVA_CONCAT_OFF + NH_IVA_M * NH_INV_HID;
-static constexpr int NH_LABI_CONCAT_OFF = NH_LABM_CONCAT_OFF + NH_LAB_HID;
-// NH_INV2 tail: hard wield readout (16, parameterless) + sum channel (64)
-static constexpr int NH_WLD_CONCAT_OFF = NH_LABI_CONCAT_OFF + NH_LAB_HID;
-static constexpr int NH_ISUM_DIM = 64;
-static constexpr int NH_ISUM_CONCAT_OFF = NH_WLD_CONCAT_OFF + NH_INV_HID;
-static constexpr int NH_BL_OFF = 2 * NH_MGRID; // blstats offset, obs elements
-static constexpr int NH_INV_OFF = NH_BL_OFF + (NH_BL_RAW + NH_EX_RAW) * 4;
-// obs v4: per-slot identification-gated state, 8 int8 fields per slot
-// [buc, spe(-128=unknown), quan, ero1, ero2, flags, typeknown, rsvd],
-// expanded to NH_SFEAT features feeding the slot MLP beside the embed
-static constexpr int NH_INVST_OFF = NH_INV_OFF + NH_INV * 2;
-static constexpr int NH_ST_RAW = 8; // NLE_INV_STATE_FIELDS
-static constexpr int NH_SFEAT = 24; // buc4 + known+spe + quan + ero2 + flags7 + tk + armcat7
-// discovered-type glyphs: true otyp glyph once dknown && oc_name_known, else pad
-static constexpr int NH_INVTRUE_OFF = NH_INVST_OFF + NH_INV * NH_ST_RAW;
-static constexpr int NH_PWORN_DIM = NH_INV_HID; // 16-d worn content mean
-#ifndef NH_NO_APANEL
-// accessory panel: 4 single-occupant slots [amulet | ring A | ring B | eyewear],
-// each an exact [r16|sfeat24] copy of the worn slot (zeros when bare); rings in
-// inventory order. otyps (onames.h, NetHack 3.6.6): rings 150-177, amulets
-// 178-188, lenses/blindfold/towel 207-209. Worn bit = owornmask & W_ACCESSORY.
-static constexpr int NH_PACC_DIM = 4 * (NH_INV_HID + NH_SFEAT); // 160
-#else
-static constexpr int NH_PACC_DIM = 0;
-#endif
-static constexpr int NH_PASS_DIM = 40 + 40 + NH_PWORN_DIM + NH_PACC_DIM;
-// V6-min: statistics + lookups everywhere. Inventory: r16 -> MLP 64->64 ->
-// sum|max + pass-throughs (wielded/quivered [r|sfeat], worn-mean). Streams:
-// tok48 -> rep16 -> MLP 64->64 -> sum|max + token-0 gate (+underfoot for items).
-// No encoder attention anywhere; decoder pointers unchanged.
-static constexpr int NH_MV = 64;                     // value width (all arms)
-static constexpr int NH_MINV_DIM = 2 * NH_MV + 40 + 40 + NH_PWORN_DIM + NH_PACC_DIM;
-static constexpr int NH_MINV_OFF = NH_IVA_CONCAT_OFF;                // 690
-static constexpr int NH_MLM_DIM = 2 * NH_MV + NH_INV_HID;            // 144
-static constexpr int NH_MLM_OFF = NH_MINV_OFF + NH_MINV_DIM;
-static constexpr int NH_MLI_DIM = 2 * NH_MV + 2 * NH_INV_HID;        // 160
-static constexpr int NH_MLI_OFF = NH_MLM_OFF + NH_MLM_DIM;
-static constexpr int NH_CONCAT = NH_MLI_OFF + NH_MLI_DIM; // 1410
-
-static constexpr int NH_MSG_OFF = NH_INVTRUE_OFF + NH_INV * 2; // message block start
-static constexpr int NH_OBS_SIZE = NH_MSG_OFF + NH_MSG_LEN
-
-                                 + NH_V3K * (NH_V3_MONF + NH_V3_ITEMF);
-static constexpr int NH_TERR_OFF = NH_MSG_OFF + NH_MSG_LEN;
-static constexpr int NH_ENTL_OFF = NH_TERR_OFF + NH_MGRID;
-static constexpr int NH_OBJM_OFF = NH_TERR_OFF + NH_MGRID;      // v3 (aliases ENTL; exclusive)
-static constexpr int NH_VMON_OFF = NH_OBJM_OFF + NH_MGRID * 2;
-static constexpr int NH_VITEM_OFF = NH_VMON_OFF + NH_V3K * NH_V3_MONF;
-// lean token lists (NH_LAB / env NH_TOK_OBS): appended after every other
-// optional block, no dense planes (netlib.h NETHACK_OFF_TOKM mirror)
-static constexpr int NH_TOKM_OFF = NH_MSG_OFF + NH_MSG_LEN
-;
-static constexpr int NH_TOKI_OFF = NH_TOKM_OFF + NH_V3K * NH_V3_MONF;
-static constexpr int NH_SORT_BLOCKS = 256; // hist grid (smem histograms)
-static constexpr int NH_HOT_T = 16; // hot-glyph smem rows (16x32 int64 = 4KB)
-
-// Residual factorized glyph embedding: E_eff = E_res + E_kind[kind(g)] +
-// E_sub[sub(g)]. The (kind, sub) mapping is generated from the engine's own
-// display.h macros; sub shares one row per monster SPECIES across the seven
-// monster-derived kinds (mon/pet/detect/corpse/ridden/swallow/statue), so
-// rare forms inherit what common forms learn. Zero-init factors make the
-// initial function identical to the unfactorized baseline.
-#define NH_GM_QUAL static __device__ const
-#include "glyph_map.h"
-#undef NH_GM_QUAL
-
-// armor slot per otyp (ARM_SUIT=0..ARM_SHIRT=6, -1 not armor), device copy of
-// nh_obj_armcat in ocean/nethack/netlib.h (NetHack 3.6.6)
-static __device__ const signed char nh_obj_armcat_dev[NH_NUM_OBJECTS] = {
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,2,2,2,2,2,2,2,2,2,
-  2,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
-  0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,6,6,5,5,5,
-  5,5,5,5,5,5,5,5,5,1,1,1,1,1,1,1,3,3,3,3,
-  4,4,4,4,4,4,4,4,4,4,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-};
-static_assert(NH_GM_VOCAB == 5977, "glyph map vocab mismatch");
-static constexpr int NH_NKIND = NH_GM_NKIND;
-static constexpr int NH_NSUB = NH_GM_NSUB;
-
-// 2^24 fixed-point gradient accumulators: integer atomics are associative, so
-// scatter/bias sums are bit-identical run to run (float atomicAdd ordering is
-// not). Quantization (6e-8) is below fp32 accumulation error at these counts.
-static constexpr float NH_FXP = 16777216.0f;
-__constant__ float g_nh_fxp = 16777216.0f; /* NH_FXP_BITS=n: 2^n fixed-point scale (default 24) */
-__constant__ double g_nh_fxp_inv = 1.0 / 16777216.0;
-static void nh_fxp_init() {
-    static bool done = false; if (done) return; done = true;
-    if (const char* e = getenv("NH_FXP_BITS")) { float f = ldexpf(1.0f, atoi(e)); double fi = 1.0 / f;
-        cudaMemcpyToSymbol(g_nh_fxp, &f, sizeof f); cudaMemcpyToSymbol(g_nh_fxp_inv, &fi, sizeof fi); fprintf(stderr, "NH_FXP_BITS %s\n", e); }
-}
-__device__ __forceinline__ void nh_fxp_atomic_add(long long* addr, float v) {
-    atomicAdd((unsigned long long*)addr, (unsigned long long)(long long)__float2ll_rn(v * g_nh_fxp));
-}
-__device__ __forceinline__ float nh_fxp_to_float(long long v) {
-    return (float)((double)v * g_nh_fxp_inv);
-}
-static precision_t* nh_msg_w0_dev = nullptr; // NH_MSG_FROZEN: pristine trigram table
-__global__ void nh_f32_to_precision_kernel(precision_t* __restrict__ dst, const float* __restrict__ src, int n) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < n) dst[i] = from_float(src[i]);
-}
-__global__ void nh_fxp_to_precision_kernel(
-    precision_t* __restrict__ dst, const long long* __restrict__ src, int n) {
-    int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    if (idx < n) dst[idx] = from_float(nh_fxp_to_float(src[idx]));
-}
-
-// Row-sparse fixed-point -> precision cast for the embed-table grad: a
-// minibatch touches only a few hundred of the 5977 rows (counts>0 or hot).
-// Untouched rows skip the int64 read; touched rows are re-zeroed in place,
-// replacing a full-table memset. Invariant: src is all-zero between
-// iterations (alloc_create zeroes it once).
-__global__ void nh_fxp_to_precision_rows_kernel(
-    precision_t* __restrict__ dst, long long* __restrict__ src,
-    const int* __restrict__ counts, const int* __restrict__ hot_map,
-    int trow, int n) {
-    int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    if (idx >= n) return;
-    int row = idx / trow;
-    if (counts[row] == 0 && hot_map[row] < 0) {
-        dst[idx] = from_float(0.0f);
-        return;
-    }
-    dst[idx] = from_float(nh_fxp_to_float(src[idx]));
-    src[idx] = 0;
-}
-
-// Per-blstat normalization: log1p fields get log1p(max(v,0))*scale, the rest
-// v*scale. Hunger (21) and condition (25) are expanded, not scaled.
-__constant__ float NH_BL_SCALE[NH_BL_RAW] = {
-    1.f/79, 1.f/21, // x, y
-    1.f/25, 1.f/125, 1.f/25, 1.f/25, 1.f/25, 1.f/25, 1.f/25,  // str25 str125 dex con int wis cha
-    0.1f, // score (log)
-    1.f/200, 1.f/200, 1.f/50, // hp, hpmax, depth
-    0.1f, // gold (log)
-    1.f/100, 1.f/100, 1.f/10, 1.f/10, 1.f/30, // ene, enemax, ac, hd, xp level
-    0.1f, 0.1f, // exp points, time (log)
-    0.f, // hunger (expanded)
-    1.f/4, 0.f, 1.f/50, // cap, dnum (one-hot), dlevel
-    0.f, // condition (expanded)
-    1.f, // align
-};
-__constant__ int NH_BL_ISLOG[NH_BL_RAW] = {
-    0,0,0,0,0,0,0,0,0, 1, 0,0,0, 1, 0,0,0,0,0, 1,1, 0, 0,0,0, 0, 0,
-};
-
-// kernels
-
-__device__ __forceinline__ int nh_bl_read_i32(const nh_obs_t* p) {
-    return (int)((unsigned int)(int)nh_obs_float(p[0])
-               | ((unsigned int)(int)nh_obs_float(p[1]) << 8)
-               | ((unsigned int)(int)nh_obs_float(p[2]) << 16)
-               | ((unsigned int)(int)nh_obs_float(p[3]) << 24));
-}
-
-// Decode int16 LE glyph ids into an fp32 index buffer (full grid).
-// v5 semantic-class LUTs (host-built once at create, before graph capture)
-// (dx,dy) -> sector*4+band, dx in [-78,78], dy in [-20,20]; built on device
-// with the exact atan2f expression of the original featurizer (ULP-identical).
-static unsigned char* nh_secband_lut_dev = NULL;
-__global__ void nh_secband_init_kernel(unsigned char* lut) {
-    int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    if (idx >= 157 * 41) return;
-    int dy = idx / 157 - 20, dx = idx % 157 - 78;
-    int ady = dy < 0 ? -dy : dy, adx = dx < 0 ? -dx : dx;
-    int cheb = adx > ady ? adx : ady;
-    float a = atan2f((float)dy, (float)dx) + 3.14159265358979f;
-    int sct = ((int)(a / 0.78539816339745f)) & 7;
-    int band = cheb < 3 ? 0 : cheb < 7 ? 1 : cheb < 15 ? 2 : 3;
-    lut[idx] = (unsigned char)(sct * 4 + band);
-}
-static unsigned char* nh_locc_lut_dev = NULL;  // glyph -> 9-class local id
-static unsigned char* nh_terrc_lut_dev = NULL; // glyph -> 17-class terrain id
-static void nh_v5_luts_init(void) {
-    if (nh_locc_lut_dev) return;
-    unsigned char* loc = (unsigned char*)malloc(NH_GLYPH_VOCAB);
-    unsigned char* ter = (unsigned char*)malloc(NH_GLYPH_VOCAB);
-    for (int g = 0; g < NH_GLYPH_VOCAB; g++) {
-        int ci = (g >= 2359 && g < 2359 + 96) ? g - 2359 : -1;
-        unsigned char lc = 7; // other
-        if ((ci >= 1 && ci <= 11) || ci == 17 || ci == 18) lc = 0;      // wall/bars/tree
-        else if (ci >= 19 && ci <= 22) lc = 1;                          // floor/corridor
-        else if (ci >= 12 && ci <= 16) lc = 2;                          // door
-        else if (ci == 32 || ci == 34 || ci == 41
-                 || (ci >= 42 && ci <= 64)) lc = 3;                     // hazard terrain
-        else if (g >= 0 && g < 1144) lc = 4;                            // monster
-        else if ((g >= 1906 && g < 2359) || (g >= 1144 && g < 1525)) lc = 5; // item
-        else if (ci == 0) lc = 6;                                       // unexplored
-        if (g == NH_PAD_GLYPH) lc = 8;                                  // off-map
-        loc[g] = lc;
-        unsigned char tc = 255; // not counted
-        if (ci == 23 || ci == 25) tc = 0;                               // upstairs
-        else if (ci == 24 || ci == 26) tc = 1;                          // downstairs
-        else if (ci == 27) tc = 2;                                      // altar
-        else if (ci == 31) tc = 3;                                      // fountain
-        else if (ci == 30) tc = 4;                                      // sink
-        else if (ci == 29) tc = 5;                                      // throne
-        else if (ci >= 12 && ci <= 14) tc = 6;                          // open door
-        else if (ci == 15 || ci == 16) tc = 7;                          // closed door
-        else if (ci >= 42 && ci <= 64) tc = 8;                          // trap
-        else if (ci == 28) tc = 9;                                      // grave
-        else if (ci >= 1 && ci <= 11) tc = 10;                          // wall
-        else if (ci == 17 || ci == 18) tc = 11;                         // bars/tree
-        else if (ci == 0) tc = 12;                                      // stone
-        else if (ci >= 19 && ci <= 22) tc = 13;                         // floor
-        else if ((g >= 1906 && g < 2359) || (g >= 1144 && g < 1525)) tc = 14; // item
-        else if (g >= 0 && g < 1144) tc = (g % 381 == 267) ? 16 : 15;   // shk / monster
-        ter[g] = tc;
-    }
-    cudaMalloc(&nh_locc_lut_dev, NH_GLYPH_VOCAB);
-    cudaMalloc(&nh_terrc_lut_dev, NH_GLYPH_VOCAB);
-    cudaMalloc(&nh_secband_lut_dev, 157 * 41);
-    nh_secband_init_kernel<<<grid_size(157 * 41), BLOCK_SIZE>>>(nh_secband_lut_dev);
-    cudaMemcpy(nh_locc_lut_dev, loc, NH_GLYPH_VOCAB, cudaMemcpyHostToDevice);
-    cudaMemcpy(nh_terrc_lut_dev, ter, NH_GLYPH_VOCAB, cudaMemcpyHostToDevice);
-    free(loc); free(ter);
-}
-static unsigned char* nh_haz_lut_dev = NULL; // species -> hazard bits
-static void nh_haz_lut_init(void) {
-    if (nh_haz_lut_dev) return;
-    cudaMalloc(&nh_haz_lut_dev, NH_MONS_STATIC_N);
-    cudaMemcpy(nh_haz_lut_dev, NH_MON_HAZ, NH_MONS_STATIC_N, cudaMemcpyHostToDevice);
-}
-// semantic crop gather: crop glyph ids -> class -> tiny class embedding.
-// Hero cell (crop center) is class 7 (mirrors croplab).
-__global__ void nh_loc3_gather_kernel(precision_t* __restrict__ x,
-    const precision_t* __restrict__ locc_w, const float* __restrict__ crop_glyph,
-    const unsigned char* __restrict__ lut, int B) {
-    for (int t = blockIdx.x * blockDim.x + threadIdx.x; t < B * NH_LOC_IN; t += gridDim.x * blockDim.x) {
-    int b = t / NH_LOC_IN, j = t % NH_LOC_IN;
-    int p = j / NH_LOCC_DIM, d = j % NH_LOCC_DIM;
-    int g = (int)crop_glyph[(int64_t)b * NH_CGRID + p];
-    int cls = p == (NH_CGRID / 2) ? 7 : (int)lut[g];
-    x[t] = locc_w[cls * NH_LOCC_DIM + d];
-    }
-}
-__global__ void nh_loc3_scatter_kernel(long long* __restrict__ acc,
-    const precision_t* __restrict__ dx, const float* __restrict__ crop_glyph,
-    const unsigned char* __restrict__ lut, int B) {
-    int t = blockIdx.x * blockDim.x + threadIdx.x;
-    if (t >= B * NH_LOC_IN) return;
-    int b = t / NH_LOC_IN, j = t % NH_LOC_IN;
-    int p = j / NH_LOCC_DIM, d = j % NH_LOCC_DIM;
-    int g = (int)crop_glyph[(int64_t)b * NH_CGRID + p];
-    int cls = p == (NH_CGRID / 2) ? 7 : (int)lut[g];
-    float v = to_float(dx[t]);
-    if (v != 0.0f) nh_fxp_atomic_add(&acc[cls * NH_LOCC_DIM + d], v);
-}
-// terrain featurize (forward-only; features carry no gradients): landmark
-// table (12x[seen,dx/78,dy/20,min(d,30)/30]) + sector radar (8x4x17,
-// log1p(c)/log1p(1660)). Mirrors terrlab2 exactly: bands digitize([3,7,15]),
-// hero cell counts as floor, all 17 classes counted incl. landmarks.
-__device__ __forceinline__ int nh_decode_cell(const nh_obs_t* __restrict__ obs, int b, int cell) {
-    const nh_obs_t* src = obs + (int64_t)b * NH_OBS_SIZE + 2 * cell;
-    return max(0, min((int)nh_obs_float(src[0]) | ((int)nh_obs_float(src[1]) << 8), NH_GLYPH_VOCAB - 1));
-}
-__global__ void nh_terr_feat_kernel(precision_t* __restrict__ tf,
-    const float* __restrict__ gidx, const nh_obs_t* __restrict__ obs,
-    const unsigned char* __restrict__ lut, const unsigned char* __restrict__ sblut,
-    int B) {
-    int b = blockIdx.x;
-    if (b >= B) return;
-    __shared__ int sec[8 * 4 * 17];
-    __shared__ unsigned int lmkey[12]; // (cheb << 11) | cell: min == serial first-hit
-    for (int i = threadIdx.x; i < 8 * 4 * 17; i += blockDim.x) sec[i] = 0;
-    if (threadIdx.x < 12) lmkey[threadIdx.x] = 0xFFFFFFFFu;
-    __syncthreads();
-    const nh_obs_t* bl = obs + (int64_t)b * NH_OBS_SIZE + NH_BL_OFF;
-    int hx = nh_bl_read_i32(bl), hy = nh_bl_read_i32(bl + 4);
-    int hcell = hy * NH_MAPW + hx;
-    for (int cell = threadIdx.x; cell < NH_MGRID; cell += blockDim.x) {
-        int g = gidx ? (int)gidx[(int64_t)b * NH_MGRID + cell] : nh_decode_cell(obs, b, cell);
-        int tc = cell == hcell ? 13 : (int)lut[g];
-        if (tc == 255) continue;
-        int dy = cell / NH_MAPW - hy, dx = cell % NH_MAPW - hx;
-        if (tc < 12) {
-            int ady = dy < 0 ? -dy : dy, adx = dx < 0 ? -dx : dx;
-            int cheb = adx > ady ? adx : ady;
-            atomicMin(&lmkey[tc], ((unsigned int)cheb << 11) | (unsigned int)cell);
-        }
-        atomicAdd(&sec[(int)sblut[(dy + 20) * 157 + (dx + 78)] * 17 + tc], 1);
-    }
-    __syncthreads();
-    precision_t* o = tf + (int64_t)b * NH_TERRF;
-    if (threadIdx.x < 12) {
-        int t = threadIdx.x;
-        unsigned int key = lmkey[t];
-        if (key == 0xFFFFFFFFu) {
-            o[t * 4 + 0] = from_float(0.0f); o[t * 4 + 1] = from_float(0.0f);
-            o[t * 4 + 2] = from_float(0.0f); o[t * 4 + 3] = from_float(0.0f);
-        } else {
-            int cell = (int)(key & 2047u);
-            int cheb = (int)(key >> 11);
-            int dy = cell / NH_MAPW - hy, dx = cell % NH_MAPW - hx;
-            o[t * 4 + 0] = from_float(1.0f);
-            o[t * 4 + 1] = from_float((float)dx * (1.0f / 78.0f));
-            o[t * 4 + 2] = from_float((float)dy * (1.0f / 20.0f));
-            o[t * 4 + 3] = from_float((float)(cheb < 30 ? cheb : 30) * (1.0f / 30.0f));
-        }
-    }
-    float inv_log = 1.0f / logf(1660.0f);
-    for (int i = threadIdx.x; i < 8 * 4 * 17; i += blockDim.x)
-        o[48 + i] = from_float(log1pf((float)sec[i]) * inv_log);
-}
-/* training path of nh_terr_feat_kernel: persistent blocks with both LUTs in shared memory, each thread decodes 8 consecutive cells from
-   aligned words and adds one count per run of equal bins; counts and first-hit keys are order-free, so outputs are bit-identical */
-__global__ void __launch_bounds__(256) nh_terr_feat2_kernel(precision_t* __restrict__ tf, const nh_obs_t* __restrict__ obs,
-    const unsigned char* __restrict__ lut, const unsigned char* __restrict__ sblut, int B) {
-    __shared__ unsigned char s_lut[NH_GLYPH_VOCAB], s_sb[157 * 41];
-    __shared__ int sec[8 * 4 * 17];
-    __shared__ unsigned int lmkey[12];
-    for (int i = threadIdx.x; i < NH_GLYPH_VOCAB; i += blockDim.x) s_lut[i] = lut[i];
-    for (int i = threadIdx.x; i < 157 * 41; i += blockDim.x) s_sb[i] = sblut[i];
-    float inv_log = 1.0f / logf(1660.0f);
-    for (int b = blockIdx.x; b < B; b += gridDim.x) {
-        for (int i = threadIdx.x; i < 8 * 4 * 17; i += blockDim.x) sec[i] = 0;
-        if (threadIdx.x < 12) lmkey[threadIdx.x] = 0xFFFFFFFFu;
-        __syncthreads();
-        const nh_obs_t* ob = obs + (int64_t)b * NH_OBS_SIZE;
-        int hx = nh_bl_read_i32(ob + NH_BL_OFF), hy = nh_bl_read_i32(ob + NH_BL_OFF + 4);
-        int hcell = hy * NH_MAPW + hx;
-        int sh = (int)((uintptr_t)ob & 3) / 2; /* rows are 2-byte aligned: cell c sits in aligned half-word c + sh */
-        const unsigned int* m32 = (const unsigned int*)(ob - 2 * sh);
-        constexpr int NW = (NH_MGRID + 2) / 2, WPT = 4;
-        for (int w0 = threadIdx.x * WPT; w0 < NW; w0 += blockDim.x * WPT) {
-            unsigned int vw[WPT];
-            #pragma unroll
-            for (int q = 0; q < WPT; q++) vw[q] = w0 + q < NW ? m32[w0 + q] : 0u;
-            int run_bin = -1, run_n = 0;
-            #pragma unroll
-            for (int q = 0; q < 2 * WPT; q++) {
-                int cell = 2 * w0 + q - sh, bin = -1;
-                if (cell >= 0 && cell < NH_MGRID) {
-                    int g = min((int)((vw[q / 2] >> (16 * (q % 2))) & 0xFFFFu), NH_GLYPH_VOCAB - 1);
-                    int tc = cell == hcell ? 13 : (int)s_lut[g];
-                    if (tc != 255) {
-                        int dy = cell / NH_MAPW - hy, dx = cell % NH_MAPW - hx;
-                        if (tc < 12) {
-                            int ady = dy < 0 ? -dy : dy, adx = dx < 0 ? -dx : dx;
-                            int cheb = adx > ady ? adx : ady;
-                            atomicMin(&lmkey[tc], ((unsigned int)cheb << 11) | (unsigned int)cell);
-                        }
-                        bin = (int)s_sb[(dy + 20) * 157 + (dx + 78)] * 17 + tc;
-                    }
-                }
-                if (bin == run_bin) run_n++;
-                else { if (run_bin >= 0) atomicAdd(&sec[run_bin], run_n); run_bin = bin; run_n = 1; }
-            }
-            if (run_bin >= 0) atomicAdd(&sec[run_bin], run_n);
-        }
-        __syncthreads();
-        precision_t* o = tf + (int64_t)b * NH_TERRF;
-        if (threadIdx.x < 12) {
-            int t = threadIdx.x;
-            unsigned int key = lmkey[t];
-            if (key == 0xFFFFFFFFu) {
-                o[t * 4 + 0] = from_float(0.0f); o[t * 4 + 1] = from_float(0.0f);
-                o[t * 4 + 2] = from_float(0.0f); o[t * 4 + 3] = from_float(0.0f);
-            } else {
-                int cell = (int)(key & 2047u);
-                int cheb = (int)(key >> 11);
-                int dy = cell / NH_MAPW - hy, dx = cell % NH_MAPW - hx;
-                o[t * 4 + 0] = from_float(1.0f);
-                o[t * 4 + 1] = from_float((float)dx * (1.0f / 78.0f));
-                o[t * 4 + 2] = from_float((float)dy * (1.0f / 20.0f));
-                o[t * 4 + 3] = from_float((float)(cheb < 30 ? cheb : 30) * (1.0f / 30.0f));
-            }
-        }
-        for (int i = threadIdx.x; i < 8 * 4 * 17; i += blockDim.x)
-            o[48 + i] = from_float(log1pf((float)sec[i]) * inv_log);
-        __syncthreads();
-    }
-}
-__global__ void nh_isum_pool_kernel(precision_t* __restrict__ concat,
-    const precision_t* __restrict__ ih, const float* __restrict__ inv_idx, int B) {
-    int t = blockIdx.x * blockDim.x + threadIdx.x;
-    if (t >= B * NH_ISUM_DIM) return;
-    int b = t / NH_ISUM_DIM, d = t % NH_ISUM_DIM;
-    float acc = 0.0f;
-    for (int s = 0; s < NH_INV; s++)
-        if ((int)inv_idx[(int64_t)b * NH_INV + s] != NH_PAD_GLYPH)
-            acc += to_float(ih[((int64_t)b * NH_INV + s) * NH_ISUM_DIM + d]);
-    concat[(int64_t)b * NH_CONCAT + NH_ISUM_CONCAT_OFF + d] = from_float(acc * 0.2f);
-}
-// ---- lab arm kernels: typed streams (deep values + 8-head pools) ----
-// token builder: 48-dim = [e_eff(glyph) 32 | dx dy cheb rank | type flags |
-// diff speed | pad]. gid stores the mapped GLYPH id (shared embed table).
-__global__ void nh_lab_tok_kernel(precision_t* __restrict__ tok, float* __restrict__ gid,
-    const nh_obs_t* __restrict__ obs, const precision_t* __restrict__ e_eff,
-    const unsigned char* __restrict__ haz, int list_off, int is_mon, int B) {
-    // thread per (b, token, out dim): pure independent writes -> bit-identical
-    // to the serial per-token version by construction.
-    for (int t = blockIdx.x * blockDim.x + threadIdx.x; t < B * NH_LABK * NH_LAB_IN; t += gridDim.x * blockDim.x) {
-    int d = t % NH_LAB_IN;
-    int bk = t / NH_LAB_IN;
-    int k = bk % NH_LABK;
-    const nh_obs_t* e = obs + (int64_t)(bk / NH_LABK) * NH_OBS_SIZE + list_off + k * NH_V3_MONF;
-    int row = (int)nh_obs_float(e[0]) | ((int)nh_obs_float(e[1]) << 8);
-    int g = row <= 0 ? -1
-          : is_mon ? row - 1
-          : (row < 454 ? NH_OBJ_LO + row - 1 : NH_BODY_OFF + row - 454);
-    if (d == 0) gid[bk] = (float)g;
-    precision_t* o = tok + (int64_t)bk * NH_LAB_IN;
-    if (d < NH_EMBED_DIM) {
-        o[d] = g >= 0 ? e_eff[(int64_t)g * NH_EMBED_DIM + d] : from_float(0.0f);
-        continue;
-    }
-    if (d >= 46) { o[d] = from_float(0.0f); continue; }
-    int dx = (int)nh_obs_float(e[2]); if (dx >= 128) dx -= 256;
-    int dy = (int)nh_obs_float(e[3]); if (dy >= 128) dy -= 256;
-    int f4 = (int)nh_obs_float(e[4]), f5 = (int)nh_obs_float(e[5]), f6 = (int)nh_obs_float(e[6]);
-    int cheb = abs(dx) > abs(dy) ? abs(dx) : abs(dy);
-    float v = 0.0f;
-    switch (d) {
-    case 32: v = g >= 0 ? fmaxf(fminf((float)dx * (1.0f / 40.0f), 1.0f), -1.0f) : 0.0f; break;
-    case 33: v = g >= 0 ? fmaxf(fminf((float)dy * (1.0f / 11.0f), 1.0f), -1.0f) : 0.0f; break;
-    case 34: v = g >= 0 ? fminf((float)cheb, 15.0f) * (1.0f / 15.0f) : 0.0f; break;
-    case 35: v = g >= 0 ? (float)k * (1.0f / 15.0f) : 0.0f; break;
-    case 36: v = is_mon ? (g >= 0 && (f4 & 1) ? 1.0f : 0.0f)
-                        : (g >= 0 && (f5 & 1) ? 1.0f : 0.0f); break;
-    case 37: v = is_mon ? (g >= 0 && (f4 & 8) ? 1.0f : 0.0f)
-                        : (g >= 0 && (f5 & 2) ? 1.0f : 0.0f); break;
-    case 38: v = is_mon && g >= 0 && (f4 & 4) ? 1.0f : 0.0f; break;
-    case 39: v = is_mon && g >= 0 && cheb <= 1 ? 1.0f : 0.0f; break;
-    case 40: v = is_mon && g >= 0 ? fminf((float)f5 * 0.04f, 1.0f) : 0.0f; break;
-    case 41: v = is_mon && g >= 0 ? fminf((float)f6 * (1.0f / 24.0f), 1.0f) : 0.0f; break;
-    case 42: case 43: case 44: case 45: {
-        int hb = is_mon && row > 0 && haz != NULL ? (int)haz[(row - 1) % 381] : 0;
-        v = (hb & (1 << (d - 42))) ? 1.0f : 0.0f; break;
-    }
-    }
-    o[d] = from_float(v);
-    }
-}
-// embed-table scatter for a stream's dtok buffer (first 32 dims only)
-__global__ void nh_lab_dE_scatter_kernel(long long* __restrict__ dE_i,
-    const precision_t* __restrict__ dtok, const float* __restrict__ gid, int B) {
-    int t = blockIdx.x * blockDim.x + threadIdx.x;
-    if (t >= B * NH_LABK * NH_EMBED_DIM) return;
-    int bk = t / NH_EMBED_DIM, d = t % NH_EMBED_DIM;
-    int g = (int)gid[bk];
-    if (g < 0) return;
-    float v = to_float(dtok[(int64_t)bk * NH_LAB_IN + d]);
-    if (v != 0.0f) nh_fxp_atomic_add(&dE_i[(int64_t)g * NH_EMBED_DIM + d], v);
-}
-
-__global__ void nh_decode_kernel(
-    float* __restrict__ idx, const nh_obs_t* __restrict__ obs, int B) {
-    for (int t = blockIdx.x * blockDim.x + threadIdx.x; t < B * NH_MGRID; t += gridDim.x * blockDim.x) {
-    int b = t / NH_MGRID, cell = t % NH_MGRID;
-    const nh_obs_t* src = obs + (int64_t)b * NH_OBS_SIZE + 2 * cell;
-    int g = (int)nh_obs_float(src[0]) | ((int)nh_obs_float(src[1]) << 8);
-    idx[t] = (float)max(0, min(g, NH_GLYPH_VOCAB - 1));
-    }
-}
-
-// Egocentric crop glyph ids: window centered on the hero (blstats x,y),
-// off-map cells get the pad glyph.
-__global__ void nh_crop_kernel(
-    float* __restrict__ crop, const float* __restrict__ idx,
-    const nh_obs_t* __restrict__ obs, int B) {
-    for (int t = blockIdx.x * blockDim.x + threadIdx.x; t < B * NH_CGRID; t += gridDim.x * blockDim.x) {
-    int b = t / NH_CGRID, p = t % NH_CGRID;
-    const nh_obs_t* bl = obs + (int64_t)b * NH_OBS_SIZE + NH_BL_OFF;
-    int r = nh_bl_read_i32(bl + 4) - NH_CHALF + p / NH_CROP; // blstats[1] = y
-    int c = nh_bl_read_i32(bl)     - NH_CHALF + p % NH_CROP; // blstats[0] = x
-    crop[t] = (r < 0 || r >= NH_MAPH || c < 0 || c >= NH_MAPW)
-        ? (float)NH_PAD_GLYPH : idx ? idx[b * NH_MGRID + r * NH_MAPW + c] : (float)nh_decode_cell(obs, b, r * NH_MAPW + c);
-    }
-}
-
-// Local view: per-cell embedding gather, flattened (B, NH_CGRID*NH_EMBED_DIM).
-__global__ void nh_local_gather_kernel(
-    precision_t* __restrict__ x, const precision_t* __restrict__ E,
-    const float* __restrict__ crop, int B) {
-    int t = blockIdx.x * blockDim.x + threadIdx.x;
-    if (t >= B * NH_LOC_IN) return;
-    int d = t % NH_EMBED_DIM;
-    int64_t cell = t / NH_EMBED_DIM; // b*NH_CGRID + p
-    x[t] = E[(int64_t)(int)crop[cell] * NH_EMBED_DIM + d];
-}
-
-// glb1.w (P1, PCELLS*D) -> W' (PCELLS*P1, D), so T = E @ W'^T lands as
-// T[g, pos*P1+k]: the fused embed+flatten+layer1 lookup table, rebuilt with
-// E_eff materialization: residual factorization over the observed glyph id.
-// The observed id is post-shuffle (appearance space), so (kind, sub) cannot
-// re-leak identities the shuffle hid.
-__global__ void nh_eff_embed_kernel(precision_t* __restrict__ out,
-    const precision_t* __restrict__ E, const precision_t* __restrict__ K,
-    const precision_t* __restrict__ S) {
-    for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < NH_GLYPH_VOCAB * NH_EMBED_DIM; i += gridDim.x * blockDim.x) {
-    int g = i / NH_EMBED_DIM, d = i % NH_EMBED_DIM;
-    out[i] = from_float(to_float(E[i])
-        + to_float(K[nh_glyph_kind[g] * NH_EMBED_DIM + d])
-        + to_float(S[nh_glyph_sub[g] * NH_EMBED_DIM + d]));
-    }
-}
-
-// Factor grads: dE_eff/dE_res is identity (embed_wgrad IS dE_res); the factor
-// rows are deterministic per-row serial sums over the generated CSR lists,
-// launched after every dE_eff contribution has landed.
-__global__ void nh_ekind_grad_kernel(precision_t* __restrict__ dK,
-    const precision_t* __restrict__ dE) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= NH_NKIND * NH_EMBED_DIM) return;
-    int r = i / NH_EMBED_DIM, d = i % NH_EMBED_DIM;
-    float acc = 0.0f;
-    for (int j = nh_kind_csr_off[r]; j < nh_kind_csr_off[r + 1]; j++)
-        acc += to_float(dE[(int64_t)nh_kind_csr_glyph[j] * NH_EMBED_DIM + d]);
-    dK[i] = from_float(acc);
-}
-__global__ void nh_esub_grad_kernel(precision_t* __restrict__ dS,
-    const precision_t* __restrict__ dE) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= NH_NSUB * NH_EMBED_DIM) return;
-    int r = i / NH_EMBED_DIM, d = i % NH_EMBED_DIM;
-    float acc = 0.0f;
-    for (int j = nh_sub_csr_off[r]; j < nh_sub_csr_off[r + 1]; j++)
-        acc += to_float(dE[(int64_t)nh_sub_csr_glyph[j] * NH_EMBED_DIM + d]);
-    dS[i] = from_float(acc);
-}
-
-// one small GEMM whenever the weights change.
-__global__ void nh_permute_g1_kernel(
-    precision_t* __restrict__ wp, const precision_t* __restrict__ w) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= NH_TROW * NH_EMBED_DIM) return;
-    int r = i / NH_EMBED_DIM, d = i % NH_EMBED_DIM;
-    int pos = r / NH_P1, k = r % NH_P1;
-    wp[i] = w[k * (NH_PCELLS * NH_EMBED_DIM) + pos * NH_EMBED_DIM + d];
-}
-
-// Inverse for the weight grad.
-__global__ void nh_unpermute_g1_kernel(
-    precision_t* __restrict__ wg, const precision_t* __restrict__ wpg) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= NH_TROW * NH_EMBED_DIM) return;
-    int r = i / NH_EMBED_DIM, d = i % NH_EMBED_DIM;
-    int pos = r / NH_P1, k = r % NH_P1;
-    wg[k * (NH_PCELLS * NH_EMBED_DIM) + pos * NH_EMBED_DIM + d] = wpg[i];
-}
-
-// Fused global view, one block per sample: stage 1 builds the 80 relu'd
-// 16-dim tokens in smem from the fused table (off-map positions read the pad
-// glyph's row) plus the (dx,dy) hero-offset slice; stage 2 expands each token
-// 16->128 in registers and folds the elementwise max on the fly (argmax saved
-// for the sparse backward). Fixed token order + strict > keep argmax
-// deterministic. dxy is saved for the w_xy weight grad.
-__global__ void nh_patch_max_kernel(
-    precision_t* __restrict__ glb_out, precision_t* __restrict__ t16_save,
-    precision_t* __restrict__ dxy_save, int* __restrict__ argmax,
-    const precision_t* __restrict__ T, const precision_t* __restrict__ b1,
-    const precision_t* __restrict__ w_xy, const precision_t* __restrict__ w2,
-    const precision_t* __restrict__ b2, const float* __restrict__ idx,
-    const nh_obs_t* __restrict__ obs, int pad, int B) {
-    __shared__ float w2s[NH_GLB_HID * NH_P1];
-    __shared__ float t16s[NH_TOK * NH_P1];
-    __shared__ float hero[2];
-    int b = blockIdx.x;
-    if (b >= B) return;
-    if (threadIdx.x == 0) {
-        const nh_obs_t* bl = obs + (int64_t)b * NH_OBS_SIZE + NH_BL_OFF;
-        hero[0] = (float)nh_bl_read_i32(bl); // x
-        hero[1] = (float)nh_bl_read_i32(bl + 4); // y
-    }
-    for (int i = threadIdx.x; i < NH_GLB_HID * NH_P1; i += blockDim.x)
-        w2s[i] = to_float(w2[i]);
-    __syncthreads();
-    const float* gi = idx + (int64_t)b * NH_MGRID;
-    for (int i = threadIdx.x; i < NH_TOK * NH_P1; i += blockDim.x) {
-        int tk = i / NH_P1, k = i % NH_P1;
-        int r0 = (tk / NH_PX) * NH_PH, c0 = (tk % NH_PX) * NH_PW;
-        float dx = (c0 + 0.5f * (NH_PW - 1) - hero[0]) * (1.0f / NH_MAPW);
-        float dy = (r0 + 0.5f * (NH_PH - 1) - hero[1]) * (1.0f / NH_MAPH);
-        float acc = to_float(b1[k])
-                  + dx * to_float(w_xy[k * 2]) + dy * to_float(w_xy[k * 2 + 1]);
-        #pragma unroll
-        for (int pos = 0; pos < NH_PCELLS; pos++) {
-            int r = r0 + pos / NH_PW, c = c0 + pos % NH_PW;
-            int g = (r < NH_MAPH && c < NH_MAPW) ? (int)gi[r * NH_MAPW + c] : pad;
-            acc += to_float(T[(int64_t)g * NH_TROW + pos * NH_P1 + k]);
-        }
-        acc = fmaxf(acc, 0.0f);
-        t16s[i] = acc;
-        t16_save[(int64_t)b * (NH_TOK * NH_P1) + i] = from_float(acc);
-        if (k < 2)
-            dxy_save[((int64_t)b * NH_TOK + tk) * 2 + k] = from_float(k == 0 ? dx : dy);
-    }
-    __syncthreads();
-    for (int o = threadIdx.x; o < NH_GLB_HID; o += blockDim.x) {
-        float best = -1e30f;
-        int bm = 0;
-        for (int tk = 0; tk < NH_TOK; tk++) {
-            float v = 0.0f;
-            for (int k = 0; k < NH_P1; k++)
-                v += w2s[o * NH_P1 + k] * t16s[tk * NH_P1 + k];
-            if (v > best) {
-                best = v;
-                bm = tk;
-            }
-        }
-        glb_out[(int64_t)b * NH_GLB_HID + o] = from_float(fmaxf(best + to_float(b2[o]), 0.0f));
-        argmax[(int64_t)b * NH_GLB_HID + o] = bm;
-    }
-}
-
-// Backward through max + layer 2, one block per sample. dglb is already
-// relu-masked (and b2's grad accumulated) by nh_relu_bias_bwd. dW2 and dt16
-// accumulate in fixed-point smem (deterministic), dt16 is relu-masked against
-// the saved t16 and written back over it.
-
-__global__ void nh_fill_kernel(precision_t* p, float v, int n); // defined with the decoder below
-
-
-
-
-// ---- V6-min kernels: statistics (sum|max) + lookups, no attention ----
-// sum+max over n entities, thread per (b, value dim). vid: pad value semantics
-// padv >= 0 -> invalid when id == padv (inventory); padv < 0 -> invalid when id < 0 (gid).
-
-
-
-__global__ void nh_min_summax_kernel(precision_t* __restrict__ concat,
-    float* __restrict__ amax, const precision_t* __restrict__ v,
-    const float* __restrict__ vid, float eps, int n, int padv, int off, int B) {
-    int t = blockIdx.x * blockDim.x + threadIdx.x;
-    if (t >= B * NH_MV) return;
-    int b = t / NH_MV, d = t % NH_MV;
-    float sm = 0.0f, mx = -1e30f;
-    int bm = -1;
-    for (int k = 0; k < n; k++) {
-        float id = vid[(int64_t)b * n + k];
-        int bad = padv >= 0 ? ((int)id == padv) : (id < 0.0f);
-        if (bad) continue;
-        float vv = to_float(v[((int64_t)b * n + k) * NH_MV + d]);
-        sm += vv;
-        if (vv > mx) { mx = vv; bm = k; }
-    }
-    amax[t] = (float)bm;
-    precision_t* dst = concat + (int64_t)b * NH_CONCAT + off;
-    dst[d] = from_float(sm * eps);
-    dst[NH_MV + d] = from_float(bm >= 0 ? mx : 0.0f);
-}
-// dv = broadcast(sum grad) + scatter(max grad); thread per (b, entity, dim).
-__global__ void nh_min_dv_kernel(precision_t* __restrict__ dv,
-    const precision_t* __restrict__ grad_concat, const float* __restrict__ amax,
-    const float* __restrict__ vid, float eps, int n, int padv, int off, int B) {
-    int64_t t = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
-    if (t >= (int64_t)B * n * NH_MV) return;
-    int d = t % NH_MV;
-    int k = (t / NH_MV) % n;
-    int b = t / ((int64_t)n * NH_MV);
-    float id = vid[(int64_t)b * n + k];
-    int bad = padv >= 0 ? ((int)id == padv) : (id < 0.0f);
-    const precision_t* gc = grad_concat + (int64_t)b * NH_CONCAT + off;
-    float g = 0.0f;
-    if (!bad) {
-        g = eps * to_float(gc[d]);
-        if ((int)amax[(int64_t)b * NH_MV + d] == k) g += to_float(gc[NH_MV + d]);
-    }
-    dv[t] = from_float(g);
-}
-// stream gates fwd: token-0 rep (both streams) + underfoot sum (items).
-__global__ void nh_min_sgate_kernel(precision_t* __restrict__ concat,
-    const precision_t* __restrict__ rp, const precision_t* __restrict__ tok,
-    const float* __restrict__ gid, int underfoot, int off, int B) {
-    int t = blockIdx.x * blockDim.x + threadIdx.x;
-    if (t >= B * NH_INV_HID) return;
-    int b = t / NH_INV_HID, d = t % NH_INV_HID;
-    precision_t* dst = concat + (int64_t)b * NH_CONCAT + off;
-    float g0 = gid[(int64_t)b * NH_LABK] >= 0.0f
-        ? to_float(rp[((int64_t)b * NH_LABK) * NH_INV_HID + d]) : 0.0f;
-    dst[d] = from_float(g0);
-    if (underfoot) {
-        float uf = 0.0f;
-        for (int k = 0; k < NH_LABK; k++) {
-            if (gid[(int64_t)b * NH_LABK + k] < 0.0f) continue;
-            if (to_float(tok[((int64_t)b * NH_LABK + k) * NH_LAB_IN + 36]) > 0.5f)
-                uf += to_float(rp[((int64_t)b * NH_LABK + k) * NH_INV_HID + d]);
-        }
-        dst[NH_INV_HID + d] = from_float(uf);
-    }
-}
-// stream gates bwd: adds into drp (after its first write).
-__global__ void nh_min_sgate_bwd_kernel(precision_t* __restrict__ drp,
-    const precision_t* __restrict__ grad_concat, const precision_t* __restrict__ tok,
-    const float* __restrict__ gid, int underfoot, int off, int B) {
-    int t = blockIdx.x * blockDim.x + threadIdx.x;
-    if (t >= B * NH_INV_HID) return;
-    int b = t / NH_INV_HID, d = t % NH_INV_HID;
-    const precision_t* gc = grad_concat + (int64_t)b * NH_CONCAT + off;
-    if (gid[(int64_t)b * NH_LABK] >= 0.0f) {
-        precision_t* dr = drp + ((int64_t)b * NH_LABK) * NH_INV_HID + d;
-        *dr = from_float(to_float(*dr) + to_float(gc[d]));
-    }
-    if (underfoot) {
-        for (int k = 0; k < NH_LABK; k++) {
-            if (gid[(int64_t)b * NH_LABK + k] < 0.0f) continue;
-            if (to_float(tok[((int64_t)b * NH_LABK + k) * NH_LAB_IN + 36]) > 0.5f) {
-                precision_t* dr = drp + ((int64_t)b * NH_LABK + k) * NH_INV_HID + d;
-                *dr = from_float(to_float(*dr) + to_float(gc[NH_INV_HID + d]));
-            }
-        }
-    }
-}
-// ---- inventory pass-through kernels (shared by GEN and MIN arms) ----
-// pass-throughs: wielded [r|sfeat], quivered [r|sfeat], worn-profile mean r.
-// thread per (b, dim): each output dim replays the serial version's exact
-// per-dim op sequence (bf16 round-trip accumulation in slot order), so the
-// rewrite is bit-identical to the old one-thread-per-sample kernel.
-#ifndef NH_NO_APANEL
-// accessory slot of inventory slot k: 0 amulet, 1/2 worn rings by slot order,
-// 3 eyewear; -1 otherwise. Shared by forward and backward (same decision).
-__device__ __forceinline__ int nh_acc_slot(const float* __restrict__ vid,
-    const precision_t* __restrict__ sfeat, int b, int k) {
-    int g = (int)vid[(int64_t)b * NH_INV + k];
-    if (g == NH_PAD_GLYPH) return -1;
-    if (to_float(sfeat[((int64_t)b * NH_INV + k) * NH_SFEAT + 9]) <= 0.5f) return -1;
-    int ot = g - NH_GLYPH_OBJ_OFF, lo, hi, base, cap;
-    if (ot >= 178 && ot <= 188) { lo = 178; hi = 188; base = 0; cap = 1; }
-    else if (ot >= 207 && ot <= 209) { lo = 207; hi = 209; base = 3; cap = 1; }
-    else if (ot >= 150 && ot <= 177) { lo = 150; hi = 177; base = 1; cap = 2; }
-    else return -1;
-    int n = 0; // ordinal among earlier worn slots of the same kind (first owner wins)
-    for (int j = 0; j < k; j++) {
-        int gj = (int)vid[(int64_t)b * NH_INV + j];
-        if (gj == NH_PAD_GLYPH) continue;
-        int oj = gj - NH_GLYPH_OBJ_OFF;
-        if (oj >= lo && oj <= hi
-            && to_float(sfeat[((int64_t)b * NH_INV + j) * NH_SFEAT + 9]) > 0.5f) n++;
-    }
-    return n < cap ? base + n : -1;
-}
-#endif
-#include "pass_fast.cuh"
-static void nh_pass_launch(precision_t* dst, const precision_t* values,
-        const precision_t* features, const float* ids, int disabled, int offset,
-        int B, cudaStream_t stream) {
-    nh_pass_fast_kernel<<<B, 256, 0, stream>>>(dst, values, features, ids, disabled, offset, B);
-}
-static void nh_passbwd_launch(precision_t* dst, const precision_t* gradient,
-        const precision_t* features, const float* ids, int disabled, int offset,
-        int B, cudaStream_t stream) {
-    nh_passbwd_fast_kernel<<<B, 256, 0, stream>>>(dst, gradient, features, ids, disabled, offset, B);
-}
-
-__global__ void nh_patch_max_bwd_kernel(
-    precision_t* __restrict__ t16_io, long long* __restrict__ dw2_acc,
-    const precision_t* __restrict__ dglb, const precision_t* __restrict__ w2,
-    const int* __restrict__ argmax, const precision_t* __restrict__ dmean,
-    const precision_t* __restrict__ dt_extra, int B) {
-    __shared__ float w2s[NH_GLB_HID * NH_P1];
-    __shared__ float t16s[NH_TOK * NH_P1];
-    __shared__ long long dt16s[NH_TOK * NH_P1];
-    __shared__ long long dw2s[NH_GLB_HID * NH_P1];
-    int b = blockIdx.x;
-    if (b >= B) return;
-    for (int i = threadIdx.x; i < NH_GLB_HID * NH_P1; i += blockDim.x) {
-        w2s[i] = to_float(w2[i]);
-        dw2s[i] = 0;
-    }
-    for (int i = threadIdx.x; i < NH_TOK * NH_P1; i += blockDim.x) {
-        t16s[i] = to_float(t16_io[(int64_t)b * (NH_TOK * NH_P1) + i]);
-        dt16s[i] = 0;
-    }
-    __syncthreads();
-    for (int o = threadIdx.x; o < NH_GLB_HID; o += blockDim.x) {
-        float g = to_float(dglb[(int64_t)b * NH_GLB_HID + o]);
-        if (g == 0.0f) continue;
-        int m = argmax[(int64_t)b * NH_GLB_HID + o];
-        for (int k = 0; k < NH_P1; k++) {
-            float dt = g * w2s[o * NH_P1 + k];
-            if (dt != 0.0f)
-                atomicAdd((unsigned long long*)&dt16s[m * NH_P1 + k],
-                          (unsigned long long)(long long)__float2ll_rn(dt * g_nh_fxp));
-            float dw = g * t16s[m * NH_P1 + k];
-            if (dw != 0.0f)
-                atomicAdd((unsigned long long*)&dw2s[o * NH_P1 + k],
-                          (unsigned long long)(long long)__float2ll_rn(dw * g_nh_fxp));
-        }
-    }
-    __syncthreads();
-    for (int i = threadIdx.x; i < NH_GLB_HID * NH_P1; i += blockDim.x)
-        if (dw2s[i] != 0)
-            atomicAdd((unsigned long long*)&dw2_acc[i], (unsigned long long)dw2s[i]);
-    for (int i = threadIdx.x; i < NH_TOK * NH_P1; i += blockDim.x) {
-        float v = nh_fxp_to_float(dt16s[i]);
-        if (dmean) v += to_float(dmean[(int64_t)b * NH_P1 + (i % NH_P1)]) * (1.0f / NH_TOK); // mean path: uniform over tokens
-        if (dt_extra) v += to_float(dt_extra[(int64_t)b * (NH_TOK * NH_P1) + i]); // topk path
-        t16_io[(int64_t)b * (NH_TOK * NH_P1) + i] = from_float(t16s[i] > 0.0f ? v : 0.0f);
-    }
-}
-
-// Decode int32 LE blstats + extra stats and expand to NH_BL_FEAT normalized
-// features (block map = the NH_F_* offsets). Warp per sample: one serial
-// thread per sample is a 200-op latency chain.
-__global__ void nh_blstats_kernel(
-    precision_t* __restrict__ out, const nh_obs_t* __restrict__ obs, int B) {
-    int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    int b = tid / 32, lane = tid % 32;
-    if (b >= B) return;
-    const nh_obs_t* src = obs + (int64_t)b * NH_OBS_SIZE + NH_BL_OFF;
-    const nh_obs_t* ex = src + 4 * NH_BL_RAW;
-    precision_t* dst = out + (int64_t)b * NH_BL_FEAT;
-    for (int j = lane; j < NH_BL_FEAT; j += 32) {
-        float f;
-        if (j < NH_F_HUNGER) {
-            // 25 scaled scalars: blstats minus hunger(21) and condition(25)
-            int i = j + (j >= 21) + (j >= 24);
-            int v = nh_bl_read_i32(src + 4*i);
-            f = NH_BL_ISLOG[i] ? log1pf(fmaxf((float)v, 0.0f)) * NH_BL_SCALE[i]
-                               : (float)v * NH_BL_SCALE[i];
-        } else if (j < NH_F_COND) {
-            int v = nh_bl_read_i32(src + 4*NH_BL_HUNGER);
-            f = (j - NH_F_HUNGER == max(0, min(v, 6))) ? 1.0f : 0.0f;
-        } else if (j < NH_F_PREV) {
-            unsigned int cond = (unsigned int)nh_bl_read_i32(src + 4*NH_BL_CONDITION);
-            f = (float)((cond >> (j - NH_F_COND)) & 1u);
-        } else if (j < NH_F_INV) {
-            f = (j - NH_F_PREV == nh_bl_read_i32(ex + 4)) ? 1.0f : 0.0f;
-        } else if (j < NH_F_FRAC) {
-            f = (float)nh_bl_read_i32(ex + 4*(2 + j - NH_F_INV)) * 0.125f;
-        } else if (j < NH_F_DNUM) {
-            // hp_frac / ene_frac in [0,1]: the "how close to death/empty" ratio
-            int base = (j == NH_F_FRAC) ? NH_BL_HP : NH_BL_ENE;
-            int cur = nh_bl_read_i32(src + 4*base);
-            int mx = nh_bl_read_i32(src + 4*(base + 1));
-            f = fminf(fmaxf((float)cur / (float)(mx > 1 ? mx : 1), 0.0f), 1.0f);
-        } else if (j < NH_F_ENGR) {
-            int v = nh_bl_read_i32(src + 4*NH_BL_DNUM);
-            f = (j - NH_F_DNUM == max(0, min(v, 7))) ? 1.0f : 0.0f;
-        } else if (j < NH_F_SHOP) {
-            // underfoot engraving from ex[0]: any engraving, active Elbereth
-            int v = nh_bl_read_i32(ex);
-            f = (j == NH_F_ENGR) ? (v >= 1 ? 1.0f : 0.0f) : (v >= 2 ? 1.0f : 0.0f);
-        } else if (j < NH_F_SPELL) {
-            // standing on shop goods, and gold/price capped at 1
-            int v = nh_bl_read_i32(ex + 4*(NH_EXTRA_SHOP + (j - NH_F_SHOP)));
-            f = (j == NH_F_SHOP) ? (float)v : (float)v * 0.01f;
-        } else if (j < NH_F_WEIGHT) {
-            // known-spell count/8; per-slot content rides the spell-key path
-            int v = nh_bl_read_i32(ex + 4*(NH_EXTRA_SHOP + 2));
-            f = (float)v * 0.125f;
-        } else if (j < NH_F_ROLE) {
-            // encumbrance: softsign(ratio-1) is 0 at the wall, keeps gradient
-            // through Overloaded (~3x); capacity /1000 (engine caps there)
-            int v = nh_bl_read_i32(ex + 4*(NH_EXTRA_SHOP + 2 + 1 + 4 * NH_SPELL_SLOTS
-                                           + (j - NH_F_WEIGHT)));
-            if (j == NH_F_WEIGHT) {
-                float d = (float)v * 0.01f - 1.0f;
-                f = d / (1.0f + fabsf(d));
-            } else
-                f = (float)v * 0.001f;
-        } else if (j < NH_F_INTRINS) {
-            // role/race/gender one-hots, already 0/1
-            // dead under NH_ID_EMBED: identity flows via the embed channel
-            f = 0.0f; // identity flows via the embed channel
-        } else {
-            f = (float)((nh_bl_read_i32(ex + 4*NH_EX_INTRINS) >> (j - NH_F_INTRINS)) & 1);
-        }
-        // strict [-1,1]: bounds deep-play excursions (AC -15 -> -1.5, hp 300 ->
-        // 1.5, stacked inv counts) — validated neutral-now, deep-safe (n=4)
-        dst[j] = from_float(fminf(fmaxf(f, -1.0f), 1.0f));
-    }
-}
-
-// concat = [local hid | global hid | bl hid | bl raw feats]
-// trigram message branch
-__device__ __forceinline__ int nh_msg_lc(int c) {
-    return (c >= 'A' && c <= 'Z') ? c + 32 : c; // lowercase; keep spaces/punct
-}
-__device__ __forceinline__ int nh_msg_hash(int c0, int c1, int c2) {
-    unsigned key = ((unsigned)c0 << 16) | ((unsigned)c1 << 8) | (unsigned)c2;
-    return (int)((key * 2654435761u) >> (32 - NH_MSG_LOG2V)); // top log2V bits
-}
-// per-position trigram bucket id (-1 for the padded tail / past the null). Ids
-// stay contiguous because the topline is null-terminated, so consumers break
-// at the first -1.
-__global__ void nh_msg_ids_kernel(
-    float* __restrict__ ids, const nh_obs_t* __restrict__ obs, int B) {
-    for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < B * NH_MSG_LEN; i += gridDim.x * blockDim.x) {
-    int b = i / NH_MSG_LEN, t = i % NH_MSG_LEN;
-    if (t > NH_MSG_LEN - 3) {
-        ids[i] = -1.0f;
-        continue;
-    }
-    const nh_obs_t* m = obs + (int64_t)b * NH_OBS_SIZE + NH_MSG_OFF;
-    int c0 = (int)nh_obs_float(m[t]), c1 = (int)nh_obs_float(m[t + 1]), c2 = (int)nh_obs_float(m[t + 2]);
-    if (c0 == 0 || c1 == 0 || c2 == 0) {
-        ids[i] = -1.0f;
-        continue;
-    }
-    ids[i] = (float)nh_msg_hash(nh_msg_lc(c0), nh_msg_lc(c1), nh_msg_lc(c2));
-    }
-}
-// normalized-sum bag: block per sample, one warp = NH_MSG_HID lanes (lane d
-// owns output dim d). Each trigram is one coalesced read of msg_w[id]; sum
-// scaled by 1/sqrt(count+1). No relu (raw signed summary).
-__global__ void nh_msg_pool_kernel(
-    precision_t* __restrict__ out, const precision_t* __restrict__ msg_w,
-    const float* __restrict__ ids, int B) {
-    int b = blockIdx.x;
-    if (b >= B) return;
-    int d = threadIdx.x;
-    const float* mi = ids + (int64_t)b * NH_MSG_LEN;
-    int count = 0; float acc = 0.0f;
-    for (int t = 0; t < NH_MSG_LEN; t++) {
-        int id = (int)mi[t];
-        if (id < 0) break;
-        count++;
-        acc += to_float(msg_w[(int64_t)id * NH_MSG_HID + d]);
-    }
-    out[(int64_t)b * NH_MSG_HID + d] = from_float(acc * rsqrtf((float)count + 1.0f));
-}
-// backward: scatter scale*dout into the trigram-table grad (fixed-point,
-// deterministic). Lane d writes bucket dim d, so the warp hits distinct
-// addresses (no intra-block contention); cross-block collisions on hot
-// buckets are bounded. dout read straight from the concat-grad slice.
-__global__ void nh_msg_bwd_kernel(
-    long long* __restrict__ dmsg_acc, const precision_t* __restrict__ grad_concat,
-    const float* __restrict__ ids, int B) {
-    int b = blockIdx.x;
-    if (b >= B) return;
-    int d = threadIdx.x;
-    const float* mi = ids + (int64_t)b * NH_MSG_LEN;
-    int count = 0;
-    for (int t = 0; t < NH_MSG_LEN; t++) {
-        if ((int)mi[t] < 0) break;
-        count++;
-    }
-    float g = to_float(grad_concat[(int64_t)b * NH_CONCAT + NH_MSG_CONCAT_OFF + d])
-              * rsqrtf((float)count + 1.0f);
-    if (g == 0.0f) return;
-    for (int t = 0; t < count; t++)
-        nh_fxp_atomic_add(&dmsg_acc[(int64_t)(int)mi[t] * NH_MSG_HID + d], g);
-}
-
-
-/* NH_MSG_GEMM: message-table grad as one GEMM, dW = C^T G' with C[b][v] = occurrences of trigram v in sample b and
-   G'[b] = dout[b] / sqrt(count_b + 1). 1 = on, 2 = fixed-point scatter stays live, GEMM result compared (MSG_CHECK). */
-static int nh_msg_gemm_mode() { static int m = getenv("NH_MSG_GEMM") ? atoi(getenv("NH_MSG_GEMM")) : 1; return m; }
-static precision_t *g_msg_C = NULL, *g_msg_G = NULL, *g_msg_sc = NULL, *g_msg_ref = NULL, *g_msg_refcopy = NULL; static int g_msg_B = 0;
-__device__ float g_msg_stats[4];
-static void nh_msg_gemm_init(int B) { /* outside capture */
-    if (!nh_msg_gemm_mode() || g_msg_C) return;
-    assert(cudaMalloc(&g_msg_C, (size_t)B * NH_MSG_VOCAB * sizeof(precision_t)) == cudaSuccess);
-    assert(cudaMalloc(&g_msg_G, (size_t)B * NH_MSG_HID * sizeof(precision_t)) == cudaSuccess);
-    assert(cudaMalloc(&g_msg_sc, (size_t)NH_MSG_VOCAB * NH_MSG_HID * sizeof(precision_t)) == cudaSuccess);
-    assert(cudaMalloc(&g_msg_refcopy, (size_t)NH_MSG_VOCAB * NH_MSG_HID * sizeof(precision_t)) == cudaSuccess); g_msg_B = B;
-}
-__global__ void nh_msg_counts_kernel(precision_t* __restrict__ C, precision_t* __restrict__ G, const precision_t* __restrict__ grad_concat,
-        const float* __restrict__ ids, int B) {
-    static_assert(NH_MSG_LEN <= NH_MSG_HID && NH_MSG_VOCAB % 4 == 0, "one id per thread, four counts per store");
-    int b = blockIdx.x, d = threadIdx.x;
-    const float* mi = ids + (int64_t)b * NH_MSG_LEN;
-    __shared__ int cnt[NH_MSG_VOCAB], count;
-    for (int i = d; i < NH_MSG_VOCAB; i += blockDim.x) cnt[i] = 0;
-    if (d == 0) count = NH_MSG_LEN;
-    __syncthreads();
-    int id = d < NH_MSG_LEN ? (int)mi[d] : 0;
-    if (d < NH_MSG_LEN && id < 0) atomicMin(&count, d); /* the first terminator, as the serial scan found it */
-    __syncthreads();
-    int c = count;
-    G[(int64_t)b * NH_MSG_HID + d] = from_float(to_float(grad_concat[(int64_t)b * NH_CONCAT + NH_MSG_CONCAT_OFF + d]) * rsqrtf((float)c + 1.0f));
-    if (d < c) atomicAdd(&cnt[id], 1);
-    __syncthreads();
-    for (int i = 4 * d; i < NH_MSG_VOCAB; i += 4 * blockDim.x) {
-        precision_t v[4] = {from_float((float)cnt[i]), from_float((float)cnt[i + 1]), from_float((float)cnt[i + 2]), from_float((float)cnt[i + 3])};
-        if (sizeof(precision_t) == 2) *(uint2*)(C + (int64_t)b * NH_MSG_VOCAB + i) = *(const uint2*)v;
-        else for (int k = 0; k < 4; k++) C[(int64_t)b * NH_MSG_VOCAB + i + k] = v[k];
-    }
-}
-__global__ void nh_msg_compare_kernel(const precision_t* __restrict__ ref, const precision_t* __restrict__ got, int n) {
-    float s2 = 0, d2 = 0, mr = 0, md = 0;
-    for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += gridDim.x * blockDim.x) {
-        float a = to_float(ref[i]), b = to_float(got[i]); s2 += a * a; d2 += (a - b) * (a - b); mr = fmaxf(mr, fabsf(a)); md = fmaxf(md, fabsf(a - b));
-    }
-    atomicAdd(&g_msg_stats[0], s2); atomicAdd(&g_msg_stats[1], d2); atomicMax((int*)&g_msg_stats[2], __float_as_int(mr)); atomicMax((int*)&g_msg_stats[3], __float_as_int(md));
-}
-void nethack_msg_report(long epoch) {
-    if (nh_msg_gemm_mode() != 2) return;
-    float st[4], z[4] = {}; cudaDeviceSynchronize(); cudaMemcpyFromSymbol(st, g_msg_stats, sizeof st); cudaMemcpyToSymbol(g_msg_stats, z, sizeof z);
-    fprintf(stderr, "MSG_CHECK epoch=%ld rel_l2 %.2e max_diff/max_ref %.2e\n", epoch, sqrtf(st[1] / fmaxf(st[0], 1e-30f)), st[3] / fmaxf(st[2], 1e-30f));
-    if (getenv("NH_MSG_DUMP") && epoch == 3) {
-        FILE* f = fopen(getenv("NH_MSG_DUMP"), "wb"); size_t vh = (size_t)NH_MSG_VOCAB * NH_MSG_HID;
-        std::vector<precision_t> h((size_t)g_msg_B * NH_MSG_VOCAB);
-        cudaMemcpy(h.data(), g_msg_sc, vh * 2, cudaMemcpyDeviceToHost); fwrite(h.data(), 2, vh, f);
-        cudaMemcpy(h.data(), g_msg_refcopy, vh * 2, cudaMemcpyDeviceToHost); fwrite(h.data(), 2, vh, f);
-        cudaMemcpy(h.data(), g_msg_C, (size_t)g_msg_B * NH_MSG_VOCAB * 2, cudaMemcpyDeviceToHost); fwrite(h.data(), 2, (size_t)g_msg_B * NH_MSG_VOCAB, f);
-        cudaMemcpy(h.data(), g_msg_G, (size_t)g_msg_B * NH_MSG_HID * 2, cudaMemcpyDeviceToHost); fwrite(h.data(), 2, (size_t)g_msg_B * NH_MSG_HID, f);
-        fclose(f);
-    }
-}
-static int nh_msg_grad_shards() {
-    static int shards = getenv("NH_MSG_SHARDS") ? atoi(getenv("NH_MSG_SHARDS")) : 1;
-    assert(shards >= 1 && shards <= 16 && (shards & (shards - 1)) == 0);
-    return shards;
-}
-
-__global__ void nh_msg_bwd_shards_kernel(
-    long long* __restrict__ acc, const precision_t* __restrict__ grad_concat,
-    const float* __restrict__ ids, int B, int shards) {
-    int b = blockIdx.x;
-    if (b >= B) return;
-    int d = threadIdx.x;
-    const float* mi = ids + (int64_t)b * NH_MSG_LEN;
-    int count = 0;
-    for (int t = 0; t < NH_MSG_LEN; t++) {
-        if ((int)mi[t] < 0) break;
-        count++;
-    }
-    float g = to_float(grad_concat[(int64_t)b * NH_CONCAT + NH_MSG_CONCAT_OFF + d])
-        * rsqrtf((float)count + 1.0f);
-    if (g == 0.0f) return;
-    long long q = __float2ll_rn(g * g_nh_fxp);
-    int64_t base = (int64_t)(b & (shards - 1)) * NH_MSG_VOCAB * NH_MSG_HID;
-    for (int t = 0; t < count; t++)
-        atomicAdd((unsigned long long*)&acc[base + (int64_t)(int)mi[t] * NH_MSG_HID + d],
-            (unsigned long long)q);
-}
-
-__global__ void nh_msg_reduce_shards_kernel(precision_t* __restrict__ out,
-        const long long* __restrict__ acc, int shards) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    const int n = NH_MSG_VOCAB * NH_MSG_HID;
-    if (i >= n) return;
-    unsigned long long sum = 0;
-    for (int s = 0; s < shards; s++) sum += (unsigned long long)acc[(int64_t)s * n + i];
-    out[i] = from_float(nh_fxp_to_float((long long)sum));
-}
-
-// spell-key forward: per slot, build the 36-dim input [e_eff(book glyph) |
-// known, lev/7, fail/100, know/20000], key = spk_w . input. Saves inputs +
-// glyph ids for the backward; empty slot -> zero input -> zero key.
-__global__ void nh_spkey_kernel(precision_t* __restrict__ keys,
-    precision_t* __restrict__ sp_in, float* __restrict__ sp_idx,
-    const precision_t* __restrict__ spk_w, const precision_t* __restrict__ e_eff,
-    const nh_obs_t* __restrict__ obs, int B) {
-    // thread per (b, slot, key row); the slot's 16 rows build its input once in shared memory, then each row
-    // runs the original MAC order -> bit-identical.
-    static_assert(NH_SPKEY == 16 && NH_EMBED_DIM == 2 * NH_SPKEY && BLOCK_SIZE % NH_SPKEY == 0, "one half-warp per slot");
-    __shared__ float s_w[NH_SPKEY * NH_SPIN], s_in[BLOCK_SIZE / NH_SPKEY][NH_SPIN];
-    for (int i = threadIdx.x; i < NH_SPKEY * NH_SPIN; i += blockDim.x) s_w[i] = to_float(spk_w[i]);
-    __syncthreads();
-    float* in = s_in[threadIdx.x / NH_SPKEY];
-    for (int t = blockIdx.x * blockDim.x + threadIdx.x; t < B * NH_SPELL_SLOTS * NH_SPKEY; t += gridDim.x * blockDim.x) {
-    int r = t % NH_SPKEY;
-    int bs = t / NH_SPKEY;
-    int b = bs / NH_SPELL_SLOTS, s = bs % NH_SPELL_SLOTS;
-    const nh_obs_t* src = obs + (int64_t)b * NH_OBS_SIZE + NH_BL_OFF
-                           + 4 * (NH_BL_RAW + NH_EXTRA_SHOP + 2 + 1 + 4 * s);
-    int id = (int)nh_obs_float(src[0]) | ((int)nh_obs_float(src[1]) << 8);
-    int g = id > 0 ? min(id + 1906, NH_GLYPH_VOCAB - 1) : -1;
-    __syncwarp();
-    in[2 * r] = g >= 0 ? to_float(e_eff[(int64_t)g * NH_EMBED_DIM + 2 * r]) : 0.0f;
-    in[2 * r + 1] = g >= 0 ? to_float(e_eff[(int64_t)g * NH_EMBED_DIM + 2 * r + 1]) : 0.0f;
-    if (r == 0) {
-        int lev = (int)nh_obs_float(src[4]) | ((int)nh_obs_float(src[5]) << 8);
-        int fail = (int)nh_obs_float(src[8]) | ((int)nh_obs_float(src[9]) << 8);
-        int know = (int)nh_obs_float(src[12]) | ((int)nh_obs_float(src[13]) << 8)
-                 | ((int)nh_obs_float(src[14]) << 16);
-        in[NH_EMBED_DIM + 0] = id > 0 ? 1.0f : 0.0f;
-        in[NH_EMBED_DIM + 1] = fminf((float)lev * 0.142857f, 1.0f);
-        in[NH_EMBED_DIM + 2] = fminf((float)fail * 0.01f, 1.0f);
-        in[NH_EMBED_DIM + 3] = fminf((float)know * 0.00005f, 1.0f);
-        sp_idx[(int64_t)bs] = (float)g;
-    }
-    __syncwarp();
-    precision_t* inb = sp_in + (int64_t)bs * NH_SPIN;
-    for (int c = r; c < NH_SPIN; c += NH_SPKEY) inb[c] = from_float(in[c]);
-    float acc = 0.0f;
-    for (int c = 0; c < NH_SPIN; c++)
-        acc += s_w[r * NH_SPIN + c] * in[c];
-    keys[(int64_t)bs * NH_SPKEY + r] = from_float(fmaxf(acc, 0.0f));
-    }
-}
-
-// inventory-style pool: project each relu'd slot rep, max over slots, bias,
-// relu (mirrors inv2). Saves the argmax slot per (sample, pool dim).
-__global__ void nh_sppool_kernel(precision_t* __restrict__ concat,
-    precision_t* __restrict__ pool, int* __restrict__ amax,
-    const precision_t* __restrict__ keys,
-    const precision_t* __restrict__ spk2_w, const precision_t* __restrict__ spk2_b, int B) {
-    int t = blockIdx.x * blockDim.x + threadIdx.x;
-    if (t >= B * NH_SPKEY) return;
-    int b = t / NH_SPKEY, d = t % NH_SPKEY;
-    float best = -1e30f;
-    int bs = 0;
-    for (int s = 0; s < NH_SPELL_SLOTS; s++) {
-        float acc = 0.0f;
-        for (int k = 0; k < NH_SPKEY; k++)
-            acc += to_float(spk2_w[d * NH_SPKEY + k])
-                 * to_float(keys[((int64_t)b * NH_SPELL_SLOTS + s) * NH_SPKEY + k]);
-        if (acc > best) {
-            best = acc;
-            bs = s;
-        }
-    }
-    amax[t] = bs;
-    float v = fmaxf(best + to_float(spk2_b[d]), 0.0f);
-    pool[t] = from_float(v);
-    concat[(int64_t)b * NH_CONCAT + NH_SPELL_CONCAT_OFF + d] = from_float(v);
-}
-
-// spell sum-channel forward: masked sum x0.2 of relu'd key projections + 4
-// exact doorstep scalars (all in [0,1]; no spells -> minfail 1, maxlev 0,
-// n 0, minret 1).
-__global__ void nh_sp_doorstep_kernel(precision_t* __restrict__ concat,
-    const nh_obs_t* __restrict__ obs, int B) {
-    int t = blockIdx.x * blockDim.x + threadIdx.x;
-    if (t >= B * 4) return;
-    int b = t / 4, d = 2 * NH_SPM + t % 4;
-    float v;
-    {
-        const nh_obs_t* ex = obs + (int64_t)b * NH_OBS_SIZE + NH_BL_OFF + NH_BL_RAW * 4;
-        int mf = 100, ml = 0, n = 0, mr = 20000;
-        for (int s = 0; s < NH_SPELL_SLOTS; s++) {
-            const nh_obs_t* q = ex + 4 * (NH_EXTRA_SHOP + 2 + 1 + 4 * s);
-            int sid = nh_bl_read_i32(q);
-            if (sid <= 0) continue;
-            n++;
-            int lv = nh_bl_read_i32(q + 4), fl = nh_bl_read_i32(q + 8), kn = nh_bl_read_i32(q + 12);
-            if (fl < mf) mf = fl;
-            if (lv > ml) ml = lv;
-            if (kn < mr) mr = kn;
-        }
-        int j = d - 2 * NH_SPM;
-        v = j == 0 ? (float)mf * 0.01f
-          : j == 1 ? (float)ml * (1.0f / 7.0f)
-          : j == 2 ? (float)(n > 8 ? 8 : n) * 0.125f
-                   : (float)mr * 0.00005f;
-        v = fminf(fmaxf(v, 0.0f), 1.0f);
-    }
-    concat[(int64_t)b * NH_CONCAT + NH_SPELL_CONCAT_OFF + d] = from_float(v);
-}
-// dkeys = trunk-MLP grads (pre-staged in dkeys by the spm1 backward GEMM)
-// + pointer grads, gated by the key relu
-__global__ void nh_sp2_dk_kernel(precision_t* __restrict__ dkeys,
-    const precision_t* __restrict__ ptr_dkeys, const precision_t* __restrict__ keys, int B) {
-    int t = blockIdx.x * blockDim.x + threadIdx.x;
-    if (t >= B * NH_SPELL_SLOTS * NH_SPKEY) return;
-    float v = to_float(dkeys[t]) + (ptr_dkeys ? to_float(ptr_dkeys[t]) : 0.0f);
-    if (to_float(keys[t]) <= 0.0f) v = 0.0f;
-    dkeys[t] = from_float(v);
-}
-// backward: scatter the concat-grad spell slice into the fxp dE staging
-// spell-key backward, stage 1: total per-slot rep grad = pool grad routed
-// through relu + argmax + spk2 projection, plus the pointer's key grads;
-// finally masked by the rep's own relu.
-__global__ void nh_spkey_dk_kernel(precision_t* __restrict__ dkeys,
-    const precision_t* __restrict__ grad_concat, const precision_t* __restrict__ pool,
-    const int* __restrict__ amax, const precision_t* __restrict__ spk2_w,
-    const precision_t* __restrict__ keys, const precision_t* __restrict__ ptr_dkeys, int B) {
-    int t = blockIdx.x * blockDim.x + threadIdx.x;
-    if (t >= B * NH_SPELL_SLOTS * NH_SPKEY) return;
-    int b = t / (NH_SPELL_SLOTS * NH_SPKEY);
-    int s = (t / NH_SPKEY) % NH_SPELL_SLOTS;
-    int k = t % NH_SPKEY;
-    float v = ptr_dkeys ? to_float(ptr_dkeys[t]) : 0.0f;
-    for (int d = 0; d < NH_SPKEY; d++) {
-        if (amax[(int64_t)b * NH_SPKEY + d] != s) continue;
-        if (to_float(pool[(int64_t)b * NH_SPKEY + d]) <= 0.0f)
-            continue; // pool relu gate
-        v += to_float(grad_concat[(int64_t)b * NH_CONCAT + NH_SPELL_CONCAT_OFF + d])
-           * to_float(spk2_w[d * NH_SPKEY + k]);
-    }
-    if (to_float(keys[t]) <= 0.0f) v = 0.0f; // rep relu gate
-    dkeys[t] = from_float(v);
-}
-
-// spk2 grads: (16x16 + 16) threads loop the batch; small enough to be cheap
-__global__ void nh_spk2_grad_kernel(precision_t* __restrict__ spk2_wgrad,
-    precision_t* __restrict__ spk2_bgrad, const precision_t* __restrict__ grad_concat,
-    const precision_t* __restrict__ pool, const int* __restrict__ amax,
-    const precision_t* __restrict__ keys, int B) {
-    int t = blockIdx.x * blockDim.x + threadIdx.x;
-    if (t >= NH_SPKEY * (NH_SPKEY + 1)) return;
-    int d = t / (NH_SPKEY + 1), k = t % (NH_SPKEY + 1);
-    float acc = 0.0f;
-    for (int b = 0; b < B; b++) {
-        if (to_float(pool[(int64_t)b * NH_SPKEY + d]) <= 0.0f)
-            continue;
-        float g = to_float(grad_concat[(int64_t)b * NH_CONCAT + NH_SPELL_CONCAT_OFF + d]);
-        if (g == 0.0f) continue;
-        if (k == NH_SPKEY) { // bias
-            acc += g;
-            continue;
-        }
-        int s = amax[(int64_t)b * NH_SPKEY + d];
-        acc += g * to_float(keys[((int64_t)b * NH_SPELL_SLOTS + s) * NH_SPKEY + k]);
-    }
-    if (k == NH_SPKEY) spk2_bgrad[d] = from_float(acc);
-    else spk2_wgrad[d * NH_SPKEY + k] = from_float(acc);
-}
-
-// stage 2: scatter d_embed = spk_w[:, :32]^T . dkey into the fxp dE staging
-__global__ void nh_spkey_dE_kernel(long long* __restrict__ dE_i,
-    const precision_t* __restrict__ dkeys, const precision_t* __restrict__ spk_w,
-    const float* __restrict__ sp_idx, int B) {
-    int t = blockIdx.x * blockDim.x + threadIdx.x;
-    if (t >= B * NH_SPELL_SLOTS * NH_EMBED_DIM) return;
-    int bs = t / NH_EMBED_DIM;
-    int d = t % NH_EMBED_DIM;
-    int g = (int)sp_idx[bs];
-    if (g < 0) return;
-    float acc = 0.0f;
-    for (int r = 0; r < NH_SPKEY; r++)
-        acc += to_float(spk_w[r * NH_SPIN + d]) * to_float(dkeys[(int64_t)bs * NH_SPKEY + r]);
-    if (acc != 0.0f) nh_fxp_atomic_add(&dE_i[(int64_t)g * NH_EMBED_DIM + d], acc);
-}
-
-
-__global__ void nh_concat_kernel(
-    precision_t* __restrict__ out, const precision_t* __restrict__ loc,
-    const precision_t* __restrict__ glb, const precision_t* __restrict__ inv,
-    const precision_t* __restrict__ bl_out, const precision_t* __restrict__ bl_feats,
-    const precision_t* __restrict__ msg, int B) {
-    for (int idx = blockIdx.x * blockDim.x + threadIdx.x; idx < B * NH_CONCAT; idx += gridDim.x * blockDim.x) {
-    int b = idx / NH_CONCAT, c = idx % NH_CONCAT;
-    precision_t val;
-    if (c < NH_LOC_HID)
-        val = loc[(int64_t)b * NH_LOC_HID + c];
-    else if (c < NH_LOC_HID + NH_GLB_HID)
-        val = glb[(int64_t)b * NH_GLB_HID + (c - NH_LOC_HID)];
-    else if (c < NH_LOC_HID + NH_GLB_HID + NH_INVP_DIM)
-        val = inv[(int64_t)b * NH_INV_POOL + (c - NH_LOC_HID - NH_GLB_HID)];
-    else if (c < NH_LOC_HID + NH_GLB_HID + NH_INVP_DIM + NH_BL_HID)
-        val = bl_out[(int64_t)b * NH_BL_HID + (c - NH_LOC_HID - NH_GLB_HID - NH_INVP_DIM)];
-    else if (c < NH_MSG_CONCAT_OFF)
-        val = bl_feats[(int64_t)b * NH_BL_FEAT + (c - NH_LOC_HID - NH_GLB_HID - NH_INVP_DIM - NH_BL_HID)];
-    else if (c < NH_SPELL_CONCAT_OFF)
-        val = msg[(int64_t)b * NH_MSG_HID + (c - NH_MSG_CONCAT_OFF)];
-    else
-        continue; // spell slice: nh_spell_gather_kernel fills it afterwards
-    out[idx] = val;
-    }
-}
-
-// NH_GLUE_FAST: same outputs as nh_concat_kernel / nh_msg_pool_kernel. Concat: two columns per thread over the copied prefix only.
-static bool nh_glue_fast() { static int m = getenv("NH_GLUE_FAST") ? atoi(getenv("NH_GLUE_FAST")) : 1; return m; }
-struct alignas(2 * sizeof(precision_t)) nh_p2 { precision_t x, y; };
-static_assert(NH_LOC_HID % 2 == 0 && NH_GLB_HID % 2 == 0 && NH_INVP_DIM % 2 == 0 && NH_INV_POOL % 2 == 0 && NH_BL_HID % 2 == 0
-    && NH_BL_FEAT % 2 == 0 && NH_MSG_HID % 2 == 0 && NH_CONCAT % 2 == 0 && NH_MSG_CONCAT_OFF % 2 == 0, "nh_concat2 pairs");
-__global__ void nh_concat2_kernel(
-    precision_t* __restrict__ out, const precision_t* __restrict__ loc,
-    const precision_t* __restrict__ glb, const precision_t* __restrict__ inv,
-    const precision_t* __restrict__ bl_out, const precision_t* __restrict__ bl_feats,
-    const precision_t* __restrict__ msg, int B) {
-    constexpr int NP = NH_SPELL_CONCAT_OFF / 2, C1 = NH_LOC_HID, C2 = C1 + NH_GLB_HID, C3 = C2 + NH_INVP_DIM, C4 = C3 + NH_BL_HID;
-    for (int64_t idx = (int64_t)blockIdx.x * blockDim.x + threadIdx.x; idx < (int64_t)B * NP; idx += (int64_t)gridDim.x * blockDim.x) {
-        int b = (int)(idx / NP), c = (int)(idx % NP) * 2;
-        const precision_t* s = c < C1 ? loc + (int64_t)b * NH_LOC_HID + c
-            : c < C2 ? glb + (int64_t)b * NH_GLB_HID + c - C1
-            : c < C3 ? inv + (int64_t)b * NH_INV_POOL + c - C2
-            : c < C4 ? bl_out + (int64_t)b * NH_BL_HID + c - C3
-            : c < NH_MSG_CONCAT_OFF ? bl_feats + (int64_t)b * NH_BL_FEAT + c - C4
-            : msg + (int64_t)b * NH_MSG_HID + c - NH_MSG_CONCAT_OFF;
-        *(nh_p2*)(out + (int64_t)b * NH_CONCAT + c) = *(const nh_p2*)s;
-    }
-}
-// message bag with the ids staged in smem and 8 row loads in flight; adds in the same order as nh_msg_pool_kernel
-__global__ void nh_msg_pool2_kernel(
-    precision_t* __restrict__ out, const precision_t* __restrict__ msg_w,
-    const float* __restrict__ ids, int B) {
-    __shared__ int sid[NH_MSG_LEN]; __shared__ int scount;
-    int b = blockIdx.x, d = threadIdx.x;
-    if (d == 0) scount = NH_MSG_LEN;
-    for (int i = d; i < NH_MSG_LEN; i += blockDim.x) sid[i] = (int)ids[(int64_t)b * NH_MSG_LEN + i];
-    __syncthreads();
-    for (int i = d; i < NH_MSG_LEN; i += blockDim.x) if (sid[i] < 0) atomicMin(&scount, i);
-    __syncthreads();
-    int count = scount, t = 0; float acc = 0.0f;
-    for (; t + 8 <= count; t += 8) {
-        float v[8];
-        for (int u = 0; u < 8; u++) v[u] = to_float(msg_w[(int64_t)sid[t + u] * NH_MSG_HID + d]);
-        for (int u = 0; u < 8; u++) acc += v[u];
-    }
-    for (; t < count; t++) acc += to_float(msg_w[(int64_t)sid[t] * NH_MSG_HID + d]);
-    out[(int64_t)b * NH_MSG_HID + d] = from_float(acc * rsqrtf((float)count + 1.0f));
-}
-
-// Copy a per-sample slice [offset, offset+n) of a (B, stride) tensor into (B, n).
-__global__ void nh_slice_kernel(
-    precision_t* __restrict__ dst, const precision_t* __restrict__ src,
-    int B, int stride, int offset, int n) {
-    int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    if (idx >= B * n) return;
-    dst[idx] = src[(idx / n) * stride + offset + idx % n];
-}
-
-// inventory entity branch
-
-__global__ void nh_inv_decode_kernel(
-    float* __restrict__ idx, const nh_obs_t* __restrict__ obs, int B, int off) {
-    for (int t = blockIdx.x * blockDim.x + threadIdx.x; t < B * NH_INV; t += gridDim.x * blockDim.x) {
-    int b = t / NH_INV, s = t % NH_INV;
-    const nh_obs_t* src = obs + (int64_t)b * NH_OBS_SIZE + off + 2 * s;
-    int g = (int)nh_obs_float(src[0]) | ((int)nh_obs_float(src[1]) << 8);
-    idx[t] = (float)max(0, min(g, NH_GLYPH_VOCAB - 1));
-    }
-}
-
-// T_inv[g,k] = dot(E[g,:], inv1_w[k,:]) — 5977x16, sequential inner loop
-__global__ void nh_inv_table_kernel(precision_t* __restrict__ T,
-    const precision_t* __restrict__ E, const precision_t* __restrict__ w1) {
-    for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < NH_GLYPH_VOCAB * NH_INV_HID; i += gridDim.x * blockDim.x) {
-    int g = i / NH_INV_HID, k = i % NH_INV_HID;
-    float acc = 0.0f;
-    for (int d = 0; d < NH_EMBED_DIM; d++)
-        acc += to_float(E[g * NH_EMBED_DIM + d]) * to_float(w1[k * NH_EMBED_DIM + d]);
-    T[i] = from_float(acc);
-    }
-}
-
-// Expand the 8 gated int8 state fields into NH_SFEAT normalized features.
-// Sentinels stay honest: unknown spe contributes (0 known-bit, 0 value).
-__global__ void nh_inv_sfeat_kernel(precision_t* __restrict__ out,
-    const nh_obs_t* __restrict__ obs, int B) {
-    int t = blockIdx.x * blockDim.x + threadIdx.x;
-    if (t >= B * NH_INV) return;
-    int b = t / NH_INV, s = t % NH_INV;
-    const nh_obs_t* src = obs + (int64_t)b * NH_OBS_SIZE + NH_INVST_OFF + s * NH_ST_RAW;
-    int st[NH_ST_RAW];
-    for (int j = 0; j < NH_ST_RAW; j++) {
-        int v = (int)nh_obs_float(src[j]);
-        st[j] = v >= 128 ? v - 256 : v; // bytes -> int8
-    }
-    precision_t* f = out + (int64_t)t * NH_SFEAT;
-    for (int c = 0; c < 4; c++) f[c] = from_float(st[0] == c ? 1.0f : 0.0f);
-    int spe_known = st[1] != -128;
-    f[4] = from_float((float)spe_known);
-    // strict [-1,1]: spe clamp/7; quantity LINEAR capped (log-squash
-    // regressed ammo-count .88->.76 across two seeds — counts want scale)
-    f[5] = from_float(spe_known ? fmaxf(fminf((float)st[1], 7.0f), -7.0f) * (1.0f / 7.0f) : 0.0f);
-    f[6] = from_float(fminf(fmaxf((float)st[2], 0.0f), 30.0f) * (1.0f / 30.0f));
-    f[7] = from_float((float)st[3] * (1.0f / 3.0f));
-    f[8] = from_float((float)st[4] * (1.0f / 3.0f));
-    for (int c = 0; c < 7; c++)
-        f[9 + c] = from_float((float)((st[5] >> c) & 1));
-    f[16] = from_float((float)st[6]);
-    // armor slot category one-hot (suit/shield/helm/gloves/boots/cloak/shirt)
-    // from the slot glyph via the engine's baked otyp->ARM_* table
-    const nh_obs_t* gsrc = obs + (int64_t)b * NH_OBS_SIZE + NH_INV_OFF + 2 * s;
-    int g = (int)nh_obs_float(gsrc[0]) + ((int)nh_obs_float(gsrc[1]) << 8);
-    int ot = g - NH_GLYPH_OBJ_OFF;
-    int cat = (ot >= 0 && ot < NH_NUM_OBJECTS) ? nh_obj_armcat_dev[ot] : -1;
-    for (int c = 0; c < 7; c++)
-        f[17 + c] = from_float(cat == c ? 1.0f : 0.0f);
-}
-
-static void nh_sfeat_launch(precision_t* out, const nh_obs_t* obs, int B, cudaStream_t stream) {
-    nh_inv_sfeat_kernel<<<grid_size(B * NH_INV), BLOCK_SIZE, 0, stream>>>(out, obs, B);
-}
-
-__global__ void nh_inv_gather_kernel(precision_t* __restrict__ out,
-    const precision_t* __restrict__ T, const precision_t* __restrict__ b1,
-    const precision_t* __restrict__ ws, const precision_t* __restrict__ sfeat,
-    const float* __restrict__ idx, const precision_t* __restrict__ Tt,
-    const float* __restrict__ idxt, int B) {
-    for (int t = blockIdx.x * blockDim.x + threadIdx.x; t < B * NH_INV_FLAT; t += gridDim.x * blockDim.x) {
-    int b = t / NH_INV_FLAT, r = t % NH_INV_FLAT;
-    int s = r / NH_INV_HID, k = r % NH_INV_HID;
-    int g = (int)idx[b * NH_INV + s];
-    float v = to_float(T[g * NH_INV_HID + k]) + to_float(b1[k]);
-    // discovered-type channel: pad = unknown identity, hard zero contribution
-    int gt = (int)idxt[b * NH_INV + s];
-    if (gt != NH_GLYPH_VOCAB - 1)
-        v += to_float(Tt[gt * NH_INV_HID + k]);
-    const precision_t* f = sfeat + ((int64_t)b * NH_INV + s) * NH_SFEAT;
-    for (int j = 0; j < NH_SFEAT; j++)
-        v += to_float(ws[k * NH_SFEAT + j]) * to_float(f[j]);
-    out[t] = from_float(v > 0.0f ? v : 0.0f);
-    }
-}
-
-// Pooled inventory summary for the trunk: per-slot 32 -> 128 with the
-// elementwise max over the 55 slots folded in (patch-encoder trick — the
-// (B,55,128) tokens never exist). Fixed slot order + strict > keep argmax
-// deterministic; ties (empty pad slots are identical) resolve to the lowest
-// slot, matching torch.max in the test reference.
-__global__ void nh_inv_max_kernel(precision_t* __restrict__ pool_out,
-    int* __restrict__ argmax, const precision_t* __restrict__ inv_out,
-    const precision_t* __restrict__ w2, const precision_t* __restrict__ b2, int B) {
-    __shared__ float w2s[NH_INV_POOL * NH_INV_HID];
-    __shared__ float ss[NH_INV_FLAT];
-    int b = blockIdx.x;
-    if (b >= B) return;
-    for (int i = threadIdx.x; i < NH_INV_POOL * NH_INV_HID; i += blockDim.x)
-        w2s[i] = to_float(w2[i]);
-    for (int i = threadIdx.x; i < NH_INV_FLAT; i += blockDim.x)
-        ss[i] = to_float(inv_out[(int64_t)b * NH_INV_FLAT + i]);
-    __syncthreads();
-    for (int o = threadIdx.x; o < NH_INV_POOL; o += blockDim.x) {
-        float best = -1e30f;
-        int bm = 0;
-        for (int s = 0; s < NH_INV; s++) {
-            float v = 0.0f;
-            for (int k = 0; k < NH_INV_HID; k++)
-                v += w2s[o * NH_INV_HID + k] * ss[s * NH_INV_HID + k];
-            if (v > best) {
-                best = v;
-                bm = s;
-            }
-        }
-        pool_out[(int64_t)b * NH_INV_POOL + o] = from_float(fmaxf(best + to_float(b2[o]), 0.0f));
-        argmax[(int64_t)b * NH_INV_POOL + o] = bm;
-    }
-}
-
-// Backward through the pooled max: dpool is already relu-masked (and b2's
-// grad accumulated) by nh_relu_bias_bwd. dW2 stages in fixed-point smem; ds
-// lands in inv_grad — every entry written, so callers skip the memset — where
-// the pointer-decoder key grads and the slot relu mask are applied next.
-// w2/inv_out are read through L2 (smem holds the two fxp accumulators: 46KB).
-__global__ void nh_inv_max_bwd_kernel(precision_t* __restrict__ inv_grad,
-    long long* __restrict__ dw2_acc, const precision_t* __restrict__ dpool,
-    const precision_t* __restrict__ w2, const precision_t* __restrict__ inv_out,
-    const int* __restrict__ argmax, int B) {
-    __shared__ long long dss[NH_INV_FLAT];
-    __shared__ long long dw2s[NH_INV_POOL * NH_INV_HID];
-    int b = blockIdx.x;
-    if (b >= B) return;
-    for (int i = threadIdx.x; i < NH_INV_FLAT; i += blockDim.x) dss[i] = 0;
-    for (int i = threadIdx.x; i < NH_INV_POOL * NH_INV_HID; i += blockDim.x) dw2s[i] = 0;
-    __syncthreads();
-    for (int o = threadIdx.x; o < NH_INV_POOL; o += blockDim.x) {
-        float g = to_float(dpool[(int64_t)b * NH_INV_POOL + o]);
-        if (g == 0.0f) continue;
-        int m = argmax[(int64_t)b * NH_INV_POOL + o];
-        for (int k = 0; k < NH_INV_HID; k++) {
-            float dt = g * to_float(w2[o * NH_INV_HID + k]);
-            if (dt != 0.0f)
-                nh_fxp_atomic_add(&dss[m * NH_INV_HID + k], dt);
-            float dw = g * to_float(inv_out[(int64_t)b * NH_INV_FLAT + m * NH_INV_HID + k]);
-            if (dw != 0.0f)
-                dw2s[o * NH_INV_HID + k] = (long long)__float2ll_rn(dw * g_nh_fxp);
-        }
-    }
-    __syncthreads();
-    for (int i = threadIdx.x; i < NH_INV_POOL * NH_INV_HID; i += blockDim.x)
-        if (dw2s[i] != 0)
-            atomicAdd((unsigned long long*)&dw2_acc[i], (unsigned long long)dw2s[i]);
-    for (int i = threadIdx.x; i < NH_INV_FLAT; i += blockDim.x)
-        inv_grad[(int64_t)b * NH_INV_FLAT + i] = from_float(nh_fxp_to_float(dss[i]));
-}
-
-// dT_inv scatter, plain global fxp atomics: 55x16 per sample is too small
-// for the hot-row machinery to pay
-__global__ void nh_dTinv_scatter_kernel(long long* __restrict__ dT,
-    const precision_t* __restrict__ dflat, const float* __restrict__ idx, int64_t n,
-    int skip_pad) {
-    int64_t t = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
-    if (t >= n) return;
-    float v = to_float(dflat[t]);
-    if (v == 0.0f) return;
-    int g = (int)idx[t / NH_INV_HID];
-    // true-glyph channel: pad slots contributed hard zero in the forward
-    if (skip_pad && g == NH_GLYPH_VOCAB - 1) return;
-    nh_fxp_atomic_add(&dT[(int64_t)g * NH_INV_HID + t % NH_INV_HID], v);
-}
-
-__global__ void nh_add_inplace_kernel(precision_t* __restrict__ dst,
-    const precision_t* __restrict__ src, int n) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < n) dst[i] = from_float(to_float(dst[i]) + to_float(src[i]));
-}
-/* the four post-join embed-grad adds (inv GEMM, true GEMM, dE_i, dE_s) in one pass, same order and roundings */
-__global__ void nh_dE_flush_kernel(precision_t* __restrict__ e, const precision_t* __restrict__ t1, const precision_t* __restrict__ t2,
-    const long long* __restrict__ di, const long long* __restrict__ ds, int n) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= n) return;
-    float v = to_float(e[i]);
-    v = to_float(from_float(v + to_float(t1[i])));
-    v = to_float(from_float(v + to_float(t2[i])));
-    v = to_float(from_float(v + to_float(from_float(nh_fxp_to_float(di[i])))));
-    e[i] = from_float(v + to_float(from_float(nh_fxp_to_float(ds[i]))));
-}
-static precision_t* g_nh_dEt2 = NULL;
-
-// Fused relu backward + bias grad: masks grad in place against out and
-// accumulates the per-column sum into fixed-point bias_acc. Launch via
-// nh_colsum_grid so (gridDim*blockDim) % dim == 0: each thread's column is
-// then fixed across its grid-stride, so the sum lives in one register (fixed
-// order -> deterministic) and costs one quantize + global atomic.
-__global__ void nh_relu_bias_bwd_kernel(
-    precision_t* __restrict__ grad, const precision_t* __restrict__ out,
-    long long* __restrict__ bias_acc, int64_t total, int dim) {
-    extern __shared__ long long sdata[];
-    for (int j = threadIdx.x; j < dim; j += blockDim.x) sdata[j] = 0;
-    __syncthreads();
-    int64_t i0 = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
-    int64_t stride = (int64_t)gridDim.x * blockDim.x;
-    float acc = 0.0f;
-    for (int64_t i = i0; i < total; i += stride) {
-        // branch-free: a divergent store-vs-load branch here runs ~3x slower
-        float g = to_float(out[i]) > 0.0f ? to_float(grad[i]) : 0.0f;
-        grad[i] = from_float(g);
-        acc += g;
-    }
-    if (acc != 0.0f) nh_fxp_atomic_add(&sdata[(int)(i0 % dim)], acc);
-    __syncthreads();
-    for (int j = threadIdx.x; j < dim; j += blockDim.x)
-        if (sdata[j] != 0) atomicAdd((unsigned long long*)&bias_acc[j], (unsigned long long)sdata[j]);
-}
-
-// bias-grad column sums without a relu mask (NH_ENT_LINPOOL: linear last entity layer)
-__global__ void nh_bias_bwd_kernel(
-    precision_t* __restrict__ grad, const precision_t* __restrict__ out,
-    long long* __restrict__ bias_acc, int64_t total, int dim) {
-    extern __shared__ long long sdata[];
-    for (int j = threadIdx.x; j < dim; j += blockDim.x) sdata[j] = 0;
-    __syncthreads();
-    int64_t i0 = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
-    int64_t stride = (int64_t)gridDim.x * blockDim.x;
-    float acc = 0.0f;
-    for (int64_t i = i0; i < total; i += stride) acc += to_float(grad[i]);
-    if (acc != 0.0f) nh_fxp_atomic_add(&sdata[(int)(i0 % dim)], acc);
-    __syncthreads();
-    for (int j = threadIdx.x; j < dim; j += blockDim.x)
-        if (sdata[j] != 0) atomicAdd((unsigned long long*)&bias_acc[j], (unsigned long long)sdata[j]);
-}
-// NH_ENT_LINPOOL: the last per-entity layer (inventory / monster / item / spell MLPs)
-// is linear before sum|max pooling; default keeps the relu.
-#ifdef NH_ENT_LINPOOL
-#define NH_ENT_LAST(A, W, O, BIAS) do { puf_mm((A), (W), (O), stream); \
-    int64_t nn_ = numel((O)->shape); int dd_ = (int)(O)->shape[ndim((O)->shape) - 1]; \
-    nh_bias_kernel<<<grid_size(nn_), BLOCK_SIZE, 0, stream>>>((O)->data, (BIAS).data, (int)nn_, dd_); } while (0)
-#define NH_ENT_LAST_BWD nh_bias_bwd_kernel
-#else
-#define NH_ENT_LAST(A, W, O, BIAS) NH_MM_BR(A, W, O, BIAS)
-#define NH_ENT_LAST_BWD nh_relu_bias_bwd_kernel
-#endif
-static inline int nh_colsum_grid(int64_t total, int dim) {
-    int64_t g = (total + BLOCK_SIZE - 1) / BLOCK_SIZE;
-    if (g > 1024) g = 1024;
-    while ((g * BLOCK_SIZE) % dim) g++;
-    return (int)g;
-}
-
-#include "ent_bwd_fused.cuh"
-#include "ent_pack.cuh"
-#ifdef NH_NOPASS
-#define NH_INV_NOPASS 7
-#else
-#define NH_INV_NOPASS 0
-#endif
-#include "inv_fused.cuh"
-static int nh_ptr_fused_mode();
-#include "inv_wide.cuh"
-#include "tok_table.cuh"
-__device__ long long g_nh_dup_acc[4096];
-
-template<int N, int PAD, int OFF, int DIM>
-static void nh_entity_pool_backward(precision_t* dv, const precision_t* gc,
-        const float* am, const float* gid, const precision_t* out,
-        long long* bias, float eps, int B, cudaStream_t stream) {
-    int64_t total = (int64_t)B * N * DIM;
-    int bias_grid = nh_colsum_grid(total, DIM);
-    nh_min_dv_kernel<<<grid_size(total), BLOCK_SIZE, 0, stream>>>(
-        dv, gc, am, gid, eps, N, PAD, OFF, B);
-    static int skip = getenv("NH_PROBE_SKIP_RBB") ? atoi(getenv("NH_PROBE_SKIP_RBB")) : 0;
-    if (skip) return;
-    NH_ENT_LAST_BWD<<<bias_grid, BLOCK_SIZE, DIM * sizeof(long long), stream>>>(
-        dv, out, bias, total, DIM);
-    static int dup = getenv("NH_PROBE_DUP_RBB") ? atoi(getenv("NH_PROBE_DUP_RBB")) : 0;
-    static long long* dup_acc = NULL; if (dup && !dup_acc) assert(cudaGetSymbolAddress((void**)&dup_acc, g_nh_dup_acc) == cudaSuccess);
-    if (dup) NH_ENT_LAST_BWD<<<bias_grid, BLOCK_SIZE, DIM * sizeof(long long), stream>>>(dv, out, dup_acc, total, DIM);
-}
-
-static void nh_relu_bias_backward(precision_t* grad, const precision_t* out,
-    long long* bias_acc, int64_t total, int dim, cudaStream_t stream) {
-    static int skip = getenv("NH_PROBE_SKIP_RBB") ? atoi(getenv("NH_PROBE_SKIP_RBB")) : 0; /* timing bound only: wrong gradients */
-    if (skip) return;
-    static int dup = getenv("NH_PROBE_DUP_RBB") ? atoi(getenv("NH_PROBE_DUP_RBB")) : 0; /* exact price: the mask is idempotent, the extra sums go to scratch */
-    static long long* dup_acc = NULL; if (dup && !dup_acc) assert(cudaGetSymbolAddress((void**)&dup_acc, g_nh_dup_acc) == cudaSuccess);
-    if (dup) { assert(dim <= 4096); nh_relu_bias_bwd_kernel<<<nh_colsum_grid(total, dim), BLOCK_SIZE, dim * sizeof(long long), stream>>>(grad, out, dup_acc, total, dim); }
-    nh_relu_bias_bwd_kernel<<<nh_colsum_grid(total, dim), BLOCK_SIZE, dim * sizeof(long long), stream>>>(
-        grad, out, bias_acc, total, dim);
-}
-
-// NH_SLICE_RB: nh_slice_kernel + nh_relu_bias_bwd_kernel in one pass (same grid and accumulation order: identical outputs)
-__global__ void nh_slice_relu_bias_bwd_kernel(precision_t* __restrict__ grad, const precision_t* __restrict__ src, int off,
-    const precision_t* __restrict__ out, long long* __restrict__ bias_acc, int64_t total, int dim) {
-    extern __shared__ long long sdata[];
-    for (int j = threadIdx.x; j < dim; j += blockDim.x) sdata[j] = 0;
-    __syncthreads();
-    int64_t i0 = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
-    int64_t stride = (int64_t)gridDim.x * blockDim.x;
-    float acc = 0.0f;
-    for (int64_t i = i0; i < total; i += stride) {
-        float g = to_float(out[i]) > 0.0f ? to_float(src[(i / dim) * NH_CONCAT + off + i % dim]) : 0.0f;
-        grad[i] = from_float(g);
-        acc += g;
-    }
-    if (acc != 0.0f) nh_fxp_atomic_add(&sdata[(int)(i0 % dim)], acc);
-    __syncthreads();
-    for (int j = threadIdx.x; j < dim; j += blockDim.x)
-        if (sdata[j] != 0) atomicAdd((unsigned long long*)&bias_acc[j], (unsigned long long)sdata[j]);
-}
-static void nh_slice_relu_bias_backward(precision_t* grad, const precision_t* grad_concat, int off, const precision_t* out,
-    long long* bias_acc, int B, int dim, cudaStream_t stream) {
-    static int on = getenv("NH_SLICE_RB") ? atoi(getenv("NH_SLICE_RB")) : 1;
-    static int probe = getenv("NH_PROBE_SKIP_RBB") || getenv("NH_PROBE_DUP_RBB");
-    if (!on || probe) {
-        nh_slice_kernel<<<grid_size(B * dim), BLOCK_SIZE, 0, stream>>>(grad, grad_concat, B, NH_CONCAT, off, dim);
-        nh_relu_bias_backward(grad, out, bias_acc, (int64_t)B * dim, dim, stream);
-        return;
-    }
-    nh_slice_relu_bias_bwd_kernel<<<nh_colsum_grid((int64_t)B * dim, dim), BLOCK_SIZE, dim * sizeof(long long), stream>>>(
-        grad, grad_concat, off, out, bias_acc, (int64_t)B * dim, dim);
-}
-
-// Cast the packed fixed-point bias accumulators to their grad tensors in one launch.
-__global__ void nh_bias_flush_kernel(
-    const long long* __restrict__ acc,
-    precision_t* __restrict__ d0, int n0, precision_t* __restrict__ d1, int n1,
-    precision_t* __restrict__ d2, int n2, precision_t* __restrict__ d3, int n3,
-    precision_t* __restrict__ d4, int n4, precision_t* __restrict__ d5, int n5,
-    precision_t* __restrict__ d6, int n6) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    float v = i < n0 + n1 + n2 + n3 + n4 + n5 + n6 ? nh_fxp_to_float(acc[i]) : 0.0f;
-    if (i < n0) d0[i] = from_float(v);
-    else if ((i -= n0) < n1) d1[i] = from_float(v);
-    else if ((i -= n1) < n2) d2[i] = from_float(v);
-    else if ((i -= n2) < n3) d3[i] = from_float(v);
-    else if ((i -= n3) < n4) d4[i] = from_float(v);
-    else if ((i -= n4) < n5) d5[i] = from_float(v);
-    else if ((i -= n5) < n6) d6[i] = from_float(v);
-}
-
-// embedding backward
-// Both views are linear in the embeddings, so dE is a scatter-add of per-cell
-// 32-dim grad vectors into glyph rows. The dominant glyphs (unexplored stone,
-// floor, walls cover ~80% of cells) contend on the same rows; per-block smem
-// accumulators for the top-NH_HOT_T glyphs absorb that, the cold tail goes
-// straight to global atomics. Every element quantizes exactly once.
-
-// Per-minibatch glyph histogram (per-block smem: hot counters would otherwise
-// serialize global atomics).
-__global__ void nh_hist_kernel(int* __restrict__ counts, const float* __restrict__ idx, int N) {
-    __shared__ int hist[NH_GLYPH_VOCAB];
-    for (int i = threadIdx.x; i < NH_GLYPH_VOCAB; i += blockDim.x) hist[i] = 0;
-    __syncthreads();
-    int chunk = (N + gridDim.x - 1) / gridDim.x;
-    int start = blockIdx.x * chunk, end = min(start + chunk, N);
-    for (int i = start + threadIdx.x; i < end; i += blockDim.x)
-        atomicAdd(&hist[(int)idx[i]], 1);
-    __syncthreads();
-    for (int g = threadIdx.x; g < NH_GLYPH_VOCAB; g += blockDim.x)
-        if (hist[g]) atomicAdd(&counts[g], hist[g]);
-}
-
-// Top-K glyphs by count (single block; counts are consumed).
-// hot_map must be pre-set to -1.
-__global__ void nh_hot_select_kernel(
-    int* __restrict__ hot_map, int* __restrict__ hot_list, int* __restrict__ hot_n,
-    int* __restrict__ counts, int K) {
-    __shared__ int best_v[1024], best_g[1024];
-    int tid = threadIdx.x;
-    for (int k = 0; k < K; k++) {
-        int bv = 0, bg = -1;
-        for (int g = tid; g < NH_GLYPH_VOCAB; g += blockDim.x)
-            if (counts[g] > bv) {
-                bv = counts[g];
-                bg = g;
-            }
-        best_v[tid] = bv; best_g[tid] = bg;
-        __syncthreads();
-        for (int off = blockDim.x / 2; off > 0; off >>= 1) {
-            if (tid < off && best_v[tid + off] > best_v[tid]) {
-                best_v[tid] = best_v[tid + off]; best_g[tid] = best_g[tid + off];
-            }
-            __syncthreads();
-        }
-        if (tid == 0 && best_g[0] >= 0) {
-            hot_map[best_g[0]] = k;
-            hot_list[k] = best_g[0];
-            counts[best_g[0]] = 0;
-            *hot_n = k + 1;
-        }
-        __syncthreads();
-    }
-}
-
-// Local-view dE scatter: add each crop cell's 32-dim grad vector (contiguous
-// in dvec) into its glyph's embed-grad row.
-__global__ void nh_dE_scatter_kernel(
-    long long* __restrict__ dE_i, const precision_t* __restrict__ dvec,
-    const float* __restrict__ gidx, const int* __restrict__ hot_map,
-    const int* __restrict__ hot_list, const int* __restrict__ hot_n,
-    int64_t ncell) {
-    extern __shared__ long long acc_s[]; // NH_HOT_T x NH_EMBED_DIM
-    for (int i = threadIdx.x; i < NH_HOT_T * NH_EMBED_DIM; i += blockDim.x)
-        acc_s[i] = 0;
-    __syncthreads();
-    int64_t total = ncell * NH_EMBED_DIM;
-    for (int64_t t = (int64_t)blockIdx.x * blockDim.x + threadIdx.x; t < total;
-         t += (int64_t)gridDim.x * blockDim.x) {
-        float v = to_float(dvec[t]);
-        if (v == 0.0f) continue;
-        unsigned long long q = (unsigned long long)(long long)__float2ll_rn(v * g_nh_fxp);
-        if (q == 0) continue;
-        int d = t % NH_EMBED_DIM;
-        int g = (int)gidx[t / NH_EMBED_DIM];
-        int slot = hot_map[g];
-        if (slot >= 0) atomicAdd((unsigned long long*)&acc_s[slot * NH_EMBED_DIM + d], q);
-        else atomicAdd((unsigned long long*)&dE_i[(int64_t)g * NH_EMBED_DIM + d], q);
-    }
-    __syncthreads();
-    int n = *hot_n;
-    for (int i = threadIdx.x; i < n * NH_EMBED_DIM; i += blockDim.x) {
-        long long v = acc_s[i];
-        if (v != 0)
-            atomicAdd((unsigned long long*)&dE_i[(int64_t)hot_list[i / NH_EMBED_DIM] * NH_EMBED_DIM + i % NH_EMBED_DIM],
-                      (unsigned long long)v);
-    }
-}
-
-// Global-view dT scatter: dT[g, pos*P1+k] += dt16[b, tk*P1+k] for every
-// (token, position) occurrence of glyph g. One thread per (b, tk, k) element,
-// quantized once; the 32 positions then add the same integer (hot glyphs via
-// smem, cold straight to global — same scheme as the old conv1 dT scatter).
-__global__ void nh_dT_patch_scatter_kernel(
-    long long* __restrict__ dT_i, const precision_t* __restrict__ dt16,
-    const float* __restrict__ idx, const int* __restrict__ hot_map,
-    const int* __restrict__ hot_list, const int* __restrict__ hot_n, int pad, int B) {
-    extern __shared__ long long acc_s[]; // NH_HOT_G x NH_TROW
-    for (int i = threadIdx.x; i < NH_HOT_G * NH_TROW; i += blockDim.x)
-        acc_s[i] = 0;
-    __syncthreads();
-    int64_t total = (int64_t)B * NH_TOK * NH_P1;
-    for (int64_t t = (int64_t)blockIdx.x * blockDim.x + threadIdx.x; t < total;
-         t += (int64_t)gridDim.x * blockDim.x) {
-        float g = to_float(dt16[t]);
-        if (g == 0.0f) continue;
-        unsigned long long q = (unsigned long long)(long long)__float2ll_rn(g * g_nh_fxp);
-        if (q == 0) continue;
-        int k = t % NH_P1;
-        int tk = (t / NH_P1) % NH_TOK;
-        int64_t b = t / (NH_P1 * NH_TOK);
-        int r0 = (tk / NH_PX) * NH_PH, c0 = (tk % NH_PX) * NH_PW;
-        const float* gi = idx + b * NH_MGRID;
-        #pragma unroll
-        for (int pos = 0; pos < NH_PCELLS; pos++) {
-            int r = r0 + pos / NH_PW, c = c0 + pos % NH_PW;
-            int gl = (r < NH_MAPH && c < NH_MAPW) ? (int)gi[r * NH_MAPW + c] : pad;
-            int slot = hot_map[gl];
-            if (slot >= 0) atomicAdd((unsigned long long*)&acc_s[slot * NH_TROW + pos * NH_P1 + k], q);
-            else atomicAdd((unsigned long long*)&dT_i[(int64_t)gl * NH_TROW + pos * NH_P1 + k], q);
-        }
-    }
-    __syncthreads();
-    int n = *hot_n;
-    for (int i = threadIdx.x; i < n * NH_TROW; i += blockDim.x) {
-        long long v = acc_s[i];
-        if (v != 0)
-            atomicAdd((unsigned long long*)&dT_i[(int64_t)hot_list[i / NH_TROW] * NH_TROW + i % NH_TROW],
-                      (unsigned long long)v);
-    }
-}
-
-// Plain per-column sum (b1's grad from dt16 rows); same launch contract as
-// nh_relu_bias_bwd (dt16 is already relu-masked there, so no second mask).
-__global__ void nh_col_sum_kernel(
-    long long* __restrict__ bias_acc, const precision_t* __restrict__ src,
-    int64_t total, int dim) {
-    extern __shared__ long long sdata[];
-    for (int j = threadIdx.x; j < dim; j += blockDim.x) sdata[j] = 0;
-    __syncthreads();
-    int64_t i0 = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
-    int64_t stride = (int64_t)gridDim.x * blockDim.x;
-    float acc = 0.0f;
-    for (int64_t i = i0; i < total; i += stride) acc += to_float(src[i]);
-    if (acc != 0.0f) nh_fxp_atomic_add(&sdata[(int)(i0 % dim)], acc);
-    __syncthreads();
-    for (int j = threadIdx.x; j < dim; j += blockDim.x)
-        if (sdata[j] != 0) atomicAdd((unsigned long long*)&bias_acc[j], (unsigned long long)sdata[j]);
-}
-
-// += variant of the row-sparse cast: adds the local view's embed grads on top
-// of the global view's GEMM-produced dE (same guard + re-zero contract).
-__global__ void nh_fxp_add_rows_kernel(
-    precision_t* __restrict__ dst, long long* __restrict__ src,
-    const int* __restrict__ counts, const int* __restrict__ hot_map,
-    int trow, int n) {
-    int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    if (idx >= n) return;
-    int row = idx / trow;
-    if (counts[row] == 0 && hot_map[row] < 0) return;
-    dst[idx] = from_float(to_float(dst[idx]) + nh_fxp_to_float(src[idx]));
-    src[idx] = 0;
-}
-
-// Seed the grid-glyph histogram with the static pad-glyph count (edge-patch
-// positions past the map read the pad row; the hist over glyph_idx can't see
-// them, but the rows-cast guard and hot selection must).
-__global__ void nh_count_pad_kernel(int* __restrict__ counts, int pad, int B) {
-    if (threadIdx.x == 0 && blockIdx.x == 0)
-        counts[pad] += NH_PAD_PER_SAMPLE * B;
-}
-
-// table grads: one thread per (row, dim), fixed batch loop -- deterministic
-__global__ void nh_idemb_grad_kernel(precision_t* __restrict__ role_g,
-    precision_t* __restrict__ race_g, precision_t* __restrict__ gend_g,
-    precision_t* __restrict__ algn_g, const precision_t* __restrict__ grad_concat,
-    const float* __restrict__ idx, int B) {
-    int t = blockIdx.x * blockDim.x + threadIdx.x;
-    const int n_role = 13 * NH_IDE_ROLE, n_race = 5 * NH_IDE_RACE;
-    const int n_gend = 2 * NH_IDE_GEND, n_algn = 3 * NH_IDE_ALGN;
-    if (t >= n_role + n_race + n_gend + n_algn) return;
-    int comp, wdt, off;
-    precision_t* out;
-    int u = t;
-    if (u < n_role) { comp = 0; wdt = NH_IDE_ROLE; off = 0; out = role_g; }
-    else if ((u -= n_role) < n_race) { comp = 1; wdt = NH_IDE_RACE; off = NH_IDE_ROLE; out = race_g; }
-    else if ((u -= n_race) < n_gend) { comp = 2; wdt = NH_IDE_GEND; off = NH_IDE_ROLE + NH_IDE_RACE; out = gend_g; }
-    else { u -= n_gend; comp = 3; wdt = NH_IDE_ALGN; off = NH_IDE_ROLE + NH_IDE_RACE + NH_IDE_GEND; out = algn_g; }
-    int row = u / wdt, d = u % wdt;
-    float acc = 0.0f;
-    for (int b = 0; b < B; b++) {
-        if ((int)idx[b * 4 + comp] != row) continue;
-        acc += to_float(grad_concat[(int64_t)b * NH_CONCAT + NH_IDE_CONCAT_OFF + off + d]);
-    }
-    out[row * wdt + d] = from_float(acc);
-}
-
-#include "embedding_reduce.cuh"
-
-// Grid narrowing for the rollout forward's elementwise kernels (PUF_NARROW_BLOCKS caps the grid; 0 = unchanged; never in training).
-static inline int nh_narrow_grid(int blocks, bool training) {
-    static thread_local int cap = -1;
-    if (cap < 0) cap = getenv("PUF_NARROW_BLOCKS") ? atoi(getenv("PUF_NARROW_BLOCKS")) : 0;
-    return (!training && cap > 0 && blocks > cap) ? cap : blocks;
-}
-
-
-// encoder structs
+// ---- weights: 46 parameters, the checkpoint layout ----
 
 struct NethackEncoderWeights {
     Prec embed_w, ekind_w, esub_w, loc_w, loc_b;
@@ -2221,1451 +351,21 @@ struct NethackEncoderWeights {
     Prec im1_w, im1_b, im2_w, im2_b;     // item MLP 16->64->64
     int obs_size, hidden;
 };
-
-struct NethackEncoderActivations {
-    bool training;
-    Float glyph_idx, crop_glyph; // decoded grid + crop glyph ids
-    Prec e_eff; // materialized E_res + E_kind + E_sub
-    Prec x_local; // crop embeds (grad aliases it)
-    Prec terr_tf; // (B, NH_TERRF) featurized terrain (fwd-only input)
-    Prec terr_h, terr_dh; // relu'd hidden (B, NH_TERR_H1) + its grad
-    Long terr1b_acc; // fixed-point terr1_b accumulator
-    Prec terr1_wgrad, terr1_bgrad, terr2_wgrad, terr2_bgrad;
-    Long locc_acc; // fixed-point class-table accumulator
-    Prec locc_wgrad;
-    Float inv_idx; // inventory slot glyph ids
-    Float spell_idx; // per-slot book glyphs (-1 = empty slot)
-    Prec spk_in, spk_keys; // spell-key inputs (B, 8*36) + relu'd reps (B, 8*16)
-    Prec spk_dkeys; // per-slot key grads (pointer; +pool under !SPELL2)
-    Prec sph1, spdh1, spv, spdv; // (B, 8*NH_SPM) spell MLP hidden/values + grads
-    Float spvmax; // (B, NH_SPM) argmax winners
-    Long spm1b_acc, spm2b_acc;
-    Prec spm1_wgrad, spm1_bgrad, spm2_wgrad, spm2_bgrad;
-    Float invt_idx; // discovered-type glyph ids (pad = unknown)
-    Prec inv_sfeat; // per-slot state features (B, 55*NH_SFEAT)
-    Prec inv_T, inv_out; // fused inv table + relu'd flat slots
-    Prec invt_T; // fused discovered-type table
-    Prec loc_out, glb_out;
-    Prec bl_feats, bl_out;
-    Float msg_ids; // per-position trigram bucket ids (-1 pad)
-    Prec msg_out; // normalized trigram-bag summary (B, NH_MSG_HID)
-    Prec concat, out;
-    Prec loc_grad, glb_grad, inv_grad, bl_grad; // contiguous concat slices
-    Prec mh1, mdh1, mvv, mdv;      // inv MLP hidden + values (+grads)
-    Float mvmax;                   // (B,64) inv argmax
-    Prec mrp, mdrp, mh1m, mdh1m, mvm, mdvm; Float mvmaxm; // monster stream
-    Prec irp, idrp, mh1i, mdh1i, mvi, mdvi; Float mvmaxi; // item stream
-    Long mv1b_acc, mv2b_acc, mrb_acc, mm1b_acc, mm2b_acc, irb_acc, im1b_acc, im2b_acc;
-    Prec mv1_wgrad, mv1_bgrad, mv2_wgrad, mv2_bgrad;
-    Prec mr_wgrad, mr_bgrad, mm1_wgrad, mm1_bgrad, mm2_wgrad, mm2_bgrad;
-    Prec ir_wgrad, ir_bgrad, im1_wgrad, im1_bgrad, im2_wgrad, im2_bgrad;
-    Prec dTinv, dE_tmp; // inv-table grad + its dE staging
-    Prec dTtrue; // discovered-type table grad
-    Long dTinv_i, dTtrue_i; // fixed-point dT scatter staging
-    Long dE_i; // fixed-point local embed-grad staging
-    Long dmsg_acc; // fixed-point trigram-table wgrad staging
-    Long bias_acc; // fixed-point bias grads: proj | loc | glb2 | bl | glb1 | inv1 | inv2
-    Prec embed_wgrad, ekind_wgrad, esub_wgrad, loc_wgrad, loc_bgrad;
-    Prec loc2_wgrad, loc2_bgrad;
-    Prec loc_h1, loc_h1_grad; // relu'd hidden (B, NH_LOC_H1) and its grad
-    Long loc1b_acc; // fixed-point bias accumulator for loc_b
-    Prec inv1_wgrad, inv1_bgrad, inv1s_wgrad, invt_wgrad;
-    Prec bl_wgrad, bl_bgrad, proj_wgrad, proj_bgrad;
-    Prec msg_wgrad, spk_wgrad;
-    Float ide_idx; // per-sample [role, race, gend, align] saved for backward
-    Prec ide_role_wgrad, ide_race_wgrad, ide_gend_wgrad, ide_algn_wgrad;
-    Prec lm_tok; Float lm_gid; // monster stream fwd
-    Prec li_tok; Float li_gid; // item stream fwd
-};
-
 static NethackEncoderWeights* nethack_encoder_create(int obs_size, int hidden) {
     nh_v5_luts_init();
     nh_haz_lut_init();
     if (obs_size != NH_OBS_SIZE) {
-        fprintf(stderr, "nethack encoder: obs size %d != expected %d "
-            "(env obs layout out of sync with ocean/nethack/nethack.cu?)\n",
-            obs_size, NH_OBS_SIZE);
+        fprintf(stderr, "nethack encoder: obs size %d != expected %d (env obs layout out of sync with nethack.cu?)\n", obs_size, NH_OBS_SIZE);
         exit(1);
     }
     NethackEncoderWeights* ew = (NethackEncoderWeights*)calloc(1, sizeof(NethackEncoderWeights));
     ew->obs_size = obs_size; ew->hidden = hidden;
     return ew;
 }
-
-// encoder interface
-
-// encoder <-> pointer-decoder wiring
-// The decoder's slot head is a pointer over the inventory branch's per-slot
-// vectors: it reads the encoder's inv_out (keys), and the encoder backward
-// adds the decoder's key gradients into the inv slice (inv_out has two grad
-// consumers: the concat slice and the keys). Struct pointers are fixed at
-// registration (cudagraph-safe); train vs rollout resolved by batch size.
-struct NethackDecoderActivations;
-// encoder acts register immediately before their partner decoder acts inside
-// each arch_reg_* call; the decoder captures this at its own reg time, so
-// every rollout buffer's decoder reads its own buffer's inv_out.
-static NethackEncoderActivations* nh_enc_last = NULL;
-static Prec* nh_ptr_keygrad = NULL; // train decoder's (B_TT, NH_INV_FLAT)
-static Prec* nh_ptr_spkeygrad = NULL; // train decoder's spell-key grads (B_TT, 8*NH_SPKEY)
-
-static bool nh_cache_tables_enabled = getenv("PUF_CACHE_TABLES") && atoi(getenv("PUF_CACHE_TABLES"));
-thread_local bool nh_refresh_tables = true;
-thread_local bool nh_tables_external = false; /* scheduler slot threads refresh the vocabulary tables per epoch, outside the graph */
-
-// ===== Stage A (14 Oct 2026): fused observation-only encoder front, inference only (NH_FRONT_FUSED=1) =====
-// One block per row; the 17 per-row decode/gather kernels below run as sequential stages with the same element-wise arithmetic.
-static int nh_front_fused = getenv("NH_FRONT_FUSED") ? atoi(getenv("NH_FRONT_FUSED")) : 0;
-#ifdef NH_NOPASS
-#define NH_FRONT_NOPASS 7
-#else
-#define NH_FRONT_NOPASS 0
-#endif
-__device__ __forceinline__ void nh_front_labtok(precision_t* __restrict__ tok, float* __restrict__ gid,
-    const nh_obs_t* __restrict__ ob, int b, const precision_t* __restrict__ e_eff, const unsigned char* __restrict__ haz,
-    int list_off, int is_mon, int el) {
-    int d = el % NH_LAB_IN, k = el / NH_LAB_IN, bk = b * NH_LABK + k;
-    const nh_obs_t* e = ob + list_off + k * NH_V3_MONF;
-    int row = (int)nh_obs_float(e[0]) | ((int)nh_obs_float(e[1]) << 8);
-    int g = row <= 0 ? -1 : is_mon ? row - 1 : (row < 454 ? NH_OBJ_LO + row - 1 : NH_BODY_OFF + row - 454);
-    if (d == 0) gid[bk] = (float)g;
-    precision_t* o = tok + (int64_t)bk * NH_LAB_IN;
-    if (d < NH_EMBED_DIM) { o[d] = g >= 0 ? e_eff[(int64_t)g * NH_EMBED_DIM + d] : from_float(0.0f); return; }
-    if (d >= 46) { o[d] = from_float(0.0f); return; }
-    int dx = (int)nh_obs_float(e[2]); if (dx >= 128) dx -= 256;
-    int dy = (int)nh_obs_float(e[3]); if (dy >= 128) dy -= 256;
-    int f4 = (int)nh_obs_float(e[4]), f5 = (int)nh_obs_float(e[5]), f6 = (int)nh_obs_float(e[6]);
-    int cheb = abs(dx) > abs(dy) ? abs(dx) : abs(dy);
-    float v = 0.0f;
-    switch (d) {
-    case 32: v = g >= 0 ? fmaxf(fminf((float)dx * (1.0f / 40.0f), 1.0f), -1.0f) : 0.0f; break;
-    case 33: v = g >= 0 ? fmaxf(fminf((float)dy * (1.0f / 11.0f), 1.0f), -1.0f) : 0.0f; break;
-    case 34: v = g >= 0 ? fminf((float)cheb, 15.0f) * (1.0f / 15.0f) : 0.0f; break;
-    case 35: v = g >= 0 ? (float)k * (1.0f / 15.0f) : 0.0f; break;
-    case 36: v = is_mon ? (g >= 0 && (f4 & 1) ? 1.0f : 0.0f) : (g >= 0 && (f5 & 1) ? 1.0f : 0.0f); break;
-    case 37: v = is_mon ? (g >= 0 && (f4 & 8) ? 1.0f : 0.0f) : (g >= 0 && (f5 & 2) ? 1.0f : 0.0f); break;
-    case 38: v = is_mon && g >= 0 && (f4 & 4) ? 1.0f : 0.0f; break;
-    case 39: v = is_mon && g >= 0 && cheb <= 1 ? 1.0f : 0.0f; break;
-    case 40: v = is_mon && g >= 0 ? fminf((float)f5 * 0.04f, 1.0f) : 0.0f; break;
-    case 41: v = is_mon && g >= 0 ? fminf((float)f6 * (1.0f / 24.0f), 1.0f) : 0.0f; break;
-    case 42: case 43: case 44: case 45: {
-        int hb = is_mon && row > 0 && haz != NULL ? (int)haz[(row - 1) % 381] : 0;
-        v = (hb & (1 << (d - 42))) ? 1.0f : 0.0f; break;
-    }
-    }
-    o[d] = from_float(v);
+static void* nethack_encoder_create_weights(void* self) {
+    Encoder* e = (Encoder*)self;
+    return nethack_encoder_create(e->in_dim, e->out_dim);
 }
-/* the per-row body: row b of every output, observation row ob */
-#define NHF_STAMP(k) do { if (PROF) { __syncthreads(); if (threadIdx.x == 0) { long long t_ = clock64(); atomicAdd(&g_nhf_prof[k], (unsigned long long)(t_ - nhf_t)); nhf_t = t_; } } } while (0)
-#define NHF_T(off) (SPREAD ? (int)((threadIdx.x + blockDim.x - ((off) % blockDim.x)) % blockDim.x) : (int)threadIdx.x)
-template <int PROF = 0, int SPREAD = 0, int PARTS = 1>
-__device__ __forceinline__ void nh_front_row(
-    float* __restrict__ glyph_idx, float* __restrict__ crop, precision_t* __restrict__ x_local,
-    const precision_t* __restrict__ locc_w, const unsigned char* __restrict__ locc_lut,
-    precision_t* __restrict__ tf, const unsigned char* __restrict__ terrc_lut, const unsigned char* __restrict__ sblut,
-    float* __restrict__ inv_idx, float* __restrict__ invt_idx, precision_t* __restrict__ sfeat,
-    precision_t* __restrict__ inv_out, const precision_t* __restrict__ inv_T, const precision_t* __restrict__ inv_b1,
-    const precision_t* __restrict__ inv_ws, const precision_t* __restrict__ invt_T,
-    precision_t* __restrict__ bl_out,
-    float* __restrict__ msg_ids, precision_t* __restrict__ msg_out, const precision_t* __restrict__ msg_w,
-    precision_t* __restrict__ lm_tok, float* __restrict__ lm_gid, precision_t* __restrict__ li_tok, float* __restrict__ li_gid,
-    const precision_t* __restrict__ e_eff, const unsigned char* __restrict__ haz,
-    precision_t* __restrict__ spk_keys, precision_t* __restrict__ sp_in, float* __restrict__ sp_idx, const precision_t* __restrict__ spk_w,
-    precision_t* __restrict__ concat, float* __restrict__ ide_idx,
-    const precision_t* __restrict__ role_w, const precision_t* __restrict__ race_w,
-    const precision_t* __restrict__ gend_w, const precision_t* __restrict__ algn_w,
-    int nopass, int passoff, const nh_obs_t* __restrict__ ob, int b, int part = 0) {
-    const bool gA = PARTS == 1 || part == 0, gB = PARTS == 1 || part == 1, gC = PARTS == 1 || part == 2; /* NH_FRONT_INF=256,3: map / inventory+text / tokens in separate blocks, same arithmetic per output */
-    __shared__ int sec[8 * 4 * 17];
-    __shared__ unsigned int lmkey[12];
-    __shared__ int ide[4];
-    __shared__ unsigned int pmasks[6];
-    __shared__ int paccessory[NH_INV], powner[4];
-    __shared__ precision_t s_sf[NH_INV * NH_SFEAT], s_ws[NH_INV_HID * NH_SFEAT]; /* the row's state features (only the front reads them) and the slot weights */
-    __shared__ float s_vid[NH_INV];
-    long long nhf_t = PROF ? clock64() : 0;
-    /* ---- stage 1: decodes that read only the observation ---- */
-    /* the inference forward never reads the full decoded grid: crop and terrain decode their cells from the observation */
-    NHF_STAMP(0);
-    if (gB) {
-    for (int i = threadIdx.x; i < NH_INV_HID * NH_SFEAT; i += blockDim.x) s_ws[i] = inv_ws[i];
-    for (int s = NHF_T(960); s < NH_INV; s += blockDim.x) { /* nh_inv_decode_kernel x2, nh_inv_sfeat_kernel */
-        const nh_obs_t* s1 = ob + NH_INV_OFF + 2 * s;
-        int g1 = (int)nh_obs_float(s1[0]) | ((int)nh_obs_float(s1[1]) << 8);
-        inv_idx[(int64_t)b * NH_INV + s] = s_vid[s] = (float)max(0, min(g1, NH_GLYPH_VOCAB - 1));
-        const nh_obs_t* s2 = ob + NH_INVTRUE_OFF + 2 * s;
-        int g2 = (int)nh_obs_float(s2[0]) | ((int)nh_obs_float(s2[1]) << 8);
-        invt_idx[(int64_t)b * NH_INV + s] = (float)max(0, min(g2, NH_GLYPH_VOCAB - 1));
-        const nh_obs_t* src = ob + NH_INVST_OFF + s * NH_ST_RAW;
-        int st[NH_ST_RAW];
-        for (int j = 0; j < NH_ST_RAW; j++) { int v = (int)nh_obs_float(src[j]); st[j] = v >= 128 ? v - 256 : v; }
-        precision_t* f = s_sf + s * NH_SFEAT;
-        for (int c = 0; c < 4; c++) f[c] = from_float(st[0] == c ? 1.0f : 0.0f);
-        int spe_known = st[1] != -128;
-        f[4] = from_float((float)spe_known);
-        f[5] = from_float(spe_known ? fmaxf(fminf((float)st[1], 7.0f), -7.0f) * (1.0f / 7.0f) : 0.0f);
-        f[6] = from_float(fminf(fmaxf((float)st[2], 0.0f), 30.0f) * (1.0f / 30.0f));
-        f[7] = from_float((float)st[3] * (1.0f / 3.0f));
-        f[8] = from_float((float)st[4] * (1.0f / 3.0f));
-        for (int c = 0; c < 7; c++) f[9 + c] = from_float((float)((st[5] >> c) & 1));
-        f[16] = from_float((float)st[6]);
-        int g = (int)nh_obs_float(s1[0]) + ((int)nh_obs_float(s1[1]) << 8);
-        int ot = g - NH_GLYPH_OBJ_OFF;
-        int cat = (ot >= 0 && ot < NH_NUM_OBJECTS) ? nh_obj_armcat_dev[ot] : -1;
-        for (int c = 0; c < 7; c++) f[17 + c] = from_float(cat == c ? 1.0f : 0.0f);
-    }
-    }
-    NHF_STAMP(1);
-    if (gC) {
-    { /* nh_blstats_kernel */
-        const nh_obs_t* src = ob + NH_BL_OFF; const nh_obs_t* ex = src + 4 * NH_BL_RAW;
-        precision_t* dst = bl_out + (int64_t)b * NH_BL_FEAT;
-        for (int j = NHF_T(896); j < NH_BL_FEAT; j += blockDim.x) {
-            float f;
-            if (j < NH_F_HUNGER) {
-                int i = j + (j >= 21) + (j >= 24);
-                int v = nh_bl_read_i32(src + 4*i);
-                f = NH_BL_ISLOG[i] ? log1pf(fmaxf((float)v, 0.0f)) * NH_BL_SCALE[i] : (float)v * NH_BL_SCALE[i];
-            } else if (j < NH_F_COND) {
-                int v = nh_bl_read_i32(src + 4*NH_BL_HUNGER);
-                f = (j - NH_F_HUNGER == max(0, min(v, 6))) ? 1.0f : 0.0f;
-            } else if (j < NH_F_PREV) {
-                unsigned int cond = (unsigned int)nh_bl_read_i32(src + 4*NH_BL_CONDITION);
-                f = (float)((cond >> (j - NH_F_COND)) & 1u);
-            } else if (j < NH_F_INV) {
-                f = (j - NH_F_PREV == nh_bl_read_i32(ex + 4)) ? 1.0f : 0.0f;
-            } else if (j < NH_F_FRAC) {
-                f = (float)nh_bl_read_i32(ex + 4*(2 + j - NH_F_INV)) * 0.125f;
-            } else if (j < NH_F_DNUM) {
-                int base = (j == NH_F_FRAC) ? NH_BL_HP : NH_BL_ENE;
-                int cur = nh_bl_read_i32(src + 4*base);
-                int mx = nh_bl_read_i32(src + 4*(base + 1));
-                f = fminf(fmaxf((float)cur / (float)(mx > 1 ? mx : 1), 0.0f), 1.0f);
-            } else if (j < NH_F_ENGR) {
-                int v = nh_bl_read_i32(src + 4*NH_BL_DNUM);
-                f = (j - NH_F_DNUM == max(0, min(v, 7))) ? 1.0f : 0.0f;
-            } else if (j < NH_F_SHOP) {
-                int v = nh_bl_read_i32(ex);
-                f = (j == NH_F_ENGR) ? (v >= 1 ? 1.0f : 0.0f) : (v >= 2 ? 1.0f : 0.0f);
-            } else if (j < NH_F_SPELL) {
-                int v = nh_bl_read_i32(ex + 4*(NH_EXTRA_SHOP + (j - NH_F_SHOP)));
-                f = (j == NH_F_SHOP) ? (float)v : (float)v * 0.01f;
-            } else if (j < NH_F_WEIGHT) {
-                int v = nh_bl_read_i32(ex + 4*(NH_EXTRA_SHOP + 2));
-                f = (float)v * 0.125f;
-            } else if (j < NH_F_ROLE) {
-                int v = nh_bl_read_i32(ex + 4*(NH_EXTRA_SHOP + 2 + 1 + 4 * NH_SPELL_SLOTS + (j - NH_F_WEIGHT)));
-                if (j == NH_F_WEIGHT) { float d = (float)v * 0.01f - 1.0f; f = d / (1.0f + fabsf(d)); }
-                else f = (float)v * 0.001f;
-            } else if (j < NH_F_INTRINS) {
-                f = 0.0f;
-            } else {
-                f = (float)((nh_bl_read_i32(ex + 4*NH_EX_INTRINS) >> (j - NH_F_INTRINS)) & 1);
-            }
-            dst[j] = from_float(fminf(fmaxf(f, -1.0f), 1.0f));
-        }
-    }
-    }
-    NHF_STAMP(2);
-    if (gB) {
-    for (int t = NHF_T(640); t < NH_MSG_LEN; t += blockDim.x) { /* nh_msg_ids_kernel */
-        float* out = msg_ids + (int64_t)b * NH_MSG_LEN;
-        if (t > NH_MSG_LEN - 3) { out[t] = -1.0f; continue; }
-        const nh_obs_t* m = ob + NH_MSG_OFF;
-        int c0 = (int)nh_obs_float(m[t]), c1 = (int)nh_obs_float(m[t + 1]), c2 = (int)nh_obs_float(m[t + 2]);
-        if (c0 == 0 || c1 == 0 || c2 == 0) { out[t] = -1.0f; continue; }
-        out[t] = (float)nh_msg_hash(nh_msg_lc(c0), nh_msg_lc(c1), nh_msg_lc(c2));
-    }
-    }
-    NHF_STAMP(3);
-    if (gC) {
-    for (int el = threadIdx.x; el < NH_LABK * NH_LAB_IN; el += blockDim.x) { /* nh_lab_tok_kernel (monsters, items) */
-        nh_front_labtok(lm_tok, lm_gid, ob, b, e_eff, haz, NH_TOKM_OFF, 1, el);
-        nh_front_labtok(li_tok, li_gid, ob, b, e_eff, NULL, NH_TOKI_OFF, 0, el);
-    }
-    }
-    NHF_STAMP(4);
-    if (gC) {
-    for (int el = NHF_T(768); el < NH_SPELL_SLOTS * NH_SPKEY; el += blockDim.x) { /* nh_spkey_kernel */
-        int r = el % NH_SPKEY, s = el / NH_SPKEY, bs = b * NH_SPELL_SLOTS + s;
-        const nh_obs_t* src = ob + NH_BL_OFF + 4 * (NH_BL_RAW + NH_EXTRA_SHOP + 2 + 1 + 4 * s);
-        int id = (int)nh_obs_float(src[0]) | ((int)nh_obs_float(src[1]) << 8);
-        int g = id > 0 ? min(id + 1906, NH_GLYPH_VOCAB - 1) : -1;
-        float in[NH_SPIN];
-        for (int d = 0; d < NH_EMBED_DIM; d++) in[d] = g >= 0 ? to_float(e_eff[(int64_t)g * NH_EMBED_DIM + d]) : 0.0f;
-        int lev = (int)nh_obs_float(src[4]) | ((int)nh_obs_float(src[5]) << 8);
-        int fail = (int)nh_obs_float(src[8]) | ((int)nh_obs_float(src[9]) << 8);
-        int know = (int)nh_obs_float(src[12]) | ((int)nh_obs_float(src[13]) << 8) | ((int)nh_obs_float(src[14]) << 16);
-        in[NH_EMBED_DIM + 0] = id > 0 ? 1.0f : 0.0f;
-        in[NH_EMBED_DIM + 1] = fminf((float)lev * 0.142857f, 1.0f);
-        in[NH_EMBED_DIM + 2] = fminf((float)fail * 0.01f, 1.0f);
-        in[NH_EMBED_DIM + 3] = fminf((float)know * 0.00005f, 1.0f);
-        if (r == 0) {
-            sp_idx[(int64_t)bs] = (float)g;
-            precision_t* inb = sp_in + (int64_t)bs * NH_SPIN;
-            for (int c = 0; c < NH_SPIN; c++) inb[c] = from_float(in[c]);
-        }
-        float acc = 0.0f;
-        for (int c = 0; c < NH_SPIN; c++) acc += to_float(spk_w[r * NH_SPIN + c]) * in[c];
-        spk_keys[(int64_t)bs * NH_SPKEY + r] = from_float(fmaxf(acc, 0.0f));
-    }
-    }
-    NHF_STAMP(5);
-    if (gC) {
-    for (int el = NHF_T(1016); el < 4; el += blockDim.x) { /* nh_sp_doorstep_kernel */
-        int d = 2 * NH_SPM + el;
-        const nh_obs_t* ex = ob + NH_BL_OFF + NH_BL_RAW * 4;
-        int mf = 100, ml = 0, n = 0, mr = 20000;
-        for (int s = 0; s < NH_SPELL_SLOTS; s++) {
-            const nh_obs_t* q = ex + 4 * (NH_EXTRA_SHOP + 2 + 1 + 4 * s);
-            int sid = nh_bl_read_i32(q);
-            if (sid <= 0) continue;
-            n++;
-            int lv = nh_bl_read_i32(q + 4), fl = nh_bl_read_i32(q + 8), kn = nh_bl_read_i32(q + 12);
-            if (fl < mf) mf = fl;
-            if (lv > ml) ml = lv;
-            if (kn < mr) mr = kn;
-        }
-        int j = d - 2 * NH_SPM;
-        float v = j == 0 ? (float)mf * 0.01f : j == 1 ? (float)ml * (1.0f / 7.0f) : j == 2 ? (float)(n > 8 ? 8 : n) * 0.125f : (float)mr * 0.00005f;
-        v = fminf(fmaxf(v, 0.0f), 1.0f);
-        concat[(int64_t)b * NH_CONCAT + NH_SPELL_CONCAT_OFF + d] = from_float(v);
-    }
-    if ((int)threadIdx.x == (SPREAD ? (int)blockDim.x - 1 : 0)) { /* nh_idemb: indices */
-        const nh_obs_t* bl = ob + NH_BL_OFF; const nh_obs_t* ex = bl + 4 * NH_BL_RAW;
-        int r = 0, rc = 0, g = 0;
-        for (int i = 0; i < 13; i++) if (nh_bl_read_i32(ex + 4 * (NH_EX_ROLEOH + i))) r = i;
-        for (int i = 0; i < 5; i++) if (nh_bl_read_i32(ex + 4 * (NH_EX_ROLEOH + 13 + i))) rc = i;
-        for (int i = 0; i < 2; i++) if (nh_bl_read_i32(ex + 4 * (NH_EX_ROLEOH + 18 + i))) g = i;
-        int al = 1 - nh_bl_read_i32(bl + 4 * 26);
-        al = al < 0 ? 0 : al > 2 ? 2 : al;
-        ide_idx[b * 4 + 0] = (float)r; ide_idx[b * 4 + 1] = (float)rc; ide_idx[b * 4 + 2] = (float)g; ide_idx[b * 4 + 3] = (float)al;
-        ide[0] = r; ide[1] = rc; ide[2] = g; ide[3] = al;
-    }
-    }
-    __syncthreads();
-    if (gC) {
-    { /* nh_idemb: table rows into the concat tail */
-        precision_t* c = concat + (int64_t)b * NH_CONCAT + NH_IDE_CONCAT_OFF;
-        for (int d = threadIdx.x; d < NH_IDE_ROLE; d += blockDim.x) c[d] = role_w[ide[0] * NH_IDE_ROLE + d];
-        c += NH_IDE_ROLE;
-        for (int d = threadIdx.x; d < NH_IDE_RACE; d += blockDim.x) c[d] = race_w[ide[1] * NH_IDE_RACE + d];
-        c += NH_IDE_RACE;
-        for (int d = threadIdx.x; d < NH_IDE_GEND; d += blockDim.x) c[d] = gend_w[ide[2] * NH_IDE_GEND + d];
-        c += NH_IDE_GEND;
-        for (int d = threadIdx.x; d < NH_IDE_ALGN; d += blockDim.x) c[d] = algn_w[ide[3] * NH_IDE_ALGN + d];
-    }
-    }
-    NHF_STAMP(6);
-    /* ---- stage 2: consumers of glyph_idx / msg_ids / inventory indices ---- */
-    if (gA) {
-    for (int p = threadIdx.x; p < NH_CGRID; p += blockDim.x) { /* nh_crop_kernel */
-        const nh_obs_t* bl = ob + NH_BL_OFF;
-        int r = nh_bl_read_i32(bl + 4) - NH_CHALF + p / NH_CROP;
-        int c = nh_bl_read_i32(bl)     - NH_CHALF + p % NH_CROP;
-        const nh_obs_t* src = ob + 2 * (r * NH_MAPW + c);
-        crop[(int64_t)b * NH_CGRID + p] = (r < 0 || r >= NH_MAPH || c < 0 || c >= NH_MAPW)
-            ? (float)NH_PAD_GLYPH : (float)max(0, min((int)nh_obs_float(src[0]) | ((int)nh_obs_float(src[1]) << 8), NH_GLYPH_VOCAB - 1));
-    }
-    }
-    NHF_STAMP(7);
-    if (gA) {
-    { /* nh_terr_feat_kernel (block-level, as before) */
-        for (int i = threadIdx.x; i < 8 * 4 * 17; i += blockDim.x) sec[i] = 0;
-        if (threadIdx.x < 12) lmkey[threadIdx.x] = 0xFFFFFFFFu;
-        __syncthreads();
-        const nh_obs_t* bl = ob + NH_BL_OFF;
-        int hx = nh_bl_read_i32(bl), hy = nh_bl_read_i32(bl + 4);
-        int hcell = hy * NH_MAPW + hx;
-        if constexpr (sizeof(nh_obs_t) == 1) {
-            int sh = (int)((uintptr_t)ob & 3) / 2; /* as nh_terr_feat2_kernel: 8 cells per thread from aligned words, one count per run of equal bins */
-            const unsigned int* m32 = (const unsigned int*)(ob - 2 * sh);
-            constexpr int NW = (NH_MGRID + 2) / 2;
-            for (int w0 = threadIdx.x * 4; w0 < NW; w0 += blockDim.x * 4) {
-                unsigned int vw[4];
-                #pragma unroll
-                for (int q = 0; q < 4; q++) vw[q] = w0 + q < NW ? m32[w0 + q] : 0u;
-                int run_bin = -1, run_n = 0;
-                #pragma unroll
-                for (int q = 0; q < 8; q++) {
-                    int cell = 2 * w0 + q - sh, bin = -1;
-                    if (cell >= 0 && cell < NH_MGRID) {
-                        int g = min((int)((vw[q / 2] >> (16 * (q % 2))) & 0xFFFFu), NH_GLYPH_VOCAB - 1);
-                        int tc = cell == hcell ? 13 : (int)terrc_lut[g];
-                        if (tc != 255) {
-                            int dy = cell / NH_MAPW - hy, dx = cell % NH_MAPW - hx;
-                            if (tc < 12) {
-                                int ady = dy < 0 ? -dy : dy, adx = dx < 0 ? -dx : dx;
-                                int cheb = adx > ady ? adx : ady;
-                                atomicMin(&lmkey[tc], ((unsigned int)cheb << 11) | (unsigned int)cell);
-                            }
-                            bin = (int)sblut[(dy + 20) * 157 + (dx + 78)] * 17 + tc;
-                        }
-                    }
-                    if (bin == run_bin) run_n++;
-                    else { if (run_bin >= 0) atomicAdd(&sec[run_bin], run_n); run_bin = bin; run_n = 1; }
-                }
-                if (run_bin >= 0) atomicAdd(&sec[run_bin], run_n);
-            }
-        } else for (int cell = threadIdx.x; cell < NH_MGRID; cell += blockDim.x) { /* non-byte observations: one cell per thread */
-            int g = max(0, min((int)nh_obs_float(ob[2 * cell]) | ((int)nh_obs_float(ob[2 * cell + 1]) << 8), NH_GLYPH_VOCAB - 1));
-            int tc = cell == hcell ? 13 : (int)terrc_lut[g];
-            if (tc == 255) continue;
-            int dy = cell / NH_MAPW - hy, dx = cell % NH_MAPW - hx;
-            if (tc < 12) {
-                int ady = dy < 0 ? -dy : dy, adx = dx < 0 ? -dx : dx;
-                int cheb = adx > ady ? adx : ady;
-                atomicMin(&lmkey[tc], ((unsigned int)cheb << 11) | (unsigned int)cell);
-            }
-            atomicAdd(&sec[(int)sblut[(dy + 20) * 157 + (dx + 78)] * 17 + tc], 1);
-        }
-        __syncthreads();
-        precision_t* o = tf + (int64_t)b * NH_TERRF;
-        if (threadIdx.x < 12) {
-            int t = threadIdx.x;
-            unsigned int key = lmkey[t];
-            if (key == 0xFFFFFFFFu) {
-                o[t * 4 + 0] = from_float(0.0f); o[t * 4 + 1] = from_float(0.0f);
-                o[t * 4 + 2] = from_float(0.0f); o[t * 4 + 3] = from_float(0.0f);
-            } else {
-                int cell = (int)(key & 2047u);
-                int cheb = (int)(key >> 11);
-                int dy = cell / NH_MAPW - hy, dx = cell % NH_MAPW - hx;
-                o[t * 4 + 0] = from_float(1.0f);
-                o[t * 4 + 1] = from_float((float)dx * (1.0f / 78.0f));
-                o[t * 4 + 2] = from_float((float)dy * (1.0f / 20.0f));
-                o[t * 4 + 3] = from_float((float)(cheb < 30 ? cheb : 30) * (1.0f / 30.0f));
-            }
-        }
-        float inv_log = 1.0f / logf(1660.0f);
-        for (int i = threadIdx.x; i < 8 * 4 * 17; i += blockDim.x)
-            o[48 + i] = from_float(log1pf((float)sec[i]) * inv_log);
-    }
-    }
-    NHF_STAMP(8);
-    if (gB) {
-    for (int d = threadIdx.x; d < NH_MSG_HID; d += blockDim.x) { /* nh_msg_pool_kernel */
-        const float* mi = msg_ids + (int64_t)b * NH_MSG_LEN;
-        int count = 0; float acc = 0.0f;
-        if (SPREAD) { /* 8 gathers in flight, same additions in the same order */
-            static_assert(NH_MSG_LEN % 8 == 0, "msg pool batches of 8");
-            for (int t = 0; t < NH_MSG_LEN; t += 8) {
-                int ids[8], n = 8;
-                #pragma unroll
-                for (int u = 0; u < 8; u++) ids[u] = (int)mi[t + u];
-                for (int u = 0; u < 8; u++) if (ids[u] < 0) { n = u; break; }
-                float v[8];
-                #pragma unroll
-                for (int u = 0; u < 8; u++) v[u] = u < n ? to_float(msg_w[(int64_t)ids[u] * NH_MSG_HID + d]) : 0.0f;
-                for (int u = 0; u < n; u++) { count++; acc += v[u]; }
-                if (n < 8) break;
-            }
-        } else
-        for (int t = 0; t < NH_MSG_LEN; t++) {
-            int id = (int)mi[t];
-            if (id < 0) break;
-            count++;
-            acc += to_float(msg_w[(int64_t)id * NH_MSG_HID + d]);
-        }
-        msg_out[(int64_t)b * NH_MSG_HID + d] = from_float(acc * rsqrtf((float)count + 1.0f));
-    }
-    }
-    NHF_STAMP(9);
-    if (gB) {
-    for (int r = NHF_T(256); r < NH_INV_FLAT; r += blockDim.x) { /* nh_inv_gather_kernel */
-        int s = r / NH_INV_HID, k = r % NH_INV_HID;
-        int g = (int)inv_idx[b * NH_INV + s];
-        float v = to_float(inv_T[g * NH_INV_HID + k]) + to_float(inv_b1[k]);
-        int gt = (int)invt_idx[b * NH_INV + s];
-        if (gt != NH_GLYPH_VOCAB - 1) v += to_float(invt_T[gt * NH_INV_HID + k]);
-        const precision_t* f = s_sf + s * NH_SFEAT; const precision_t* w = s_ws + k * NH_SFEAT; /* staged in stage 1, before the idemb barrier */
-        #pragma unroll
-        for (int j = 0; j < NH_SFEAT; j++) v += to_float(w[j]) * to_float(f[j]);
-        inv_out[(int64_t)b * NH_INV_FLAT + r] = from_float(v > 0.0f ? v : 0.0f);
-    }
-    }
-    __syncthreads();
-    NHF_STAMP(10);
-    /* ---- stage 3: consumers of crop / inv_out ---- */
-    if (gA) {
-    for (int j = NHF_T(0); j < NH_LOC_IN; j += blockDim.x) { /* nh_loc3_gather_kernel */
-        int p = j / NH_LOCC_DIM, d = j % NH_LOCC_DIM;
-        int g = (int)crop[(int64_t)b * NH_CGRID + p];
-        int cls = p == (NH_CGRID / 2) ? 7 : (int)locc_lut[g];
-        x_local[(int64_t)b * NH_LOC_IN + j] = locc_w[cls * NH_LOCC_DIM + d];
-    }
-    }
-    NHF_STAMP(11);
-    if (gB) {
-    { /* nh_pass_fast_kernel */
-        if (nopass == 7) {
-            for (int d = threadIdx.x; d < NH_PASS_DIM; d += blockDim.x) concat[(int64_t)b * NH_CONCAT + passoff + d] = from_float(0.0f);
-            return;
-        }
-        nh_pass_metadata<false>(s_sf, s_vid, 0, pmasks, paccessory, powner);
-        for (int d = threadIdx.x; d < NH_PASS_DIM; d += blockDim.x) {
-            precision_t* dst = concat + (int64_t)b * NH_CONCAT + passoff + d;
-            *dst = from_float(0.0f);
-#ifndef NH_NO_APANEL
-            if (d >= 80 + NH_PWORN_DIM) {
-                if (nopass & 4) continue;
-                int part = d - 80 - NH_PWORN_DIM;
-                int which = part / (NH_INV_HID + NH_SFEAT), e = part % (NH_INV_HID + NH_SFEAT);
-                int k = powner[which];
-                if (k < NH_INV) {
-                    const precision_t* f = s_sf + k * NH_SFEAT;
-                    const precision_t* v = inv_out + ((int64_t)b * NH_INV + k) * NH_INV_HID;
-                    *dst = e < NH_INV_HID ? v[e] : f[e - NH_INV_HID];
-                }
-                continue;
-            }
-#endif
-            int region = d < 40 ? 0 : d < 80 ? 1 : 2;
-            int j = region == 0 ? d : region == 1 ? d - 40 : d - 80;
-            if (nopass & (1 << region)) continue;
-            unsigned long long selected = nh_pass_mask(pmasks, region);
-            int count = __popcll(selected);
-            float sum = 0.0f;
-            precision_t value = from_float(0.0f);
-            while (selected) {
-                int k = __ffsll((long long)selected) - 1;
-                selected &= selected - 1;
-                const precision_t* f = s_sf + k * NH_SFEAT;
-                const precision_t* v = inv_out + ((int64_t)b * NH_INV + k) * NH_INV_HID;
-                if (region == 2) sum += to_float(v[j]);
-                else {
-                    float x = j < NH_INV_HID ? to_float(v[j]) : to_float(f[j - NH_INV_HID]);
-                    value = from_float(to_float(value) + x);
-                }
-            }
-            if (region == 2) { if (count > 0) *dst = from_float(sum / (float)count); }
-            else *dst = value;
-        }
-    }
-    }
-    NHF_STAMP(12);
-}
-
-template <int NT, int PROF = 0, int SPREAD = 0, int PARTS = 1>
-__global__ void __launch_bounds__(NT) nh_front_kernel(
-    float* __restrict__ glyph_idx, float* __restrict__ crop, precision_t* __restrict__ x_local,
-    const precision_t* __restrict__ locc_w, const unsigned char* __restrict__ locc_lut,
-    precision_t* __restrict__ tf, const unsigned char* __restrict__ terrc_lut, const unsigned char* __restrict__ sblut,
-    float* __restrict__ inv_idx, float* __restrict__ invt_idx, precision_t* __restrict__ sfeat,
-    precision_t* __restrict__ inv_out, const precision_t* __restrict__ inv_T, const precision_t* __restrict__ inv_b1,
-    const precision_t* __restrict__ inv_ws, const precision_t* __restrict__ invt_T,
-    precision_t* __restrict__ bl_out,
-    float* __restrict__ msg_ids, precision_t* __restrict__ msg_out, const precision_t* __restrict__ msg_w,
-    precision_t* __restrict__ lm_tok, float* __restrict__ lm_gid, precision_t* __restrict__ li_tok, float* __restrict__ li_gid,
-    const precision_t* __restrict__ e_eff, const unsigned char* __restrict__ haz,
-    precision_t* __restrict__ spk_keys, precision_t* __restrict__ sp_in, float* __restrict__ sp_idx, const precision_t* __restrict__ spk_w,
-    precision_t* __restrict__ concat, float* __restrict__ ide_idx,
-    const precision_t* __restrict__ role_w, const precision_t* __restrict__ race_w,
-    const precision_t* __restrict__ gend_w, const precision_t* __restrict__ algn_w,
-    int nopass, int passoff, const nh_obs_t* __restrict__ obs, int B, const int* __restrict__ row_valid) {
-    int b = blockIdx.x / PARTS, part = blockIdx.x % PARTS;
-    if (b >= B) return;
-    if (row_valid && row_valid[b] < 0) return;
-    nh_front_row<PROF, SPREAD, PARTS>(glyph_idx, crop, x_local, locc_w, locc_lut, tf, terrc_lut, sblut, inv_idx, invt_idx, sfeat, inv_out, inv_T, inv_b1, inv_ws, invt_T,
-        bl_out, msg_ids, msg_out, msg_w, lm_tok, lm_gid, li_tok, li_gid, e_eff, haz, spk_keys, sp_in, sp_idx, spk_w, concat, ide_idx,
-        role_w, race_w, gend_w, algn_w, nopass, passoff, obs + (int64_t)b * NH_OBS_SIZE, b, part);
-}
-void nethack_encoder_refresh_tables(void* w, void* activations, cudaStream_t stream) {
-    NethackEncoderWeights* ew = (NethackEncoderWeights*)w;
-    NethackEncoderActivations* a = (NethackEncoderActivations*)activations;
-    nh_eff_embed_kernel<<<nh_narrow_grid(grid_size(NH_GLYPH_VOCAB * NH_EMBED_DIM), a->training), BLOCK_SIZE, 0, stream>>>(
-        a->e_eff.data, ew->embed_w.data, ew->ekind_w.data, ew->esub_w.data);
-    nh_inv_table_kernel<<<nh_narrow_grid(grid_size(NH_GLYPH_VOCAB * NH_INV_HID), a->training), BLOCK_SIZE, 0, stream>>>(
-        a->inv_T.data, a->e_eff.data, ew->inv1_w.data);
-    nh_inv_table_kernel<<<nh_narrow_grid(grid_size(NH_GLYPH_VOCAB * NH_INV_HID), a->training), BLOCK_SIZE, 0, stream>>>(
-        a->invt_T.data, a->e_eff.data, ew->invt_w.data);
-}
-// NH_FWD_BRANCH: the inference encoder's independent branches run on side streams forked from the slot stream (same kernels: exact)
-#define NH_BR_SIDE 6 /* inference uses 4; training 6 (inventory, spells, monsters, items get their own) */
-typedef struct { cudaStream_t main, side[NH_BR_SIDE]; cudaEvent_t fork, mid[2], join[NH_BR_SIDE], pre; int pre_pending, nside; } NhBranch;
-thread_local NhBranch nh_br[4];
-thread_local int nh_br_n = 0;
-thread_local int nh_br_plain = 0; /* the wide forward's side streams are plain (all SMs) */
-void nh_branch_streams_init(cudaStream_t main) {
-    if (!getenv("NH_FWD_BRANCH") || !atoi(getenv("NH_FWD_BRANCH"))) return;
-    if (getenv("PUF_GREEN_SM") && (!getenv("PUF_GREEN_INFER") || atoi(getenv("PUF_GREEN_INFER"))) && !g_infer_stream_hook) { fprintf(stderr, "NH_FWD_BRANCH off: inference streams are green\n"); return; }
-    assert(nh_br_n < 4);
-    NhBranch* b = &nh_br[nh_br_n++]; b->main = main; b->nside = 4;
-    int prio = 0; assert(cudaStreamGetPriority(main, &prio) == cudaSuccess);
-    assert(cudaEventCreateWithFlags(&b->fork, cudaEventDisableTiming) == cudaSuccess);
-    for (int i = 0; i < 2; i++) assert(cudaEventCreateWithFlags(&b->mid[i], cudaEventDisableTiming) == cudaSuccess);
-    assert(cudaEventCreateWithFlags(&b->pre, cudaEventDisableTiming) == cudaSuccess); b->pre_pending = 0;
-    for (int k = 0; k < b->nside; k++) {
-        if (g_infer_stream_hook && !nh_br_plain) b->side[k] = g_infer_stream_hook(prio); else assert(cudaStreamCreateWithPriority(&b->side[k], cudaStreamNonBlocking, prio) == cudaSuccess);
-        cublas_init_stream(b->side[k]);
-        if (nh_thread_no_splitk) cublasSetWorkspace(cublas_handle(b->side[k]), NULL, 0); /* plain GEMMs on the side streams: no split-K either */
-        assert(cudaEventCreateWithFlags(&b->join[k], cudaEventDisableTiming) == cudaSuccess);
-    }
-    fprintf(stderr, "NH_FWD_BRANCH: %d side streams (priority %d)%s\n", b->nside, prio, g_infer_stream_hook ? " in the inference green context" : "");
-}
-static NhBranch* nh_branch_find(cudaStream_t s) {
-    for (int i = 0; i < nh_br_n; i++) if (nh_br[i].main == s) return &nh_br[i];
-    return NULL;
-}
-/* NH_TRAIN_BRANCH: the training forward forks the same branches onto side streams of the learner stream (outside capture) */
-static int nh_train_branch() { static int m = getenv("NH_TRAIN_BRANCH") ? atoi(getenv("NH_TRAIN_BRANCH")) : 2; return m; }
-__device__ long long g_nh_dE2[NH_GLYPH_VOCAB * NH_EMBED_DIM]; /* NH_TRAIN_BRANCH=2: the streams' embed grads, flushed after the join */
-static long long* g_nh_dE2_addr = NULL;
-void nh_train_branch_init(cudaStream_t main) {
-    if (!nh_train_branch() || nh_branch_find(main)) return;
-    if (!g_nh_dEt2) assert(cudaMalloc((void**)&g_nh_dEt2, (size_t)NH_GLYPH_VOCAB * NH_EMBED_DIM * sizeof(precision_t)) == cudaSuccess);
-    assert(nh_br_n < 4);
-    assert(cudaGetSymbolAddress((void**)&g_nh_dE2_addr, g_nh_dE2) == cudaSuccess);
-    NhBranch* b = &nh_br[nh_br_n++]; b->main = main; b->nside = getenv("NH_TRAIN_SIDES") ? atoi(getenv("NH_TRAIN_SIDES")) : 4; /* 6: inventory, spells, monsters, items on their own */
-    assert(b->nside == 4 || b->nside == 6);
-    int prio = 0; assert(cudaStreamGetPriority(main, &prio) == cudaSuccess);
-    assert(cudaEventCreateWithFlags(&b->fork, cudaEventDisableTiming) == cudaSuccess);
-    for (int i = 0; i < 2; i++) assert(cudaEventCreateWithFlags(&b->mid[i], cudaEventDisableTiming) == cudaSuccess);
-    assert(cudaEventCreateWithFlags(&b->pre, cudaEventDisableTiming) == cudaSuccess); b->pre_pending = 0;
-    if (getenv("NH_SIDE_PRIO")) prio = atoi(getenv("NH_SIDE_PRIO")); /* with PUF_TRAIN_NODE_PRIO: below the main chain */
-    for (int k = 0; k < b->nside; k++) {
-        if (g_train_stream_hook) b->side[k] = g_train_stream_hook(prio); else assert(cudaStreamCreateWithPriority(&b->side[k], cudaStreamNonBlocking, prio) == cudaSuccess);
-        cublas_init_stream(b->side[k]);
-        assert(cudaEventCreateWithFlags(&b->join[k], cudaEventDisableTiming) == cudaSuccess);
-    }
-    fprintf(stderr, "NH_TRAIN_BRANCH: %d side streams (priority %d)\n", b->nside, prio);
-}
-/* NH_PRE_BRANCH: the scheduler's state/rng gather only feeds the GRU and the sampler, so it can overlap the encoder */
-static cudaStream_t nh_pre_branch_begin(cudaStream_t main) {
-    static int on = getenv("NH_PRE_BRANCH") ? atoi(getenv("NH_PRE_BRANCH")) : 0;
-    NhBranch* br = (on && nh_front_fused) ? nh_branch_find(main) : NULL; /* the encoder joins it only on the fused-front path */
-    if (!br) return main;
-    assert(cudaEventRecord(br->fork, main) == cudaSuccess && cudaStreamWaitEvent(br->side[3], br->fork, 0) == cudaSuccess);
-    return br->side[3];
-}
-static void nh_pre_branch_end(cudaStream_t main, cudaStream_t side) {
-    if (side == main) return;
-    NhBranch* br = nh_branch_find(main);
-    assert(cudaEventRecord(br->pre, side) == cudaSuccess); br->pre_pending = 1;
-}
-__device__ unsigned long long nh_occ_counts[10];
-__global__ void nh_occ_kernel(const float* inv_idx, const float* lm_gid, const float* li_gid, const float* spell_idx,
-        const unsigned short* inv_out, const unsigned short* mrp, const unsigned short* irp, const unsigned short* spk, int B, int T) {
-    __shared__ unsigned long long s[10];
-    if (threadIdx.x < 10) s[threadIdx.x] = 0;
-    __syncthreads();
-    int b = blockIdx.x * blockDim.x + threadIdx.x;
-    if (b < B) {
-        unsigned long long c[10] = {1};
-        for (int k = 0; k < NH_INV; k++) c[1] += (int)inv_idx[(long)b * NH_INV + k] != NH_PAD_GLYPH;
-        for (int k = 0; k < NH_LABK; k++) c[2] += lm_gid[(long)b * NH_LABK + k] >= 0.f;
-        for (int k = 0; k < NH_LABK; k++) c[3] += li_gid[(long)b * NH_LABK + k] >= 0.f;
-        for (int k = 0; k < NH_SPELL_SLOTS; k++) c[4] += spell_idx[(long)b * NH_SPELL_SLOTS + k] >= 0.f;
-        if (b % T) {
-            auto same = [&](const unsigned short* p, int n) { for (int i = 0; i < n; i++) if (p[(long)b * n + i] != p[(long)(b - 1) * n + i]) return 0; return 1; };
-            c[5] = 1; c[6] = same(inv_out, NH_INV_FLAT); c[7] = same(mrp, NH_LABK * NH_INV_HID); c[8] = same(irp, NH_LABK * NH_INV_HID); c[9] = same(spk, NH_SPELL_SLOTS * NH_SPKEY);
-        }
-        for (int i = 0; i < 10; i++) if (c[i]) atomicAdd(&s[i], c[i]);
-    }
-    __syncthreads();
-    if (threadIdx.x < 10) atomicAdd(&nh_occ_counts[threadIdx.x], s[threadIdx.x]);
-}
-static void nh_occ_report() {
-    unsigned long long c[10];
-    if (cudaDeviceSynchronize() != cudaSuccess || cudaMemcpyFromSymbol(c, nh_occ_counts, sizeof c) != cudaSuccess || !c[0]) return;
-    double r = c[0], p = c[5];
-    fprintf(stderr, "NH_OCC rows=%llu filled/row inv=%.2f/%d mon=%.2f/%d item=%.2f/%d spell=%.2f/%d | same as previous step: inv=%.3f mon=%.3f item=%.3f spell=%.3f\n",
-        c[0], c[1] / r, NH_INV, c[2] / r, NH_LABK, c[3] / r, NH_LABK, c[4] / r, NH_SPELL_SLOTS, c[6] / p, c[7] / p, c[8] / p, c[9] / p);
-}
-static const nh_obs_t* g_nhif_obs = NULL; /* training forward -> backward of the same minibatch (captured in order) */
-static int nh_free = getenv("NH_FREE") ? atoi(getenv("NH_FREE")) : 0; /* timing-only ceilings: 1 token paths free, 2 whole encoder free, 4 also at inference */
-static Prec nethack_encoder_forward(void* w, void* activations, Prec input, cudaStream_t stream) {
-    NethackEncoderWeights* ew = (NethackEncoderWeights*)w;
-    NethackEncoderActivations* a = (NethackEncoderActivations*)activations;
-    nh_fused_br_active = (nh_fused_br_mode & (a->training ? 2 : 1)) != 0;
-    int B = input.shape[0];
-    if (a->training) g_nhif_obs = (const nh_obs_t*)input.data;
-    const bool tok_on = !((nh_free & 1) && (a->training || (nh_free & 4)));
-    if (nh_tables_external) nh_refresh_tables = false;
-
-    if (nh_refresh_tables) {
-    nh_eff_embed_kernel<<<nh_narrow_grid(grid_size(NH_GLYPH_VOCAB * NH_EMBED_DIM), a->training), BLOCK_SIZE, 0, stream>>>(
-        a->e_eff.data, ew->embed_w.data, ew->ekind_w.data, ew->esub_w.data);
-    }
-    bool front = nh_front_fused && !a->training;
-    NhBranch* br = front || (a->training && nh_train_branch()) ? nh_branch_find(stream) : NULL;
-    cudaStream_t main_stream = stream;
-    if (a->training && nh_tt_mode()) nh_tt_table(a->e_eff.data, ew->mr_w.data, ew->ir_w.data, stream);
-    if ((nh_free & 2) && a->training) { NH_MM_BR(&a->concat, &ew->proj_w, &a->out, ew->proj_b); return a->out; }
-    if (front) {
-        if (nh_refresh_tables) {
-        nh_inv_table_kernel<<<nh_narrow_grid(grid_size(NH_GLYPH_VOCAB * NH_INV_HID), a->training), BLOCK_SIZE, 0, stream>>>(
-            a->inv_T.data, a->e_eff.data, ew->inv1_w.data);
-        nh_inv_table_kernel<<<nh_narrow_grid(grid_size(NH_GLYPH_VOCAB * NH_INV_HID), a->training), BLOCK_SIZE, 0, stream>>>(
-            a->invt_T.data, a->e_eff.data, ew->invt_w.data);
-        }
-#ifdef NH_MSG_FROZEN
-        cudaMemcpyAsync(ew->msg_w.data, nh_msg_w0_dev, (size_t)NH_MSG_VOCAB * NH_MSG_HID * sizeof(precision_t), cudaMemcpyDeviceToDevice, stream);
-#endif
-        static int nh_front_threads = getenv("NH_FRONT_THREADS") ? atoi(getenv("NH_FRONT_THREADS")) : 256; /* one block per row; per-element work, so the count is free */
-#define NH_FRONT_ARGS a->glyph_idx.data, a->crop_glyph.data, a->x_local.data, ew->locc_w.data, nh_locc_lut_dev, \
-            a->terr_tf.data, nh_terrc_lut_dev, nh_secband_lut_dev, \
-            a->inv_idx.data, a->invt_idx.data, a->inv_sfeat.data, \
-            a->inv_out.data, a->inv_T.data, ew->inv1_b.data, ew->inv1s_w.data, a->invt_T.data, \
-            a->bl_feats.data, \
-            a->msg_ids.data, a->msg_out.data, ew->msg_w.data, \
-            a->lm_tok.data, a->lm_gid.data, a->li_tok.data, a->li_gid.data, a->e_eff.data, nh_haz_lut_dev, \
-            a->spk_keys.data, a->spk_in.data, a->spell_idx.data, ew->spk_w.data, \
-            a->concat.data, a->ide_idx.data, ew->ide_role_w.data, ew->ide_race_w.data, ew->ide_gend_w.data, ew->ide_algn_w.data, \
-            NH_FRONT_NOPASS, NH_MINV_OFF + 2 * NH_MV, (const nh_obs_t*)input.data, B, (g_row_valid && B == g_row_valid_rows) ? g_row_valid : (const int*)NULL
-        static int inf_t = -1, inf_p = 1; /* NH_FRONT_INF=threads,parts: the inference front only (training keeps NH_FRONT_THREADS) */
-        if (inf_t < 0) { inf_t = 0; if (const char* e = getenv("NH_FRONT_INF")) sscanf(e, "%d,%d", &inf_t, &inf_p); }
-        if (inf_t && !a->training) {
-            if (inf_p == 3 && inf_t == 1024) nh_front_kernel<1024, 0, 1, 3><<<3 * B, 1024, 0, stream>>>(NH_FRONT_ARGS);
-            else if (inf_p == 3 && inf_t == 512) nh_front_kernel<512, 0, 1, 3><<<3 * B, 512, 0, stream>>>(NH_FRONT_ARGS);
-            else if (inf_p == 3) nh_front_kernel<256, 0, 1, 3><<<3 * B, 256, 0, stream>>>(NH_FRONT_ARGS);
-            else if (inf_t == 1024) nh_front_kernel<1024, 0, 1><<<B, 1024, 0, stream>>>(NH_FRONT_ARGS);
-            else if (inf_t == 512) nh_front_kernel<512, 0, 1><<<B, 512, 0, stream>>>(NH_FRONT_ARGS);
-            else nh_front_kernel<256, 0, 1><<<B, 256, 0, stream>>>(NH_FRONT_ARGS);
-        } else if (getenv("NH_FRONT_PROF")) nh_front_kernel<1024, 1, 1><<<B, 1024, 0, stream>>>(NH_FRONT_ARGS);
-        else if (nh_front_threads == 1024) nh_front_kernel<1024, 0, 1><<<B, 1024, 0, stream>>>(NH_FRONT_ARGS);
-        else if (nh_front_threads == 512) nh_front_kernel<512, 0, 1><<<B, 512, 0, stream>>>(NH_FRONT_ARGS);
-        else nh_front_kernel<256, 0, 1><<<B, 256, 0, stream>>>(NH_FRONT_ARGS);
-#undef NH_FRONT_ARGS
-    }
-    if (br) {
-        assert(cudaEventRecord(br->fork, stream) == cudaSuccess);
-        for (int k = 0; k < br->nside; k++) assert(cudaStreamWaitEvent(br->side[k], br->fork, 0) == cudaSuccess);
-        stream = br->side[0];
-    }
-    static int decode_fused = getenv("NH_DECODE_FUSED") ? atoi(getenv("NH_DECODE_FUSED")) : 1; /* crop and terrain decode their cells from the obs */
-    float* gidx = decode_fused && a->training ? NULL : a->glyph_idx.data;
-    assert(!(br && !front && gidx) && "NH_TRAIN_BRANCH needs NH_DECODE_FUSED=1");
-    if (!front && gidx) nh_decode_kernel<<<nh_narrow_grid(grid_size(B * NH_MGRID), a->training), BLOCK_SIZE, 0, stream>>>(
-        a->glyph_idx.data, (const nh_obs_t*)input.data, B);
-    if (!front) nh_crop_kernel<<<nh_narrow_grid(grid_size(B * NH_CGRID), a->training), BLOCK_SIZE, 0, stream>>>(
-        a->crop_glyph.data, gidx, (const nh_obs_t*)input.data, B);
-    if (!front) nh_loc3_gather_kernel<<<nh_narrow_grid(grid_size(B * NH_LOC_IN), a->training), BLOCK_SIZE, 0, stream>>>(
-        a->x_local.data, ew->locc_w.data, a->crop_glyph.data, nh_locc_lut_dev, B);
-    NH_MM_BR(&a->x_local, &ew->loc_w, &a->loc_h1, ew->loc_b);
-    NH_MM_BR(&a->loc_h1, &ew->loc2_w, &a->loc_out, ew->loc2_b);
-    if (br) { assert(cudaEventRecord(br->mid[0], stream) == cudaSuccess); stream = br->side[1]; }
-
-    // terrain branch replaces the patch encoder: featurize (fwd-only, no
-    // input grads) -> 592 -> 256 -> 128 into the glb slot
-    static_assert(NH_OBS_SIZE % 2 == 0, "nh_terr_feat2_kernel reads 2-byte cells as aligned words");
-    if (sizeof(nh_obs_t) == 1 && !front && !gidx) { /* byte observations only; other builds keep the per-cell kernel */
-        static int grid = 0; if (!grid) { int per = 0; assert(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per, nh_terr_feat2_kernel, 256, 0) == cudaSuccess); grid = per * puf_grid_sms(); }
-        nh_terr_feat2_kernel<<<grid < B ? grid : B, 256, 0, stream>>>(a->terr_tf.data, (const nh_obs_t*)input.data, nh_terrc_lut_dev, nh_secband_lut_dev, B);
-    } else if (!front) nh_terr_feat_kernel<<<B, 256, 0, stream>>>(
-        a->terr_tf.data, gidx, (const nh_obs_t*)input.data, nh_terrc_lut_dev,
-        nh_secband_lut_dev, B);
-    NH_MM_BR(&a->terr_tf, &ew->terr1_w, &a->terr_h, ew->terr1_b);
-    NH_MM_BR(&a->terr_h, &ew->terr2_w, &a->glb_out, ew->terr2_b);
-    if (br) { assert(cudaEventRecord(br->mid[1], stream) == cudaSuccess); stream = br->nside > 4 ? br->side[4] : br->side[0]; }
-
-    if (tok_on) {
-    if (a->training && (nh_inv_fused_mode() == 1 || nh_inv_fused_mode() == 3)) {
-        if (nh_refresh_tables) {
-        nh_inv_table_kernel<<<nh_narrow_grid(grid_size(NH_GLYPH_VOCAB * NH_INV_HID), a->training), BLOCK_SIZE, 0, stream>>>(
-            a->inv_T.data, a->e_eff.data, ew->inv1_w.data);
-        nh_inv_table_kernel<<<nh_narrow_grid(grid_size(NH_GLYPH_VOCAB * NH_INV_HID), a->training), BLOCK_SIZE, 0, stream>>>(
-            a->invt_T.data, a->e_eff.data, ew->invt_w.data);
-        }
-        nh_inv_wide_forward_sel((const nh_obs_t*)input.data, a->inv_T.data, a->invt_T.data, ew->inv1_b.data, ew->inv1s_w.data,
-            ew->mv1_w.data, ew->mv1_b.data, ew->mv2_w.data, ew->mv2_b.data, a->inv_out.data, a->concat.data, B, stream,
-            nh_ptr_fused_mode() == 1); /* the pointer decoder is the keys' only training reader */
-    } else {
-    if (!front) nh_inv_decode_kernel<<<nh_narrow_grid(grid_size(B * NH_INV), a->training), BLOCK_SIZE, 0, stream>>>(
-        a->inv_idx.data, (const nh_obs_t*)input.data, B, NH_INV_OFF);
-    if (!front) nh_inv_decode_kernel<<<nh_narrow_grid(grid_size(B * NH_INV), a->training), BLOCK_SIZE, 0, stream>>>(
-        a->invt_idx.data, (const nh_obs_t*)input.data, B, NH_INVTRUE_OFF);
-    if (!front && nh_refresh_tables) {
-    nh_inv_table_kernel<<<nh_narrow_grid(grid_size(NH_GLYPH_VOCAB * NH_INV_HID), a->training), BLOCK_SIZE, 0, stream>>>(
-        a->inv_T.data, a->e_eff.data, ew->inv1_w.data);
-    nh_inv_table_kernel<<<nh_narrow_grid(grid_size(NH_GLYPH_VOCAB * NH_INV_HID), a->training), BLOCK_SIZE, 0, stream>>>(
-        a->invt_T.data, a->e_eff.data, ew->invt_w.data);
-    }
-    if (!front) nh_sfeat_launch(a->inv_sfeat.data, (const nh_obs_t*)input.data, B, stream);
-    if (!front) nh_inv_gather_kernel<<<nh_narrow_grid(grid_size(B * NH_INV_FLAT), a->training), BLOCK_SIZE, 0, stream>>>(
-        a->inv_out.data, a->inv_T.data, ew->inv1_b.data, ew->inv1s_w.data,
-        a->inv_sfeat.data, a->inv_idx.data, a->invt_T.data, a->invt_idx.data, B);
-    bool inventory_fused = false;
-#ifndef NH_ENT_LINPOOL
-    if (!a->training && NH_CONCAT == 1698 && NH_MINV_OFF == 1010
-            && NH_INV == 55 && NH_INV_HID == 16 && NH_MV == 64)
-        inventory_fused = entity_fused_try(0, a->inv_out.data,
-            ew->mv1_w.data, ew->mv1_b.data, ew->mv2_w.data, ew->mv2_b.data,
-            a->inv_idx.data, a->concat.data, a->mvmax.data, B, stream);
-    if (a->training && nh_pack_mode()) {
-        nh_pack_forward<NH_INV, NH_PAD_GLYPH, NH_MINV_OFF>(0, a->inv_out.data, ew->mv1_w.data, ew->mv1_b.data, ew->mv2_w.data, ew->mv2_b.data, a->inv_idx.data, a->concat.data, a->mvmax.data, a->mh1.data, a->mvv.data, 0.2f, B, stream,
-            a->invt_idx.data, NH_INV * 4, a->inv_sfeat.data, NH_INV * NH_SFEAT * 2);
-        if (nh_pack_on()) inventory_fused = true;
-    }
-    if (a->training && nh_pack_mode() == 2) nh_pack_forward_check(0, NH_MINV_OFF, a->concat.data, a->mvmax.data, B, stream);
-#endif
-    if (!inventory_fused) {
-    { Prec invf = {.data = a->inv_out.data, .shape = {B * NH_INV, NH_INV_HID}};
-      Prec h1f = {.data = a->mh1.data, .shape = {B * NH_INV, NH_MV}};
-      NH_MM_BR(&invf, &ew->mv1_w, &h1f, ew->mv1_b); }
-    { Prec h1f = {.data = a->mh1.data, .shape = {B * NH_INV, NH_MV}};
-      Prec vf = {.data = a->mvv.data, .shape = {B * NH_INV, NH_MV}};
-      NH_ENT_LAST(&h1f, &ew->mv2_w, &vf, ew->mv2_b); }
-    nh_min_summax_kernel<<<grid_size(B * NH_MV), BLOCK_SIZE, 0, stream>>>(
-        a->concat.data, a->mvmax.data, a->mvv.data, a->inv_idx.data,
-        0.2f, NH_INV, NH_PAD_GLYPH, NH_MINV_OFF, B);
-    }
-#ifdef NH_NOPASS
-    if (!front) nh_pass_launch(
-        a->concat.data, a->inv_out.data, a->inv_sfeat.data, a->inv_idx.data,
-        7, NH_MINV_OFF + 2 * NH_MV, B, stream);
-#else
-    if (!front) nh_pass_launch(
-        a->concat.data, a->inv_out.data, a->inv_sfeat.data, a->inv_idx.data,
-        0, NH_MINV_OFF + 2 * NH_MV, B, stream);
-#endif
-    if (a->training && nh_inv_fused_mode() == 2) nh_inv_wide_forward_sel((const nh_obs_t*)input.data, a->inv_T.data, a->invt_T.data, ew->inv1_b.data, ew->inv1s_w.data,
-            ew->mv1_w.data, ew->mv1_b.data, ew->mv2_w.data, ew->mv2_b.data, a->inv_out.data, a->concat.data, B, stream);
-    }
-    }
-
-    if (br) stream = main_stream;
-    if (!front) nh_blstats_kernel<<<grid_size(B * 32), BLOCK_SIZE, 0, stream>>>(
-        a->bl_feats.data, (const nh_obs_t*)input.data, B);
-    NH_MM_BR(&a->bl_feats, &ew->bl_w, &a->bl_out, ew->bl_b);
-
-#ifdef NH_MSG_FROZEN
-    cudaMemcpyAsync(ew->msg_w.data, nh_msg_w0_dev, (size_t)NH_MSG_VOCAB * NH_MSG_HID * sizeof(precision_t), cudaMemcpyDeviceToDevice, stream);
-#endif
-    if (!front) nh_msg_ids_kernel<<<nh_narrow_grid(grid_size(B * NH_MSG_LEN), a->training), BLOCK_SIZE, 0, stream>>>(
-        a->msg_ids.data, (const nh_obs_t*)input.data, B);
-    if (!front && nh_glue_fast()) nh_msg_pool2_kernel<<<B, NH_MSG_HID, 0, stream>>>(
-        a->msg_out.data, ew->msg_w.data, a->msg_ids.data, B);
-    else if (!front) nh_msg_pool_kernel<<<B, NH_MSG_HID, 0, stream>>>(
-        a->msg_out.data, ew->msg_w.data, a->msg_ids.data, B);
-
-    if (br) for (int i = 0; i < 2; i++) assert(cudaStreamWaitEvent(stream, br->mid[i], 0) == cudaSuccess);
-    if (nh_glue_fast()) nh_concat2_kernel<<<nh_narrow_grid(grid_size(B * (NH_SPELL_CONCAT_OFF / 2)), a->training), BLOCK_SIZE, 0, stream>>>(
-        a->concat.data, a->loc_out.data, a->glb_out.data,
-        (const precision_t*)NULL,
-        a->bl_out.data, a->bl_feats.data, a->msg_out.data, B);
-    else
-    nh_concat_kernel<<<nh_narrow_grid(grid_size(B * NH_CONCAT), a->training), BLOCK_SIZE, 0, stream>>>(
-        a->concat.data, a->loc_out.data, a->glb_out.data,
-        (const precision_t*)NULL, // invpool slice is width-0
-        a->bl_out.data, a->bl_feats.data, a->msg_out.data, B);
-    { // typed streams: tok -> deep values (48->64->64) -> 8-head pool
-    if (br) stream = br->side[2];
-    if (tok_on) {
-    if (a->training && nh_tt_mode() == 1) nh_tt_forward((const nh_obs_t*)input.data, a->e_eff.data, ew->mr_w.data, ew->ir_w.data, ew->mr_w.data, ew->mr_b.data,
-        nh_haz_lut_dev, NH_TOKM_OFF, 1, a->mrp.data, a->lm_gid.data, NULL, B, stream, nh_tt_fuse() ? a->concat.data : NULL, NH_MLM_OFF + 2 * NH_MV, 0);
-    else {
-    if (!front) nh_lab_tok_kernel<<<nh_narrow_grid(grid_size(B * NH_LABK * NH_LAB_IN), a->training), BLOCK_SIZE, 0, stream>>>(
-        a->lm_tok.data, a->lm_gid.data, (const nh_obs_t*)input.data, a->e_eff.data,
-        nh_haz_lut_dev,
-        NH_TOKM_OFF, 1, B);
-    { Prec tokf = {.data = a->lm_tok.data, .shape = {B * NH_LABK, NH_LAB_IN}};
-      Prec rpf = {.data = a->mrp.data, .shape = {B * NH_LABK, NH_INV_HID}};
-      NH_MM_BR(&tokf, &ew->mr_w, &rpf, ew->mr_b); }
-    if (a->training && nh_tt_mode() == 2) nh_tt_forward((const nh_obs_t*)input.data, a->e_eff.data, ew->mr_w.data, ew->ir_w.data, ew->mr_w.data, ew->mr_b.data,
-        nh_haz_lut_dev, NH_TOKM_OFF, 1, a->mrp.data, a->lm_gid.data, NULL, B, stream);
-    }
-    bool monster_fused = false;
-#ifndef NH_ENT_LINPOOL
-    if (!a->training && NH_CONCAT == 1698 && NH_MLM_OFF == 1394
-            && NH_LABK == 16 && NH_INV_HID == 16 && NH_MV == 64)
-        monster_fused = entity_fused_try(1, a->mrp.data,
-            ew->mm1_w.data, ew->mm1_b.data, ew->mm2_w.data, ew->mm2_b.data,
-            a->lm_gid.data, a->concat.data, a->mvmaxm.data, B, stream);
-    if (a->training && nh_pack_mode()) {
-        nh_pack_forward<NH_LABK, -1, NH_MLM_OFF>(1, a->mrp.data, ew->mm1_w.data, ew->mm1_b.data, ew->mm2_w.data, ew->mm2_b.data, a->lm_gid.data, a->concat.data, a->mvmaxm.data, a->mh1m.data, a->mvm.data, 0.25f, B, stream,
-            a->lm_tok.data, NH_LABK * NH_LAB_IN * 2);
-        if (nh_pack_on()) monster_fused = true;
-    }
-    if (a->training && nh_pack_mode() == 2) nh_pack_forward_check(1, NH_MLM_OFF, a->concat.data, a->mvmaxm.data, B, stream);
-#endif
-    if (!monster_fused) {
-    { Prec rpf = {.data = a->mrp.data, .shape = {B * NH_LABK, NH_INV_HID}};
-      Prec h1f = {.data = a->mh1m.data, .shape = {B * NH_LABK, NH_MV}};
-      NH_MM_BR(&rpf, &ew->mm1_w, &h1f, ew->mm1_b); }
-    { Prec h1f = {.data = a->mh1m.data, .shape = {B * NH_LABK, NH_MV}};
-      Prec vf = {.data = a->mvm.data, .shape = {B * NH_LABK, NH_MV}};
-      NH_ENT_LAST(&h1f, &ew->mm2_w, &vf, ew->mm2_b); }
-    nh_min_summax_kernel<<<grid_size(B * NH_MV), BLOCK_SIZE, 0, stream>>>(
-        a->concat.data, a->mvmaxm.data, a->mvm.data, a->lm_gid.data,
-        0.25f, NH_LABK, -1, NH_MLM_OFF, B);
-    }
-    if (!(a->training && nh_tt_mode() == 1 && nh_tt_fuse()))
-    nh_min_sgate_kernel<<<grid_size(B * NH_INV_HID), BLOCK_SIZE, 0, stream>>>(
-        a->concat.data, a->mrp.data, a->lm_tok.data, a->lm_gid.data,
-        0, NH_MLM_OFF + 2 * NH_MV, B);
-    }
-    if (br) stream = br->side[3];
-    if (tok_on) {
-    if (a->training && nh_tt_mode() == 1) nh_tt_forward((const nh_obs_t*)input.data, a->e_eff.data, ew->mr_w.data, ew->ir_w.data, ew->ir_w.data, ew->ir_b.data,
-        NULL, NH_TOKI_OFF, 0, a->irp.data, a->li_gid.data, a->li_tok.data, B, stream, nh_tt_fuse() ? a->concat.data : NULL, NH_MLI_OFF + 2 * NH_MV, 1);
-    else {
-    if (!front) nh_lab_tok_kernel<<<nh_narrow_grid(grid_size(B * NH_LABK * NH_LAB_IN), a->training), BLOCK_SIZE, 0, stream>>>(
-        a->li_tok.data, a->li_gid.data, (const nh_obs_t*)input.data, a->e_eff.data, NULL, NH_TOKI_OFF, 0, B);
-    { Prec tokf = {.data = a->li_tok.data, .shape = {B * NH_LABK, NH_LAB_IN}};
-      Prec rpf = {.data = a->irp.data, .shape = {B * NH_LABK, NH_INV_HID}};
-      NH_MM_BR(&tokf, &ew->ir_w, &rpf, ew->ir_b); }
-    if (a->training && nh_tt_mode() == 2) nh_tt_forward((const nh_obs_t*)input.data, a->e_eff.data, ew->mr_w.data, ew->ir_w.data, ew->ir_w.data, ew->ir_b.data,
-        NULL, NH_TOKI_OFF, 0, a->irp.data, a->li_gid.data, NULL, B, stream);
-    }
-    bool item_fused = false;
-#ifndef NH_ENT_LINPOOL
-    if (!a->training && NH_CONCAT == 1698 && NH_MLI_OFF == 1538
-            && NH_LABK == 16 && NH_INV_HID == 16 && NH_MV == 64)
-        item_fused = entity_fused_try(2, a->irp.data,
-            ew->im1_w.data, ew->im1_b.data, ew->im2_w.data, ew->im2_b.data,
-            a->li_gid.data, a->concat.data, a->mvmaxi.data, B, stream);
-    if (a->training && nh_pack_mode()) {
-        nh_pack_forward<NH_LABK, -1, NH_MLI_OFF>(2, a->irp.data, ew->im1_w.data, ew->im1_b.data, ew->im2_w.data, ew->im2_b.data, a->li_gid.data, a->concat.data, a->mvmaxi.data, a->mh1i.data, a->mvi.data, 0.25f, B, stream,
-            a->li_tok.data, NH_LABK * NH_LAB_IN * 2);
-        if (nh_pack_on()) item_fused = true;
-    }
-    if (a->training && nh_pack_mode() == 2) nh_pack_forward_check(2, NH_MLI_OFF, a->concat.data, a->mvmaxi.data, B, stream);
-#endif
-    if (!item_fused) {
-    { Prec rpf = {.data = a->irp.data, .shape = {B * NH_LABK, NH_INV_HID}};
-      Prec h1f = {.data = a->mh1i.data, .shape = {B * NH_LABK, NH_MV}};
-      NH_MM_BR(&rpf, &ew->im1_w, &h1f, ew->im1_b); }
-    { Prec h1f = {.data = a->mh1i.data, .shape = {B * NH_LABK, NH_MV}};
-      Prec vf = {.data = a->mvi.data, .shape = {B * NH_LABK, NH_MV}};
-      NH_ENT_LAST(&h1f, &ew->im2_w, &vf, ew->im2_b); }
-    nh_min_summax_kernel<<<grid_size(B * NH_MV), BLOCK_SIZE, 0, stream>>>(
-        a->concat.data, a->mvmaxi.data, a->mvi.data, a->li_gid.data,
-        0.25f, NH_LABK, -1, NH_MLI_OFF, B);
-    }
-    if (!(a->training && nh_tt_mode() == 1 && nh_tt_fuse()))
-    nh_min_sgate_kernel<<<grid_size(B * NH_INV_HID), BLOCK_SIZE, 0, stream>>>(
-        a->concat.data, a->irp.data, a->li_tok.data, a->li_gid.data,
-        1, NH_MLI_OFF + 2 * NH_MV, B);
-    }
-    }
-    if (br) stream = br->nside > 5 ? br->side[5] : br->side[1];
-    if (tok_on) {
-    if (!front) nh_spkey_kernel<<<nh_narrow_grid(grid_size(B * NH_SPELL_SLOTS * NH_SPKEY), a->training), BLOCK_SIZE, 0, stream>>>(
-        a->spk_keys.data, a->spk_in.data, a->spell_idx.data,
-        ew->spk_w.data, a->e_eff.data, (const nh_obs_t*)input.data, B);
-    bool spell_fused = false;
-#ifndef NH_ENT_LINPOOL
-    if (!a->training && NH_CONCAT == 1698 && NH_SPELL_CONCAT_OFF == 838
-            && NH_SPELL_SLOTS == 8 && NH_SPM == 64 && NH_INV_HID == 16 && NH_MV == 64)
-        spell_fused = entity_fused_try(3, a->spk_keys.data,
-            ew->spm1_w.data, ew->spm1_b.data, ew->spm2_w.data, ew->spm2_b.data,
-            a->spell_idx.data, a->concat.data, a->spvmax.data, B, stream);
-    if (a->training && nh_pack_mode()) {
-        nh_pack_forward<NH_SPELL_SLOTS, -1, NH_SPELL_CONCAT_OFF>(3, a->spk_keys.data, ew->spm1_w.data, ew->spm1_b.data, ew->spm2_w.data, ew->spm2_b.data, a->spell_idx.data, a->concat.data, a->spvmax.data, a->sph1.data, a->spv.data, 0.25f, B, stream,
-            a->spk_in.data, NH_SPELL_SLOTS * NH_SPIN * 2);
-        if (nh_pack_on()) spell_fused = true;
-    }
-    if (a->training && nh_pack_mode() == 2) nh_pack_forward_check(3, NH_SPELL_CONCAT_OFF, a->concat.data, a->spvmax.data, B, stream);
-#endif
-    if (!spell_fused) {
-    { Prec kf = {.data = a->spk_keys.data, .shape = {B * NH_SPELL_SLOTS, NH_SPKEY}};
-      Prec hf = {.data = a->sph1.data, .shape = {B * NH_SPELL_SLOTS, NH_SPM}};
-      NH_MM_BR(&kf, &ew->spm1_w, &hf, ew->spm1_b); }
-    { Prec hf = {.data = a->sph1.data, .shape = {B * NH_SPELL_SLOTS, NH_SPM}};
-      Prec vf = {.data = a->spv.data, .shape = {B * NH_SPELL_SLOTS, NH_SPM}};
-      NH_ENT_LAST(&hf, &ew->spm2_w, &vf, ew->spm2_b); }
-    nh_min_summax_kernel<<<grid_size(B * NH_SPM), BLOCK_SIZE, 0, stream>>>(
-        a->concat.data, a->spvmax.data, a->spv.data, a->spell_idx.data,
-        0.25f, NH_SPELL_SLOTS, -1, NH_SPELL_CONCAT_OFF, B);
-    }
-    }
-    if (!front) nh_sp_doorstep_kernel<<<grid_size(B * 4), BLOCK_SIZE, 0, stream>>>(
-        a->concat.data, (const nh_obs_t*)input.data, B);
-    if (!front) nh_idemb_warp_kernel<<<grid_size(B * 32), BLOCK_SIZE, 0, stream>>>(
-        a->concat.data, a->ide_idx.data, (const nh_obs_t*)input.data,
-        ew->ide_role_w.data, ew->ide_race_w.data,
-        ew->ide_gend_w.data, ew->ide_algn_w.data, B);
-    if (br) {
-        stream = main_stream;
-        for (int k = 0; k < br->nside; k++) {
-            assert(cudaEventRecord(br->join[k], br->side[k]) == cudaSuccess);
-            assert(cudaStreamWaitEvent(stream, br->join[k], 0) == cudaSuccess);
-        }
-        if (br->pre_pending) { assert(cudaStreamWaitEvent(stream, br->pre, 0) == cudaSuccess); br->pre_pending = 0; }
-    }
-    static int occ = getenv("NH_OCC_PROBE") ? atoi(getenv("NH_OCC_PROBE")) : 0;
-    if (occ && a->training) {
-        static bool reg = false; if (!reg) { reg = true; atexit(nh_occ_report); }
-        nh_occ_kernel<<<(B + 255) / 256, 256, 0, stream>>>(a->inv_idx.data, a->lm_gid.data, a->li_gid.data, a->spell_idx.data,
-            (const unsigned short*)a->inv_out.data, (const unsigned short*)a->mrp.data, (const unsigned short*)a->irp.data, (const unsigned short*)a->spk_keys.data, B, occ);
-    }
-    NH_MM_BR(&a->concat, &ew->proj_w, &a->out, ew->proj_b);
-    return a->out;
-}
-
-// packed bias-acc slot widths: glb1 slot vanishes under TERR (terr1_b has its
-// own acc), inv2 slot vanishes under INV2 (max-pool path deleted)
-#define NH_BACC_GLB1 0
-#define NH_BACC_INVP 0
-static void nethack_encoder_backward(void* w, void* activations, Prec grad, cudaStream_t stream) {
-    NethackEncoderWeights* ew = (NethackEncoderWeights*)w;
-    NethackEncoderActivations* a = (NethackEncoderActivations*)activations;
-    int B = grad.shape[0], H = ew->hidden;
-
-    // fixed-point bias-grad accumulators: [proj H | loc 256 | glb2/terr2 128 | bl 64 | glb1 16? | inv1 | inv2 128?]
-    long long* bacc = (long long*)a->bias_acc.data;
-    cudaMemsetAsync(bacc, 0, (H + NH_LOC_HID + NH_GLB_HID + NH_BL_HID + NH_BACC_GLB1 + NH_INV_HID + NH_BACC_INVP) * sizeof(long long), stream);
-    nh_relu_bias_backward(grad.data, a->out.data, bacc, (int64_t)B * H, H, stream);
-    puf_mm_tn(&grad, &a->concat, &a->proj_wgrad, stream);
-
-
-    Prec grad_concat = {.data = a->concat.data, .shape = {B, NH_CONCAT}};
-    puf_mm_nn(&grad, &ew->proj_w, &grad_concat, stream);
-    if (nh_free & 2) return;
-    /* NH_TRAIN_BRANCH=2: branch backwards on the side streams; embed-grad flushes stay on the main stream after the join, in order */
-    NhBranch* bb = a->training && nh_train_branch() >= 2 ? nh_branch_find(stream) : NULL;
-    cudaStream_t main_bwd = stream;
-    long long* dE_s = (long long*)a->dE_i.data;
-    if (nh_tt_mode() == 1) nh_tt_zero(stream);
-    if (bb) {
-        assert((nh_inv_fused_mode() == 1 || nh_inv_fused_mode() == 3) && g_nh_dE2_addr && "NH_TRAIN_BRANCH=2: fused inventory (pack/ebf scratch is per-stream-serial)");
-        dE_s = g_nh_dE2_addr;
-        cudaMemsetAsync(a->embed_wgrad.data, 0, (size_t)NH_GLYPH_VOCAB * NH_EMBED_DIM * sizeof(precision_t), stream);
-        cudaMemsetAsync(a->dE_i.data, 0, (size_t)NH_GLYPH_VOCAB * NH_EMBED_DIM * sizeof(long long), stream);
-        cudaMemsetAsync(dE_s, 0, (size_t)NH_GLYPH_VOCAB * NH_EMBED_DIM * sizeof(long long), stream);
-        assert(cudaEventRecord(bb->fork, stream) == cudaSuccess);
-        for (int k = 0; k < bb->nside; k++) assert(cudaStreamWaitEvent(bb->side[k], bb->fork, 0) == cudaSuccess);
-    }
-
-    if (nh_embed_reduce_bits() & 1) {
-    nh_idemb_grad_parallel_kernel<<<(13 * NH_IDE_ROLE + 5 * NH_IDE_RACE
-        + 2 * NH_IDE_GEND + 3 * NH_IDE_ALGN), 256, 0, stream>>>(
-        a->ide_role_wgrad.data, a->ide_race_wgrad.data, a->ide_gend_wgrad.data,
-        a->ide_algn_wgrad.data, grad_concat.data, a->ide_idx.data, B);
-    } else {
-    nh_idemb_grad_kernel<<<grid_size(13 * NH_IDE_ROLE + 5 * NH_IDE_RACE
-        + 2 * NH_IDE_GEND + 3 * NH_IDE_ALGN), BLOCK_SIZE, 0, stream>>>(
-        a->ide_role_wgrad.data, a->ide_race_wgrad.data, a->ide_gend_wgrad.data,
-        a->ide_algn_wgrad.data, grad_concat.data, a->ide_idx.data, B);
-    }
-
-    // Local view: wgrad against saved x_local, then the input grad overwrites
-    // x_local in place before scattering into the embed table.
-    if (bb) stream = bb->side[0];
-    nh_slice_relu_bias_backward(a->loc_grad.data, grad_concat.data, 0, a->loc_out.data, bacc + H, B, NH_LOC_HID, stream);
-    Prec locg = {.data = a->loc_grad.data, .shape = {B, NH_LOC_HID}};
-    // second layer: dW2 = dout^T h1, dh1 = dout W2 (in place over h1 after wgrad), relu mask + own bias acc
-    puf_mm_tn(&locg, &a->loc_h1, &a->loc2_wgrad, stream);
-    Prec dh1 = {.data = a->loc_h1_grad.data, .shape = {B, NH_LOC_H1}};
-    puf_mm_nn(&locg, &ew->loc2_w, &dh1, stream);
-    cudaMemsetAsync(a->loc1b_acc.data, 0, NH_LOC_H1 * sizeof(long long), stream);
-    nh_relu_bias_backward(dh1.data, a->loc_h1.data, (long long*)a->loc1b_acc.data, (int64_t)B * NH_LOC_H1, NH_LOC_H1, stream);
-    nh_fxp_to_precision_kernel<<<grid_size(NH_LOC_H1), BLOCK_SIZE, 0, stream>>>(
-        a->loc_bgrad.data, (long long*)a->loc1b_acc.data, NH_LOC_H1);
-    puf_mm_tn(&dh1, &a->x_local, &a->loc_wgrad, stream);
-    Prec dx_local = {.data = a->x_local.data, .shape = {B, NH_LOC_IN}};
-    puf_mm_nn(&dh1, &ew->loc_w, &dx_local, stream);
-
-    if (bb) stream = bb->side[1];
-    // Global view: relu mask + b2 grad, then the fused max backward (dW2 via
-    // fixed-point staging, dt16 overwrites t16), then b1's column sum.
-    nh_slice_relu_bias_backward(a->glb_grad.data, grad_concat.data, NH_LOC_HID, a->glb_out.data, bacc + H + NH_LOC_HID, B, NH_GLB_HID, stream);
-    // terrain MLP backward: features are inputs (no grad past terr_tf); the
-    // bacc glb2 slot above carries terr2_b's grad.
-    { Prec glbg = {.data = a->glb_grad.data, .shape = {B, NH_GLB_HID}};
-      puf_mm_tn(&glbg, &a->terr_h, &a->terr2_wgrad, stream);
-      Prec tdh = {.data = a->terr_dh.data, .shape = {B, NH_TERR_H1}};
-      puf_mm_nn(&glbg, &ew->terr2_w, &tdh, stream);
-      cudaMemsetAsync(a->terr1b_acc.data, 0, NH_TERR_H1 * sizeof(long long), stream);
-      nh_relu_bias_backward(tdh.data, a->terr_h.data, (long long*)a->terr1b_acc.data, (int64_t)B * NH_TERR_H1, NH_TERR_H1, stream);
-      nh_fxp_to_precision_kernel<<<grid_size(NH_TERR_H1), BLOCK_SIZE, 0, stream>>>(
-          a->terr1_bgrad.data, (long long*)a->terr1b_acc.data, NH_TERR_H1);
-      puf_mm_tn(&tdh, &a->terr_tf, &a->terr1_wgrad, stream); }
-
-    // Inventory branch: slice the pooled-summary grad, relu-mask it (inv2
-    // bias grad rides along), backprop the fused max into inv_grad (dW2 via
-    // fixed-point staging), then the per-slot relu mask + inv1 bias, dT_inv
-    // scatter by slot glyph, dinv1_w = dT_inv^T @ E; dE added at the end.
-    // sum channel backward: dih = 0.2*occ*g_isum -> relu gate (+isum bias acc)
-    // -> isum wgrad; its dinv via mm_nn is the FIRST writer of inv_grad
-    // (mirrors the max-bwd's write-all contract); wield readout adds next.
-    if (bb) stream = bb->side[2];
-    if (!(nh_free & 1) && (nh_inv_fused_mode() == 1 || nh_inv_fused_mode() == 3)) {
-        cudaMemsetAsync(a->dTinv_i.data, 0, (size_t)NH_ITBL * NH_INV_HID * sizeof(long long), stream);
-        cudaMemsetAsync(a->dTtrue_i.data, 0, (size_t)NH_ITBL * NH_INV_HID * sizeof(long long), stream);
-        nh_inv_wide_backward_sel(ew->mv1_w.data, ew->mv1_b.data, ew->mv2_w.data, ew->mv2_b.data, grad_concat.data, nh_ptr_keygrad ? nh_ptr_keygrad->data : NULL,
-            (long long*)a->dTinv_i.data, (long long*)a->dTtrue_i.data, bacc + H + NH_LOC_HID + NH_GLB_HID + NH_BL_HID + NH_BACC_GLB1,
-            a->mv1_wgrad.data, a->mv2_wgrad.data, a->mv1_bgrad.data, a->mv2_bgrad.data, a->inv1s_wgrad.data, B, stream);
-        nh_fxp_to_precision_kernel<<<grid_size(NH_GLYPH_VOCAB * NH_INV_HID), BLOCK_SIZE, 0, stream>>>(
-            a->dTinv.data, (long long*)a->dTinv_i.data, NH_ITBL * NH_INV_HID);
-        puf_mm_tn(&a->dTinv, &a->e_eff, &a->inv1_wgrad, stream);
-        nh_fxp_to_precision_kernel<<<grid_size(NH_GLYPH_VOCAB * NH_INV_HID), BLOCK_SIZE, 0, stream>>>(
-            a->dTtrue.data, (long long*)a->dTtrue_i.data, NH_ITBL * NH_INV_HID);
-        puf_mm_tn(&a->dTtrue, &a->e_eff, &a->invt_wgrad, stream);
-        if (bb) { /* the inventory's dE GEMMs before the join, on its own stream */
-            puf_mm_nn(&a->dTinv, &ew->inv1_w, &a->dE_tmp, stream);
-            Prec t2 = {.data = g_nh_dEt2, .shape = {NH_GLYPH_VOCAB, NH_EMBED_DIM}};
-            puf_mm_nn(&a->dTtrue, &ew->invt_w, &t2, stream);
-        }
-    } else if (!(nh_free & 1)) {
-    if (nh_ebf_mode() == 1) {
-        if (!nh_pack_on()) nh_ent_bwd_fused<NH_INV, NH_PAD_GLYPH, NH_MINV_OFF>(a->mh1.data, a->mvv.data, a->inv_out.data, ew->mv1_w.data, ew->mv2_w.data, grad_concat.data, a->mvmax.data, a->inv_idx.data, 0.2f, B,
-            a->inv_grad.data, a->mv1_wgrad.data, a->mv2_wgrad.data, a->mv1_bgrad.data, a->mv2_bgrad.data, stream); // FIRST writer of inv_grad
-        if (nh_pack_mode()) nh_pack_backward<NH_INV, NH_PAD_GLYPH, NH_MINV_OFF>(0, a->mh1.data, a->mvv.data, a->inv_out.data, ew->mv1_w.data, ew->mv2_w.data, grad_concat.data, a->mvmax.data, a->inv_idx.data, 0.2f, B,
-            a->inv_grad.data, a->mv1_wgrad.data, a->mv2_wgrad.data, a->mv1_bgrad.data, a->mv2_bgrad.data, stream);
-    } else {
-    cudaMemsetAsync(a->mv1b_acc.data, 0, NH_MV * sizeof(long long), stream);
-    cudaMemsetAsync(a->mv2b_acc.data, 0, NH_MV * sizeof(long long), stream);
-    nh_entity_pool_backward<NH_INV, NH_PAD_GLYPH, NH_MINV_OFF, NH_MV>(
-        a->mdv.data, grad_concat.data, a->mvmax.data, a->inv_idx.data,
-        a->mvv.data, (long long*)a->mv2b_acc.data, 0.2f, B, stream);
-    nh_fxp_to_precision_kernel<<<grid_size(NH_MV), BLOCK_SIZE, 0, stream>>>(
-        a->mv2_bgrad.data, (long long*)a->mv2b_acc.data, NH_MV);
-    { Prec dvf = {.data = a->mdv.data, .shape = {B * NH_INV, NH_MV}};
-      Prec h1f = {.data = a->mh1.data, .shape = {B * NH_INV, NH_MV}};
-      puf_mm_tn(&dvf, &h1f, &a->mv2_wgrad, stream);
-      Prec dh1f = {.data = a->mdh1.data, .shape = {B * NH_INV, NH_MV}};
-      puf_mm_nn(&dvf, &ew->mv2_w, &dh1f, stream); }
-    nh_relu_bias_backward(a->mdh1.data, a->mh1.data, (long long*)a->mv1b_acc.data,
-        (int64_t)B * NH_INV * NH_MV, NH_MV, stream);
-    nh_fxp_to_precision_kernel<<<grid_size(NH_MV), BLOCK_SIZE, 0, stream>>>(
-        a->mv1_bgrad.data, (long long*)a->mv1b_acc.data, NH_MV);
-    { Prec dh1f = {.data = a->mdh1.data, .shape = {B * NH_INV, NH_MV}};
-      Prec invf = {.data = a->inv_out.data, .shape = {B * NH_INV, NH_INV_HID}};
-      puf_mm_tn(&dh1f, &invf, &a->mv1_wgrad, stream);
-      Prec dinvf = {.data = a->inv_grad.data, .shape = {B * NH_INV, NH_INV_HID}};
-      puf_mm_nn(&dh1f, &ew->mv1_w, &dinvf, stream); } // FIRST writer of inv_grad
-    if (nh_ebf_mode() == 2) nh_ent_bwd_check<NH_INV, NH_PAD_GLYPH, NH_MINV_OFF>(0, a->mh1.data, a->mvv.data, a->inv_out.data, ew->mv1_w.data, ew->mv2_w.data, grad_concat.data, a->mvmax.data, a->inv_idx.data, 0.2f, B,
-            a->inv_grad.data, a->mv1_wgrad.data, a->mv2_wgrad.data, a->mv1_bgrad.data, a->mv2_bgrad.data, stream);
-    }
-#ifdef NH_NOPASS
-    nh_passbwd_launch(
-        a->inv_grad.data, grad_concat.data, a->inv_sfeat.data, a->inv_idx.data,
-        7, NH_MINV_OFF + 2 * NH_MV, B, stream);
-#else
-    nh_passbwd_launch(
-        a->inv_grad.data, grad_concat.data, a->inv_sfeat.data, a->inv_idx.data,
-        0, NH_MINV_OFF + 2 * NH_MV, B, stream);
-#endif
-    // pointer-decoder key grads: second consumer of inv_out, summed before
-    // the relu mask (both paths read the post-relu slot vectors)
-    if (nh_ptr_keygrad != NULL)
-        nh_add_inplace_kernel<<<grid_size(B * NH_INV_FLAT), BLOCK_SIZE, 0, stream>>>(
-            a->inv_grad.data, nh_ptr_keygrad->data, B * NH_INV_FLAT);
-    // attention tail: third consumer of inv_out, also pre-relu-mask
-    // no encoder attention under MIN
-    if (nh_pack_fold()) nhpk_fold_kernel<NH_INV, NH_INV_HID><<<B, 256, 0, stream>>>(0, a->inv_grad.data);
-    nh_relu_bias_backward(a->inv_grad.data, a->inv_out.data, bacc + H + NH_LOC_HID + NH_GLB_HID + NH_BL_HID + NH_BACC_GLB1,
-        (int64_t)B * NH_INV_FLAT, NH_INV_HID, stream);
-    // state-path weight grad: dW_s = dslot^T @ sfeat over the B*55 slot rows
-    Prec dsflat = {.data = a->inv_grad.data, .shape = {B * NH_INV, NH_INV_HID}};
-    Prec sfflat = {.data = a->inv_sfeat.data, .shape = {B * NH_INV, NH_SFEAT}};
-    if (nh_pack_fold()) nh_pack_wgrad<NH_INV, NH_INV_HID, NH_SFEAT>(0, a->inv_grad.data, a->inv_sfeat.data, a->inv1s_wgrad.data, B, stream);
-    else puf_mm_tn(&dsflat, &sfflat, &a->inv1s_wgrad, stream);
-    cudaMemsetAsync(a->dTinv_i.data, 0, (size_t)NH_ITBL * NH_INV_HID * sizeof(long long), stream);
-    nh_dTinv_scatter_kernel<<<grid_size((int64_t)B * NH_INV_FLAT), BLOCK_SIZE, 0, stream>>>(
-        (long long*)a->dTinv_i.data, a->inv_grad.data, a->inv_idx.data, (int64_t)B * NH_INV_FLAT, 0);
-    nh_fxp_to_precision_kernel<<<grid_size(NH_GLYPH_VOCAB * NH_INV_HID), BLOCK_SIZE, 0, stream>>>(
-        a->dTinv.data, (long long*)a->dTinv_i.data, NH_ITBL * NH_INV_HID);
-    puf_mm_tn(&a->dTinv, &a->e_eff, &a->inv1_wgrad, stream);
-    // discovered-type channel: same fused-table backward keyed by true glyph
-    cudaMemsetAsync(a->dTtrue_i.data, 0, (size_t)NH_ITBL * NH_INV_HID * sizeof(long long), stream);
-    nh_dTinv_scatter_kernel<<<grid_size((int64_t)B * NH_INV_FLAT), BLOCK_SIZE, 0, stream>>>(
-        (long long*)a->dTtrue_i.data, a->inv_grad.data, a->invt_idx.data, (int64_t)B * NH_INV_FLAT, 1);
-    nh_fxp_to_precision_kernel<<<grid_size(NH_GLYPH_VOCAB * NH_INV_HID), BLOCK_SIZE, 0, stream>>>(
-        a->dTtrue.data, (long long*)a->dTtrue_i.data, NH_ITBL * NH_INV_HID);
-    puf_mm_tn(&a->dTtrue, &a->e_eff, &a->invt_wgrad, stream);
-    }
-
-    if (bb) stream = bb->side[1];
-    // Blstats branch (raw-feature slice of concat has no upstream params)
-    nh_slice_relu_bias_backward(a->bl_grad.data, grad_concat.data, NH_LOC_HID + NH_GLB_HID + NH_INVP_DIM, a->bl_out.data, bacc + H + NH_LOC_HID + NH_GLB_HID, B, NH_BL_HID, stream);
-    Prec blg = {.data = a->bl_grad.data, .shape = {B, NH_BL_HID}};
-    puf_mm_tn(&blg, &a->bl_feats, &a->bl_wgrad, stream);
-
-    if (bb) stream = main_bwd;
-    // Message branch: scatter (1/sqrt(count+1))*dout into the trigram embedding
-    // grad (fixed-point). Reads its grad straight off the concat-grad slice;
-    // ids saved from the forward, so no obs re-read.
-    int msg_shards = nh_msg_grad_shards();
-    if (nh_msg_gemm_mode()) {
-        assert(g_msg_C && "nh_msg_gemm_init before capture");
-        nh_msg_counts_kernel<<<B, NH_MSG_HID, 0, stream>>>(g_msg_C, g_msg_G, grad_concat.data, a->msg_ids.data, B);
-        Prec cf = {.data = g_msg_C, .shape = {B, NH_MSG_VOCAB}}, gf = {.data = g_msg_G, .shape = {B, NH_MSG_HID}};
-        Prec wf = {.data = nh_msg_gemm_mode() == 2 ? g_msg_sc : a->msg_wgrad.data, .shape = {NH_MSG_VOCAB, NH_MSG_HID}};
-        puf_mm_tn(&cf, &gf, &wf, stream);
-    }
-    if (nh_msg_gemm_mode() != 1) {
-    cudaMemsetAsync(a->dmsg_acc.data, 0, (size_t)msg_shards * NH_MSG_VOCAB * NH_MSG_HID * sizeof(long long), stream);
-    if (msg_shards > 1) {
-        nh_msg_bwd_shards_kernel<<<B, NH_MSG_HID, 0, stream>>>(
-            (long long*)a->dmsg_acc.data, grad_concat.data, a->msg_ids.data, B, msg_shards);
-        nh_msg_reduce_shards_kernel<<<grid_size(NH_MSG_VOCAB * NH_MSG_HID), BLOCK_SIZE, 0, stream>>>(
-            a->msg_wgrad.data, (long long*)a->dmsg_acc.data, msg_shards);
-    } else {
-        nh_msg_bwd_kernel<<<B, NH_MSG_HID, 0, stream>>>(
-            (long long*)a->dmsg_acc.data, grad_concat.data, a->msg_ids.data, B);
-        nh_fxp_to_precision_kernel<<<grid_size(NH_MSG_VOCAB * NH_MSG_HID), BLOCK_SIZE, 0, stream>>>(
-            a->msg_wgrad.data, (long long*)a->dmsg_acc.data, NH_MSG_VOCAB * NH_MSG_HID);
-    }
-    if (nh_msg_gemm_mode() == 2) { nh_msg_compare_kernel<<<128, 256, 0, stream>>>(a->msg_wgrad.data, g_msg_sc, NH_MSG_VOCAB * NH_MSG_HID); cudaMemcpyAsync(g_msg_refcopy, a->msg_wgrad.data, (size_t)NH_MSG_VOCAB * NH_MSG_HID * 2, cudaMemcpyDeviceToDevice, stream); }
-    }
-
-    // Global branch to the embed table + glb1: scatter dt16 occurrences into
-    // dT, then dE = dT @ W' and dW' = dT^T @ E (the fused-table backward).
-    // patch machinery gone: seed the embed grad at zero, downstream adds only
-    if (!bb) cudaMemsetAsync(a->embed_wgrad.data, 0, (size_t)NH_GLYPH_VOCAB * NH_EMBED_DIM * sizeof(precision_t), stream);
-
-    int dE_n = NH_GLYPH_VOCAB * NH_EMBED_DIM;
-    if (bb) stream = bb->side[0];
-    // class-crop backward: dx_local scatters into the 9x8 class table only
-    cudaMemsetAsync(a->locc_acc.data, 0, NH_LOCC_CLASSES * NH_LOCC_DIM * sizeof(long long), stream);
-    static int loc3_reg = getenv("NH_LOC3_REG") ? atoi(getenv("NH_LOC3_REG")) : 1;
-    if (loc3_reg) {
-    nh_loc3_scatter_reg_kernel<<<128, 256, 0, stream>>>(
-        (long long*)a->locc_acc.data, dx_local.data, a->crop_glyph.data, nh_locc_lut_dev, B);
-    } else if (nh_embed_reduce_bits() & 4) {
-    nh_loc3_scatter_shared_kernel<<<256, 256, 0, stream>>>(
-        (long long*)a->locc_acc.data, dx_local.data, a->crop_glyph.data, nh_locc_lut_dev, B);
-    } else {
-    nh_loc3_scatter_kernel<<<grid_size((int64_t)B * NH_LOC_IN), BLOCK_SIZE, 0, stream>>>(
-        (long long*)a->locc_acc.data, dx_local.data, a->crop_glyph.data, nh_locc_lut_dev, B);
-    }
-    nh_fxp_to_precision_kernel<<<grid_size(NH_LOCC_CLASSES * NH_LOCC_DIM), BLOCK_SIZE, 0, stream>>>(
-        a->locc_wgrad.data, (long long*)a->locc_acc.data, NH_LOCC_CLASSES * NH_LOCC_DIM);
-
-    if (!(nh_free & 1) && !bb) {
-    // Inventory branch adds its embed grads last: dE += dT_inv @ inv1_w.
-    puf_mm_nn(&a->dTinv, &ew->inv1_w, &a->dE_tmp, stream);
-    nh_add_inplace_kernel<<<grid_size(dE_n), BLOCK_SIZE, 0, stream>>>(
-        a->embed_wgrad.data, a->dE_tmp.data, dE_n);
-    // ...and the discovered-type channel's: dE += dT_true @ invt_w.
-    puf_mm_nn(&a->dTtrue, &ew->invt_w, &a->dE_tmp, stream);
-    nh_add_inplace_kernel<<<grid_size(dE_n), BLOCK_SIZE, 0, stream>>>(
-        a->embed_wgrad.data, a->dE_tmp.data, dE_n);
-
-    }
-    if (!(nh_free & 1)) {
-    // spell-embed channel: scatter its concat-grad slice into dE (reuse dE_i)
-    if (bb) stream = bb->side[3];
-    else cudaMemsetAsync(a->dE_i.data, 0, (size_t)NH_GLYPH_VOCAB * NH_EMBED_DIM * sizeof(long long), stream);
-    // spell block backward: dv (sum+max routing) -> MLP chain -> trunk dkeys
-    // staged into spk_dkeys, then pointer grads added + key relu gate.
-    if (nh_ebf_mode() == 1) {
-        if (!nh_pack_on()) nh_ent_bwd_fused<NH_SPELL_SLOTS, -1, NH_SPELL_CONCAT_OFF>(a->sph1.data, a->spv.data, a->spk_keys.data, ew->spm1_w.data, ew->spm2_w.data, grad_concat.data, a->spvmax.data, a->spell_idx.data, 0.25f, B,
-            a->spk_dkeys.data, a->spm1_wgrad.data, a->spm2_wgrad.data, a->spm1_bgrad.data, a->spm2_bgrad.data, stream); // trunk dkeys, FIRST writer
-        if (nh_pack_mode()) nh_pack_backward<NH_SPELL_SLOTS, -1, NH_SPELL_CONCAT_OFF>(3, a->sph1.data, a->spv.data, a->spk_keys.data, ew->spm1_w.data, ew->spm2_w.data, grad_concat.data, a->spvmax.data, a->spell_idx.data, 0.25f, B,
-            a->spk_dkeys.data, a->spm1_wgrad.data, a->spm2_wgrad.data, a->spm1_bgrad.data, a->spm2_bgrad.data, stream);
-    } else {
-    cudaMemsetAsync(a->spm1b_acc.data, 0, NH_SPM * sizeof(long long), stream);
-    cudaMemsetAsync(a->spm2b_acc.data, 0, NH_SPM * sizeof(long long), stream);
-    nh_entity_pool_backward<NH_SPELL_SLOTS, -1, NH_SPELL_CONCAT_OFF, NH_SPM>(
-        a->spdv.data, grad_concat.data, a->spvmax.data, a->spell_idx.data,
-        a->spv.data, (long long*)a->spm2b_acc.data, 0.25f, B, stream);
-    nh_fxp_to_precision_kernel<<<grid_size(NH_SPM), BLOCK_SIZE, 0, stream>>>(
-        a->spm2_bgrad.data, (long long*)a->spm2b_acc.data, NH_SPM);
-    { Prec dvf = {.data = a->spdv.data, .shape = {B * NH_SPELL_SLOTS, NH_SPM}};
-      Prec hf = {.data = a->sph1.data, .shape = {B * NH_SPELL_SLOTS, NH_SPM}};
-      puf_mm_tn(&dvf, &hf, &a->spm2_wgrad, stream);
-      Prec dhf = {.data = a->spdh1.data, .shape = {B * NH_SPELL_SLOTS, NH_SPM}};
-      puf_mm_nn(&dvf, &ew->spm2_w, &dhf, stream); }
-    nh_relu_bias_backward(a->spdh1.data, a->sph1.data, (long long*)a->spm1b_acc.data,
-        (int64_t)B * NH_SPELL_SLOTS * NH_SPM, NH_SPM, stream);
-    nh_fxp_to_precision_kernel<<<grid_size(NH_SPM), BLOCK_SIZE, 0, stream>>>(
-        a->spm1_bgrad.data, (long long*)a->spm1b_acc.data, NH_SPM);
-    { Prec dhf = {.data = a->spdh1.data, .shape = {B * NH_SPELL_SLOTS, NH_SPM}};
-      Prec kf = {.data = a->spk_keys.data, .shape = {B * NH_SPELL_SLOTS, NH_SPKEY}};
-      puf_mm_tn(&dhf, &kf, &a->spm1_wgrad, stream);
-      Prec dkf = {.data = a->spk_dkeys.data, .shape = {B * NH_SPELL_SLOTS, NH_SPKEY}};
-      puf_mm_nn(&dhf, &ew->spm1_w, &dkf, stream); } // trunk dkeys, FIRST writer
-    if (nh_ebf_mode() == 2) nh_ent_bwd_check<NH_SPELL_SLOTS, -1, NH_SPELL_CONCAT_OFF>(3, a->sph1.data, a->spv.data, a->spk_keys.data, ew->spm1_w.data, ew->spm2_w.data, grad_concat.data, a->spvmax.data, a->spell_idx.data, 0.25f, B,
-            a->spk_dkeys.data, a->spm1_wgrad.data, a->spm2_wgrad.data, a->spm1_bgrad.data, a->spm2_bgrad.data, stream);
-    }
-    nh_sp2_dk_kernel<<<grid_size(B * NH_SPELL_SLOTS * NH_SPKEY), BLOCK_SIZE, 0, stream>>>(
-        a->spk_dkeys.data, nh_ptr_spkeygrad != NULL ? nh_ptr_spkeygrad->data : NULL,
-        a->spk_keys.data, B);
-    if (nh_pack_fold()) nhpk_fold_kernel<NH_SPELL_SLOTS, NH_SPKEY><<<B, 256, 0, stream>>>(3, a->spk_dkeys.data);
-    nh_spkey_dE_kernel<<<grid_size(B * NH_SPELL_SLOTS * NH_EMBED_DIM), BLOCK_SIZE, 0, stream>>>(
-        (long long*)a->dE_i.data, a->spk_dkeys.data, ew->spk_w.data, a->spell_idx.data, B);
-    { Prec dkf = {.data = a->spk_dkeys.data, .shape = {B * NH_SPELL_SLOTS, NH_SPKEY}};
-      Prec inf = {.data = a->spk_in.data, .shape = {B * NH_SPELL_SLOTS, NH_SPIN}};
-      if (nh_pack_fold()) nh_pack_wgrad<NH_SPELL_SLOTS, NH_SPKEY, NH_SPIN>(3, a->spk_dkeys.data, a->spk_in.data, a->spk_wgrad.data, B, stream);
-      else puf_mm_tn(&dkf, &inf, &a->spk_wgrad, stream); }
-    if (!bb) {
-    nh_fxp_to_precision_kernel<<<grid_size(NH_GLYPH_VOCAB * NH_EMBED_DIM), BLOCK_SIZE, 0, stream>>>(
-        a->dE_tmp.data, (long long*)a->dE_i.data, NH_GLYPH_VOCAB * NH_EMBED_DIM);
-    nh_add_inplace_kernel<<<grid_size(dE_n), BLOCK_SIZE, 0, stream>>>(
-        a->embed_wgrad.data, a->dE_tmp.data, dE_n);
-    }
-    { // typed stream backward: pool -> score/value grads -> shared-embed scatter
-    if (bb) stream = bb->side[bb->nside > 4 ? 4 : 3];
-    // monster stream
-    cudaMemsetAsync(a->mrb_acc.data, 0, NH_INV_HID * sizeof(long long), stream);
-    if (nh_ebf_mode() == 1) {
-        if (!nh_pack_on()) nh_ent_bwd_fused<NH_LABK, -1, NH_MLM_OFF>(a->mh1m.data, a->mvm.data, a->mrp.data, ew->mm1_w.data, ew->mm2_w.data, grad_concat.data, a->mvmaxm.data, a->lm_gid.data, 0.25f, B,
-            a->mdrp.data, a->mm1_wgrad.data, a->mm2_wgrad.data, a->mm1_bgrad.data, a->mm2_bgrad.data, stream); // FIRST writer of mdrp
-        if (nh_pack_mode()) nh_pack_backward<NH_LABK, -1, NH_MLM_OFF>(1, a->mh1m.data, a->mvm.data, a->mrp.data, ew->mm1_w.data, ew->mm2_w.data, grad_concat.data, a->mvmaxm.data, a->lm_gid.data, 0.25f, B,
-            a->mdrp.data, a->mm1_wgrad.data, a->mm2_wgrad.data, a->mm1_bgrad.data, a->mm2_bgrad.data, stream);
-    } else {
-    cudaMemsetAsync(a->mm1b_acc.data, 0, NH_MV * sizeof(long long), stream);
-    cudaMemsetAsync(a->mm2b_acc.data, 0, NH_MV * sizeof(long long), stream);
-    nh_entity_pool_backward<NH_LABK, -1, NH_MLM_OFF, NH_MV>(
-        a->mdvm.data, grad_concat.data, a->mvmaxm.data, a->lm_gid.data,
-        a->mvm.data, (long long*)a->mm2b_acc.data, 0.25f, B, stream);
-    nh_fxp_to_precision_kernel<<<grid_size(NH_MV), BLOCK_SIZE, 0, stream>>>(
-        a->mm2_bgrad.data, (long long*)a->mm2b_acc.data, NH_MV);
-    { Prec dvf = {.data = a->mdvm.data, .shape = {B * NH_LABK, NH_MV}};
-      Prec h1f = {.data = a->mh1m.data, .shape = {B * NH_LABK, NH_MV}};
-      puf_mm_tn(&dvf, &h1f, &a->mm2_wgrad, stream);
-      Prec dh1f = {.data = a->mdh1m.data, .shape = {B * NH_LABK, NH_MV}};
-      puf_mm_nn(&dvf, &ew->mm2_w, &dh1f, stream); }
-    nh_relu_bias_backward(a->mdh1m.data, a->mh1m.data, (long long*)a->mm1b_acc.data,
-        (int64_t)B * NH_LABK * NH_MV, NH_MV, stream);
-    nh_fxp_to_precision_kernel<<<grid_size(NH_MV), BLOCK_SIZE, 0, stream>>>(
-        a->mm1_bgrad.data, (long long*)a->mm1b_acc.data, NH_MV);
-    { Prec dh1f = {.data = a->mdh1m.data, .shape = {B * NH_LABK, NH_MV}};
-      Prec rpf = {.data = a->mrp.data, .shape = {B * NH_LABK, NH_INV_HID}};
-      puf_mm_tn(&dh1f, &rpf, &a->mm1_wgrad, stream);
-      Prec drpf = {.data = a->mdrp.data, .shape = {B * NH_LABK, NH_INV_HID}};
-      puf_mm_nn(&dh1f, &ew->mm1_w, &drpf, stream); } // FIRST writer of mdrp
-    if (nh_ebf_mode() == 2) nh_ent_bwd_check<NH_LABK, -1, NH_MLM_OFF>(1, a->mh1m.data, a->mvm.data, a->mrp.data, ew->mm1_w.data, ew->mm2_w.data, grad_concat.data, a->mvmaxm.data, a->lm_gid.data, 0.25f, B,
-            a->mdrp.data, a->mm1_wgrad.data, a->mm2_wgrad.data, a->mm1_bgrad.data, a->mm2_bgrad.data, stream);
-    }
-    bool tt_fold = nh_tt_mode() == 1 && nh_tt_fuse();
-    if (!tt_fold)
-    nh_min_sgate_bwd_kernel<<<grid_size(B * NH_INV_HID), BLOCK_SIZE, 0, stream>>>(
-        a->mdrp.data, grad_concat.data, a->lm_tok.data, a->lm_gid.data,
-        0, NH_MLM_OFF + 2 * NH_MV, B);
-    if (nh_pack_fold()) nhpk_fold_kernel<NH_LABK, NH_INV_HID><<<B, 256, 0, stream>>>(1, a->mdrp.data);
-    if (nh_tt_mode() == 1) nh_tt_backward(a->mrp.data, a->mdrp.data, nh_haz_lut_dev, NH_TOKM_OFF, 1, B, stream, tt_fold ? grad_concat.data : NULL, NH_MLM_OFF + 2 * NH_MV, 0);
-    else {
-    nh_relu_bias_backward(a->mdrp.data, a->mrp.data, (long long*)a->mrb_acc.data,
-        (int64_t)B * NH_LABK * NH_INV_HID, NH_INV_HID, stream);
-    nh_fxp_to_precision_kernel<<<grid_size(NH_INV_HID), BLOCK_SIZE, 0, stream>>>(
-        a->mr_bgrad.data, (long long*)a->mrb_acc.data, NH_INV_HID);
-    Prec mtokf = {.data = a->lm_tok.data, .shape = {B * NH_LABK, NH_LAB_IN}};
-    if (nh_pack_fold()) {
-      nh_pack_wgrad<NH_LABK, NH_INV_HID, NH_LAB_IN>(1, a->mdrp.data, a->lm_tok.data, a->mr_wgrad.data, B, stream);
-      nhpk_dtok_kernel<NH_LABK, NH_INV_HID, NH_LAB_IN><<<(B * NH_LABK * NH_LAB_IN + 255) / 256, 256, 0, stream>>>(1, a->mdrp.data, ew->mr_w.data, a->lm_tok.data, B);
-    } else
-    { Prec drpf = {.data = a->mdrp.data, .shape = {B * NH_LABK, NH_INV_HID}};
-      puf_mm_tn(&drpf, &mtokf, &a->mr_wgrad, stream);
-      Prec dtokf = {.data = a->lm_tok.data, .shape = {B * NH_LABK, NH_LAB_IN}}; // in place; tok done
-      puf_mm_nn(&drpf, &ew->mr_w, &dtokf, stream); }
-    }
-    // item stream
-    if (bb) stream = bb->side[bb->nside > 5 ? 5 : 3];
-    cudaMemsetAsync(a->irb_acc.data, 0, NH_INV_HID * sizeof(long long), stream);
-    if (nh_ebf_mode() == 1) {
-        if (!nh_pack_on()) nh_ent_bwd_fused<NH_LABK, -1, NH_MLI_OFF>(a->mh1i.data, a->mvi.data, a->irp.data, ew->im1_w.data, ew->im2_w.data, grad_concat.data, a->mvmaxi.data, a->li_gid.data, 0.25f, B,
-            a->idrp.data, a->im1_wgrad.data, a->im2_wgrad.data, a->im1_bgrad.data, a->im2_bgrad.data, stream); // FIRST writer of idrp
-        if (nh_pack_mode()) nh_pack_backward<NH_LABK, -1, NH_MLI_OFF>(2, a->mh1i.data, a->mvi.data, a->irp.data, ew->im1_w.data, ew->im2_w.data, grad_concat.data, a->mvmaxi.data, a->li_gid.data, 0.25f, B,
-            a->idrp.data, a->im1_wgrad.data, a->im2_wgrad.data, a->im1_bgrad.data, a->im2_bgrad.data, stream);
-    } else {
-    cudaMemsetAsync(a->im1b_acc.data, 0, NH_MV * sizeof(long long), stream);
-    cudaMemsetAsync(a->im2b_acc.data, 0, NH_MV * sizeof(long long), stream);
-    nh_entity_pool_backward<NH_LABK, -1, NH_MLI_OFF, NH_MV>(
-        a->mdvi.data, grad_concat.data, a->mvmaxi.data, a->li_gid.data,
-        a->mvi.data, (long long*)a->im2b_acc.data, 0.25f, B, stream);
-    nh_fxp_to_precision_kernel<<<grid_size(NH_MV), BLOCK_SIZE, 0, stream>>>(
-        a->im2_bgrad.data, (long long*)a->im2b_acc.data, NH_MV);
-    { Prec dvf = {.data = a->mdvi.data, .shape = {B * NH_LABK, NH_MV}};
-      Prec h1f = {.data = a->mh1i.data, .shape = {B * NH_LABK, NH_MV}};
-      puf_mm_tn(&dvf, &h1f, &a->im2_wgrad, stream);
-      Prec dh1f = {.data = a->mdh1i.data, .shape = {B * NH_LABK, NH_MV}};
-      puf_mm_nn(&dvf, &ew->im2_w, &dh1f, stream); }
-    nh_relu_bias_backward(a->mdh1i.data, a->mh1i.data, (long long*)a->im1b_acc.data,
-        (int64_t)B * NH_LABK * NH_MV, NH_MV, stream);
-    nh_fxp_to_precision_kernel<<<grid_size(NH_MV), BLOCK_SIZE, 0, stream>>>(
-        a->im1_bgrad.data, (long long*)a->im1b_acc.data, NH_MV);
-    { Prec dh1f = {.data = a->mdh1i.data, .shape = {B * NH_LABK, NH_MV}};
-      Prec rpf = {.data = a->irp.data, .shape = {B * NH_LABK, NH_INV_HID}};
-      puf_mm_tn(&dh1f, &rpf, &a->im1_wgrad, stream);
-      Prec drpf = {.data = a->idrp.data, .shape = {B * NH_LABK, NH_INV_HID}};
-      puf_mm_nn(&dh1f, &ew->im1_w, &drpf, stream); } // FIRST writer of idrp
-    if (nh_ebf_mode() == 2) nh_ent_bwd_check<NH_LABK, -1, NH_MLI_OFF>(2, a->mh1i.data, a->mvi.data, a->irp.data, ew->im1_w.data, ew->im2_w.data, grad_concat.data, a->mvmaxi.data, a->li_gid.data, 0.25f, B,
-            a->idrp.data, a->im1_wgrad.data, a->im2_wgrad.data, a->im1_bgrad.data, a->im2_bgrad.data, stream);
-    }
-    if (!tt_fold)
-    nh_min_sgate_bwd_kernel<<<grid_size(B * NH_INV_HID), BLOCK_SIZE, 0, stream>>>(
-        a->idrp.data, grad_concat.data, a->li_tok.data, a->li_gid.data,
-        1, NH_MLI_OFF + 2 * NH_MV, B);
-    if (nh_pack_fold()) nhpk_fold_kernel<NH_LABK, NH_INV_HID><<<B, 256, 0, stream>>>(2, a->idrp.data);
-    if (nh_tt_mode() == 1) nh_tt_backward(a->irp.data, a->idrp.data, NULL, NH_TOKI_OFF, 0, B, stream, tt_fold ? grad_concat.data : NULL, NH_MLI_OFF + 2 * NH_MV, 1);
-    else {
-    nh_relu_bias_backward(a->idrp.data, a->irp.data, (long long*)a->irb_acc.data,
-        (int64_t)B * NH_LABK * NH_INV_HID, NH_INV_HID, stream);
-    nh_fxp_to_precision_kernel<<<grid_size(NH_INV_HID), BLOCK_SIZE, 0, stream>>>(
-        a->ir_bgrad.data, (long long*)a->irb_acc.data, NH_INV_HID);
-    Prec itokf = {.data = a->li_tok.data, .shape = {B * NH_LABK, NH_LAB_IN}};
-    if (nh_pack_fold()) {
-      nh_pack_wgrad<NH_LABK, NH_INV_HID, NH_LAB_IN>(2, a->idrp.data, a->li_tok.data, a->ir_wgrad.data, B, stream);
-      nhpk_dtok_kernel<NH_LABK, NH_INV_HID, NH_LAB_IN><<<(B * NH_LABK * NH_LAB_IN + 255) / 256, 256, 0, stream>>>(2, a->idrp.data, ew->ir_w.data, a->li_tok.data, B);
-    } else
-    { Prec drpf = {.data = a->idrp.data, .shape = {B * NH_LABK, NH_INV_HID}};
-      puf_mm_tn(&drpf, &itokf, &a->ir_wgrad, stream);
-      Prec dtokf = {.data = a->li_tok.data, .shape = {B * NH_LABK, NH_LAB_IN}}; // in place; tok done
-      puf_mm_nn(&drpf, &ew->ir_w, &dtokf, stream); }
-    }
-    // shared-embed scatter: value-path dtok (in tok buffers) + score-path
-    // dtok (dts buffers) for both streams, then one flush + add
-    if (!bb) cudaMemsetAsync(a->dE_i.data, 0, (size_t)NH_GLYPH_VOCAB * NH_EMBED_DIM * sizeof(long long), stream);
-    if (nh_tt_mode() == 1) { if (!bb) nh_tt_finish(a->e_eff.data, ew->mr_w.data, ew->ir_w.data, dE_s, a->mr_wgrad.data, a->mr_bgrad.data, a->ir_wgrad.data, a->ir_bgrad.data, stream); }
-    else if (!bb) {
-    nh_lab_dE_scatter_kernel<<<grid_size(B * NH_LABK * NH_EMBED_DIM), BLOCK_SIZE, 0, stream>>>(
-        dE_s, a->lm_tok.data, a->lm_gid.data, B);
-    nh_lab_dE_scatter_kernel<<<grid_size(B * NH_LABK * NH_EMBED_DIM), BLOCK_SIZE, 0, stream>>>(
-        dE_s, a->li_tok.data, a->li_gid.data, B);
-    }
-    if (!bb) {
-    nh_fxp_to_precision_kernel<<<grid_size(NH_GLYPH_VOCAB * NH_EMBED_DIM), BLOCK_SIZE, 0, stream>>>(
-        a->dE_tmp.data, (long long*)a->dE_i.data, NH_GLYPH_VOCAB * NH_EMBED_DIM);
-    nh_add_inplace_kernel<<<grid_size(dE_n), BLOCK_SIZE, 0, stream>>>(
-        a->embed_wgrad.data, a->dE_tmp.data, dE_n);
-    }
-    }
-
-
-    }
-    if (bb) { /* join, then the embed-grad adds in the serial order: inventory, spells, streams */
-        stream = main_bwd;
-        for (int k = 0; k < bb->nside; k++) {
-            assert(cudaEventRecord(bb->join[k], bb->side[k]) == cudaSuccess);
-            assert(cudaStreamWaitEvent(stream, bb->join[k], 0) == cudaSuccess);
-        }
-        if (!(nh_free & 1)) {
-            if (nh_tt_mode() == 1) nh_tt_finish(a->e_eff.data, ew->mr_w.data, ew->ir_w.data, dE_s, a->mr_wgrad.data, a->mr_bgrad.data, a->ir_wgrad.data, a->ir_bgrad.data, stream);
-            else {
-                nh_lab_dE_scatter_kernel<<<grid_size(B * NH_LABK * NH_EMBED_DIM), BLOCK_SIZE, 0, stream>>>(dE_s, a->lm_tok.data, a->lm_gid.data, B);
-                nh_lab_dE_scatter_kernel<<<grid_size(B * NH_LABK * NH_EMBED_DIM), BLOCK_SIZE, 0, stream>>>(dE_s, a->li_tok.data, a->li_gid.data, B);
-            }
-            if (nh_inv_fused_mode() == 1 || nh_inv_fused_mode() == 3)
-                nh_dE_flush_kernel<<<grid_size(dE_n), BLOCK_SIZE, 0, stream>>>(a->embed_wgrad.data, a->dE_tmp.data, g_nh_dEt2, (long long*)a->dE_i.data, dE_s, dE_n);
-            else {
-            puf_mm_nn(&a->dTinv, &ew->inv1_w, &a->dE_tmp, stream);
-            nh_add_inplace_kernel<<<grid_size(dE_n), BLOCK_SIZE, 0, stream>>>(a->embed_wgrad.data, a->dE_tmp.data, dE_n);
-            puf_mm_nn(&a->dTtrue, &ew->invt_w, &a->dE_tmp, stream);
-            nh_add_inplace_kernel<<<grid_size(dE_n), BLOCK_SIZE, 0, stream>>>(a->embed_wgrad.data, a->dE_tmp.data, dE_n);
-            nh_fxp_to_precision_kernel<<<grid_size(NH_GLYPH_VOCAB * NH_EMBED_DIM), BLOCK_SIZE, 0, stream>>>(a->dE_tmp.data, (long long*)a->dE_i.data, NH_GLYPH_VOCAB * NH_EMBED_DIM);
-            nh_add_inplace_kernel<<<grid_size(dE_n), BLOCK_SIZE, 0, stream>>>(a->embed_wgrad.data, a->dE_tmp.data, dE_n);
-            nh_fxp_to_precision_kernel<<<grid_size(NH_GLYPH_VOCAB * NH_EMBED_DIM), BLOCK_SIZE, 0, stream>>>(a->dE_tmp.data, dE_s, NH_GLYPH_VOCAB * NH_EMBED_DIM);
-            nh_add_inplace_kernel<<<grid_size(dE_n), BLOCK_SIZE, 0, stream>>>(a->embed_wgrad.data, a->dE_tmp.data, dE_n);
-            }
-        }
-    }
-    // dE_eff complete: embed_wgrad doubles as dE_res (identity path); factor
-    // tables get deterministic CSR row sums of the same buffer
-    if (nh_embed_reduce_bits() & 2) {
-    nh_ekind_grad_parallel_kernel<<<NH_NKIND * NH_EMBED_DIM, 256, 0, stream>>>(
-        a->ekind_wgrad.data, a->embed_wgrad.data);
-    } else {
-    nh_ekind_grad_kernel<<<grid_size(NH_NKIND * NH_EMBED_DIM), BLOCK_SIZE, 0, stream>>>(
-        a->ekind_wgrad.data, a->embed_wgrad.data);
-    }
-    nh_esub_grad_kernel<<<grid_size(NH_NSUB * NH_EMBED_DIM), BLOCK_SIZE, 0, stream>>>(
-        a->esub_wgrad.data, a->embed_wgrad.data);
-
-    nh_bias_flush_kernel<<<grid_size(H + NH_LOC_HID + NH_GLB_HID + NH_BL_HID + NH_BACC_GLB1 + NH_INV_HID + NH_BACC_INVP), BLOCK_SIZE, 0, stream>>>(
-        bacc, a->proj_bgrad.data, H,
-        a->loc2_bgrad.data,
-        NH_LOC_HID,
-        a->terr2_bgrad.data,
-        NH_GLB_HID, a->bl_bgrad.data, NH_BL_HID,
-        (precision_t*)NULL, 0,
-        a->inv1_bgrad.data, NH_INV_HID,
-        (precision_t*)NULL, 0);
-}
-
 static void nethack_encoder_init_weights(void* w, uint64_t* seed, cudaStream_t stream) {
     NethackEncoderWeights* ew = (NethackEncoderWeights*)w;
     puf_normal_init(&ew->embed_w, 1.0f, (*seed)++, stream);
@@ -3692,25 +392,6 @@ static void nethack_encoder_init_weights(void* w, uint64_t* seed, cudaStream_t s
     puf_kaiming_init(&ew->proj_w, 1.0f, (*seed)++, stream);
     cudaMemsetAsync(ew->proj_b.data, 0, numel(ew->proj_b.shape) * sizeof(precision_t), stream);
     puf_normal_init(&ew->msg_w, 1.0f, (*seed)++, stream); // trigram embedding
-    { // NH_MSG_INIT=<file>: pretrained trigram table (float32, NH_MSG_VOCAB x NH_MSG_HID row-major)
-        const char* mp = getenv("NH_MSG_INIT");
-        size_t mn = (size_t)NH_MSG_VOCAB * NH_MSG_HID;
-        if (mp && *mp) {
-            FILE* mf = fopen(mp, "rb");
-            float* mh = (float*)malloc(mn * sizeof(float));
-            if (!mf || fread(mh, sizeof(float), mn, mf) != mn) { fprintf(stderr, "NH_MSG_INIT: cannot read %s\n", mp); exit(1); }
-            fclose(mf);
-            float* md; cudaMalloc(&md, mn * sizeof(float));
-            cudaMemcpyAsync(md, mh, mn * sizeof(float), cudaMemcpyHostToDevice, stream);
-            nh_f32_to_precision_kernel<<<grid_size((int)mn), BLOCK_SIZE, 0, stream>>>(ew->msg_w.data, md, (int)mn);
-            cudaStreamSynchronize(stream); cudaFree(md); free(mh);
-            fprintf(stderr, "NH_MSG_INIT: loaded %s (%zu values)\n", mp, mn);
-        }
-#ifdef NH_MSG_FROZEN
-        if (!nh_msg_w0_dev) cudaMalloc(&nh_msg_w0_dev, mn * sizeof(precision_t));
-        cudaMemcpyAsync(nh_msg_w0_dev, ew->msg_w.data, mn * sizeof(precision_t), cudaMemcpyDeviceToDevice, stream);
-#endif
-    }
     puf_kaiming_init(&ew->spk_w, 1.0f, (*seed)++, stream); // spell slot-rep projection
     puf_kaiming_init(&ew->spm1_w, 1.0f, (*seed)++, stream);
     cudaMemsetAsync(ew->spm1_b.data, 0, numel(ew->spm1_b.shape) * sizeof(precision_t), stream);
@@ -3808,649 +489,1453 @@ static void nethack_encoder_reg_params(void* w, Allocator* alloc) {
     alloc_register(alloc,&ew->ir_w);  alloc_register(alloc,&ew->ir_b);
     alloc_register(alloc,&ew->im1_w); alloc_register(alloc,&ew->im1_b);
     alloc_register(alloc,&ew->im2_w); alloc_register(alloc,&ew->im2_b);
-    if (getenv("PUF_MUON_LIST")) fprintf(stderr, "MUON_LIST encoder_end regs=%d\n", alloc->num_regs);
 }
 
-static void nethack_encoder_reg_train(void* w, void* activations, Allocator* acts, Allocator* grads, int B_TT) {
-    NethackEncoderWeights* ew = (NethackEncoderWeights*)w;
-    NethackEncoderActivations* a = (NethackEncoderActivations*)activations;
-    *a = {};
-    a->training = true;
-    a->glyph_idx = {.shape = {B_TT, NH_MGRID}};
-    a->crop_glyph = {.shape = {B_TT, NH_CGRID}};
-    a->e_eff = {.shape = {NH_GLYPH_VOCAB, NH_EMBED_DIM}};
-    a->x_local = {.shape = {B_TT, NH_LOC_IN}};
-    a->terr_tf = {.shape = {B_TT, NH_TERRF}};
-    a->terr_h = {.shape = {B_TT, NH_TERR_H1}};
-    a->terr_dh = {.shape = {B_TT, NH_TERR_H1}};
-    a->terr1b_acc = {.shape = {NH_TERR_H1}};
-    a->locc_acc = {.shape = {NH_LOCC_CLASSES * NH_LOCC_DIM}};
-    a->inv_idx = {.shape = {B_TT, NH_INV}};
-    a->spell_idx = {.shape = {B_TT, 8}};
-    a->invt_idx = {.shape = {B_TT, NH_INV}};
-    a->inv_sfeat = {.shape = {B_TT, NH_INV * NH_SFEAT}};
-    a->inv_T = {.shape = {NH_ITBL, NH_INV_HID}};
-    a->invt_T = {.shape = {NH_ITBL, NH_INV_HID}};
-    a->inv_out = {.shape = {B_TT, NH_INV_FLAT}};
-    a->loc_out = {.shape = {B_TT, NH_LOC_HID}};
-    a->loc_h1 = {.shape = {B_TT, NH_LOC_H1}}; a->loc_h1_grad = {.shape = {B_TT, NH_LOC_H1}};
-    a->loc1b_acc = {.shape = {NH_LOC_H1}};
-    a->glb_out = {.shape = {B_TT, NH_GLB_HID}};
-    a->bl_feats = {.shape = {B_TT, NH_BL_FEAT}};
-    a->bl_out = {.shape = {B_TT, NH_BL_HID}};
-    a->msg_ids = {.shape = {B_TT, NH_MSG_LEN}};
-    a->msg_out = {.shape = {B_TT, NH_MSG_HID}};
-    a->spk_in = {.shape = {B_TT, NH_SPELL_SLOTS * NH_SPIN}};
-    a->spk_keys = {.shape = {B_TT, NH_SPELL_SLOTS * NH_SPKEY}};
-    a->spk_dkeys = {.shape = {B_TT, NH_SPELL_SLOTS * NH_SPKEY}};
-    a->sph1 = {.shape = {B_TT, NH_SPELL_SLOTS * NH_SPM}};
-    a->spdh1 = {.shape = {B_TT, NH_SPELL_SLOTS * NH_SPM}};
-    a->spv = {.shape = {B_TT, NH_SPELL_SLOTS * NH_SPM}};
-    a->spdv = {.shape = {B_TT, NH_SPELL_SLOTS * NH_SPM}};
-    a->spvmax = {.shape = {B_TT, NH_SPM}};
-    a->spm1b_acc = {.shape = {NH_SPM}}; a->spm2b_acc = {.shape = {NH_SPM}};
-    a->ide_idx = {.shape = {B_TT, 4}};
-    a->lm_tok = {.shape = {B_TT, NH_LABK * NH_LAB_IN}};
-    a->lm_gid = {.shape = {B_TT, NH_LABK}};
-    a->li_tok = {.shape = {B_TT, NH_LABK * NH_LAB_IN}};
-    a->li_gid = {.shape = {B_TT, NH_LABK}};
-    a->concat = {.shape = {B_TT, NH_CONCAT}};
-    a->out = {.shape = {B_TT, ew->hidden}};
-    alloc_register(acts,&a->glyph_idx); alloc_register(acts,&a->crop_glyph);
-    alloc_register(acts,&a->e_eff);
-    alloc_register(acts,&a->x_local);
-    alloc_register(acts,&a->terr_tf);   alloc_register(acts,&a->terr_h);
-    alloc_register(acts,&a->terr_dh);   alloc_register(acts,&a->terr1b_acc);
-    alloc_register(acts,&a->locc_acc);
-    alloc_register(acts,&a->inv_idx);   alloc_register(acts,&a->invt_idx);
-    alloc_register(acts,&a->spell_idx);
-    alloc_register(acts,&a->spk_in);    alloc_register(acts,&a->spk_keys);
-    alloc_register(acts,&a->spk_dkeys);
-    alloc_register(acts,&a->sph1);   alloc_register(acts,&a->spdh1);
-    alloc_register(acts,&a->spv);    alloc_register(acts,&a->spdv);
-    alloc_register(acts,&a->spvmax);
-    alloc_register(acts,&a->spm1b_acc); alloc_register(acts,&a->spm2b_acc);
-    alloc_register(acts,&a->ide_idx);
-    alloc_register(acts,&a->inv_sfeat);
-    alloc_register(acts,&a->inv_T);     alloc_register(acts,&a->invt_T);
-    alloc_register(acts,&a->inv_out);
-    alloc_register(acts,&a->loc_out);   alloc_register(acts,&a->glb_out);
-    alloc_register(acts,&a->bl_feats);  alloc_register(acts,&a->bl_out);
-    alloc_register(acts,&a->msg_ids);   alloc_register(acts,&a->msg_out);
-    alloc_register(acts,&a->lm_tok);
-    alloc_register(acts,&a->lm_gid);
-    alloc_register(acts,&a->li_tok);
-    alloc_register(acts,&a->li_gid);
-    alloc_register(acts,&a->concat);    alloc_register(acts,&a->out);
-    a->loc_grad = {.shape = {B_TT, NH_LOC_HID}};
-    a->glb_grad = {.shape = {B_TT, NH_GLB_HID}};
-    a->inv_grad = {.shape = {B_TT, NH_INV_FLAT}};
-    a->bl_grad = {.shape = {B_TT, NH_BL_HID}};
-    a->dTinv = {.shape = {NH_ITBL, NH_INV_HID}};
-    a->dTinv_i = {.shape = {NH_ITBL, NH_INV_HID}};
-    a->dTtrue = {.shape = {NH_ITBL, NH_INV_HID}};
-    a->dTtrue_i = {.shape = {NH_ITBL, NH_INV_HID}};
-    a->dE_tmp = {.shape = {NH_GLYPH_VOCAB, NH_EMBED_DIM}};
-    a->dE_i = {.shape = {NH_GLYPH_VOCAB, NH_EMBED_DIM}};
-    a->loc2_wgrad = {.shape = {NH_LOC_HID, NH_LOC_H1}};
-    a->loc2_bgrad = {.shape = {NH_LOC_HID}};
-    a->dmsg_acc = {.shape = {nh_msg_grad_shards() * NH_MSG_VOCAB * NH_MSG_HID}};
-    a->bias_acc = {.shape = {ew->hidden + NH_LOC_HID + NH_GLB_HID + NH_BL_HID + NH_P1 + NH_INV_HID + NH_INV_POOL}}; // superset of packed slots
-    alloc_register(acts,&a->loc_grad);  alloc_register(acts,&a->glb_grad);
-    a->mh1 = {.shape = {B_TT, NH_INV * NH_MV}};  a->mdh1 = {.shape = {B_TT, NH_INV * NH_MV}};
-    a->mvv = {.shape = {B_TT, NH_INV * NH_MV}};  a->mdv = {.shape = {B_TT, NH_INV * NH_MV}};
-    a->mvmax = {.shape = {B_TT, NH_MV}};
-    nh_ebf_init();
-    nh_pack_init(B_TT);
-    nh_inv_fused_init(B_TT);
-    if (nh_inv_fused_mode()) nh_inv_wide_init(B_TT);
-    nh_tt_init(B_TT);
-    nh_fxp_init();
-    nh_msg_gemm_init(B_TT);
-    a->mrp = {.shape = {B_TT, NH_LABK * NH_INV_HID}}; a->mdrp = {.shape = {B_TT, NH_LABK * NH_INV_HID}};
-    a->mh1m = {.shape = {B_TT, NH_LABK * NH_MV}}; a->mdh1m = {.shape = {B_TT, NH_LABK * NH_MV}};
-    a->mvm = {.shape = {B_TT, NH_LABK * NH_MV}};  a->mdvm = {.shape = {B_TT, NH_LABK * NH_MV}};
-    a->mvmaxm = {.shape = {B_TT, NH_MV}};
-    a->irp = {.shape = {B_TT, NH_LABK * NH_INV_HID}}; a->idrp = {.shape = {B_TT, NH_LABK * NH_INV_HID}};
-    a->mh1i = {.shape = {B_TT, NH_LABK * NH_MV}}; a->mdh1i = {.shape = {B_TT, NH_LABK * NH_MV}};
-    a->mvi = {.shape = {B_TT, NH_LABK * NH_MV}};  a->mdvi = {.shape = {B_TT, NH_LABK * NH_MV}};
-    a->mvmaxi = {.shape = {B_TT, NH_MV}};
-    a->mv1b_acc = {.shape = {NH_MV}}; a->mv2b_acc = {.shape = {NH_MV}};
-    a->mrb_acc = {.shape = {NH_INV_HID}}; a->mm1b_acc = {.shape = {NH_MV}}; a->mm2b_acc = {.shape = {NH_MV}};
-    a->irb_acc = {.shape = {NH_INV_HID}}; a->im1b_acc = {.shape = {NH_MV}}; a->im2b_acc = {.shape = {NH_MV}};
-    a->mv1_wgrad = {.shape = {NH_MV, NH_INV_HID}}; a->mv1_bgrad = {.shape = {NH_MV}};
-    a->mv2_wgrad = {.shape = {NH_MV, NH_MV}};      a->mv2_bgrad = {.shape = {NH_MV}};
-    a->mr_wgrad = {.shape = {NH_INV_HID, NH_LAB_IN}}; a->mr_bgrad = {.shape = {NH_INV_HID}};
-    a->mm1_wgrad = {.shape = {NH_MV, NH_INV_HID}}; a->mm1_bgrad = {.shape = {NH_MV}};
-    a->mm2_wgrad = {.shape = {NH_MV, NH_MV}};      a->mm2_bgrad = {.shape = {NH_MV}};
-    a->ir_wgrad = {.shape = {NH_INV_HID, NH_LAB_IN}}; a->ir_bgrad = {.shape = {NH_INV_HID}};
-    a->im1_wgrad = {.shape = {NH_MV, NH_INV_HID}}; a->im1_bgrad = {.shape = {NH_MV}};
-    a->im2_wgrad = {.shape = {NH_MV, NH_MV}};      a->im2_bgrad = {.shape = {NH_MV}};
-    alloc_register(acts,&a->mh1); alloc_register(acts,&a->mdh1);
-    alloc_register(acts,&a->mvv); alloc_register(acts,&a->mdv); alloc_register(acts,&a->mvmax);
-    alloc_register(acts,&a->mrp); alloc_register(acts,&a->mdrp);
-    alloc_register(acts,&a->mh1m); alloc_register(acts,&a->mdh1m);
-    alloc_register(acts,&a->mvm); alloc_register(acts,&a->mdvm); alloc_register(acts,&a->mvmaxm);
-    alloc_register(acts,&a->irp); alloc_register(acts,&a->idrp);
-    alloc_register(acts,&a->mh1i); alloc_register(acts,&a->mdh1i);
-    alloc_register(acts,&a->mvi); alloc_register(acts,&a->mdvi); alloc_register(acts,&a->mvmaxi);
-    alloc_register(acts,&a->mv1b_acc); alloc_register(acts,&a->mv2b_acc);
-    alloc_register(acts,&a->mrb_acc); alloc_register(acts,&a->mm1b_acc); alloc_register(acts,&a->mm2b_acc);
-    alloc_register(acts,&a->irb_acc); alloc_register(acts,&a->im1b_acc); alloc_register(acts,&a->im2b_acc);
-    alloc_register(acts,&a->inv_grad);
-    alloc_register(acts,&a->bl_grad);
-    alloc_register(acts,&a->dTinv);     alloc_register(acts,&a->dTinv_i);
-    alloc_register(acts,&a->dTtrue);    alloc_register(acts,&a->dTtrue_i);
-    alloc_register(acts,&a->dE_tmp);    alloc_register(acts,&a->dE_i);
-    alloc_register(acts,&a->loc_h1);    alloc_register(acts,&a->loc_h1_grad);
-    alloc_register(acts,&a->loc1b_acc);
-    alloc_register(acts,&a->dmsg_acc);
-    alloc_register(acts,&a->bias_acc);
-    a->embed_wgrad = {.shape = {NH_GLYPH_VOCAB, NH_EMBED_DIM}};
-    a->ekind_wgrad = {.shape = {NH_NKIND, NH_EMBED_DIM}};
-    a->esub_wgrad = {.shape = {NH_NSUB, NH_EMBED_DIM}};
-    a->loc_wgrad = {.shape = {NH_LOC_H1, NH_LOC_IN}};
-    a->loc_bgrad = {.shape = {NH_LOC_H1}};
-    a->terr1_wgrad = {.shape = {NH_TERR_H1, NH_TERRF}};
-    a->terr1_bgrad = {.shape = {NH_TERR_H1}};
-    a->terr2_wgrad = {.shape = {NH_GLB_HID, NH_TERR_H1}};
-    a->terr2_bgrad = {.shape = {NH_GLB_HID}};
-    a->locc_wgrad = {.shape = {NH_LOCC_CLASSES, NH_LOCC_DIM}};
-    a->inv1_wgrad = {.shape = {NH_INV_HID, NH_EMBED_DIM}};
-    a->inv1_bgrad = {.shape = {NH_INV_HID}};
-    a->inv1s_wgrad = {.shape = {NH_INV_HID, NH_SFEAT}};
-    a->invt_wgrad = {.shape = {NH_INV_HID, NH_EMBED_DIM}};
-    a->bl_wgrad = {.shape = {NH_BL_HID, NH_BL_FEAT}};
-    a->bl_bgrad = {.shape = {NH_BL_HID}};
-    a->proj_wgrad = {.shape = {ew->hidden, NH_CONCAT}};
-    a->proj_bgrad = {.shape = {ew->hidden}};
-    a->msg_wgrad = {.shape = {NH_MSG_VOCAB, NH_MSG_HID}};
-    a->spk_wgrad = {.shape = {NH_SPKEY, NH_SPIN}};
-    a->spm1_wgrad = {.shape = {NH_SPM, NH_SPKEY}};
-    a->spm1_bgrad = {.shape = {NH_SPM}};
-    a->spm2_wgrad = {.shape = {NH_SPM, NH_SPM}};
-    a->spm2_bgrad = {.shape = {NH_SPM}};
-    a->ide_role_wgrad = {.shape = {13, NH_IDE_ROLE}};
-    a->ide_race_wgrad = {.shape = {5, NH_IDE_RACE}};
-    a->ide_gend_wgrad = {.shape = {2, NH_IDE_GEND}};
-    a->ide_algn_wgrad = {.shape = {3, NH_IDE_ALGN}};
-    alloc_register(grads,&a->embed_wgrad);
-    alloc_register(grads,&a->ekind_wgrad); alloc_register(grads,&a->esub_wgrad);
-    alloc_register(grads,&a->loc_wgrad);   alloc_register(grads,&a->loc_bgrad);
-    alloc_register(grads,&a->loc2_wgrad);  alloc_register(grads,&a->loc2_bgrad);
-    alloc_register(grads,&a->terr1_wgrad); alloc_register(grads,&a->terr1_bgrad);
-    alloc_register(grads,&a->terr2_wgrad); alloc_register(grads,&a->terr2_bgrad);
-    alloc_register(grads,&a->locc_wgrad);
-    alloc_register(grads,&a->inv1_wgrad);  alloc_register(grads,&a->inv1_bgrad);
-    alloc_register(grads,&a->inv1s_wgrad); alloc_register(grads,&a->invt_wgrad);
-    alloc_register(grads,&a->bl_wgrad);    alloc_register(grads,&a->bl_bgrad);
-    alloc_register(grads,&a->proj_wgrad);  alloc_register(grads,&a->proj_bgrad);
-    alloc_register(grads,&a->msg_wgrad);
-    alloc_register(grads,&a->spk_wgrad);
-    alloc_register(grads,&a->spm1_wgrad); alloc_register(grads,&a->spm1_bgrad);
-    alloc_register(grads,&a->spm2_wgrad); alloc_register(grads,&a->spm2_bgrad);
-    alloc_register(grads,&a->ide_role_wgrad); alloc_register(grads,&a->ide_race_wgrad);
-    alloc_register(grads,&a->ide_gend_wgrad); alloc_register(grads,&a->ide_algn_wgrad);
-    alloc_register(grads,&a->mv1_wgrad); alloc_register(grads,&a->mv1_bgrad);
-    alloc_register(grads,&a->mv2_wgrad); alloc_register(grads,&a->mv2_bgrad);
-    alloc_register(grads,&a->mr_wgrad);  alloc_register(grads,&a->mr_bgrad);
-    alloc_register(grads,&a->mm1_wgrad); alloc_register(grads,&a->mm1_bgrad);
-    alloc_register(grads,&a->mm2_wgrad); alloc_register(grads,&a->mm2_bgrad);
-    alloc_register(grads,&a->ir_wgrad);  alloc_register(grads,&a->ir_bgrad);
-    alloc_register(grads,&a->im1_wgrad); alloc_register(grads,&a->im1_bgrad);
-    alloc_register(grads,&a->im2_wgrad); alloc_register(grads,&a->im2_bgrad);
-    nh_enc_last = a;
+// ---- the encoder ----
+
+namespace nhe {
+constexpr int RUN = 16;                    // longest run
+constexpr int CHUNKS = 512;                // row chunks of the bias-grad column sums
+constexpr int NMON = 384, NITEM = 840;     // token table rows
+constexpr int T_INV = 0, T_TRUE = NH_GLYPH_VOCAB, T_MON = 2 * NH_GLYPH_VOCAB, T_ITEM = T_MON + NMON, T_ROWS = T_ITEM + NITEM;
+constexpr int SPELL_OFF = NH_BL_OFF + 4 * (NH_BL_RAW + NH_EXTRA_SHOP + 3); // 8 x (id, level, fail, retention) int32
+constexpr int LOC = 0, GLB = LOC + NH_LOC_HID, BLO = GLB + NH_GLB_HID, BLF = BLO + NH_BL_HID; // concat [0, 582)
+constexpr int PASS = NH_MINV_OFF + 2 * NH_MV;      // inventory pass-through panel
+}
+static_assert(nhe::BLF == 448 && nhe::BLF + NH_BL_FEAT == NH_MSG_CONCAT_OFF && nhe::PASS == 1138, "concat layout");
+static_assert(offsetof(NethackEncoderWeights, obs_size) == 46 * sizeof(Prec), "46 parameters");
+
+// the decoder reads inv_out (its keys: the inventory slot reps) and spk_keys, the trunk reads out
+struct NethackEncoderActivations {
+    bool training;
+    Prec concat, out, inv_out, spk_keys;
+    const unsigned char* obs;       // the forward's input, read again by the backward
+    Prec e_eff; Float T;            // weight-only tables
+    Prec x_local, loc_h1, loc_out, terr_tf, terr_h, glb_out, bl_feats, bl_out;
+    Int ide_idx;
+    Float part[4];                  // training: per set weight-grad partials per block
+    Int same, arg;                  // training, bytes per set and row: same entity bytes as the previous row (in a run); pooled first-max slots
+    NethackEncoderWeights g;        // gradients, same layout as the weights
+    Prec gc, g_loc, g_loc1, g_glb, g_terr1, g_bl, dx_local, msg_C, msg_G;
+    Float colpart;                                 // bias-grad column sums per row chunk
+    Long dT, dE, dW_tab, dlocc;
+    Int cls;                        // training: crop classes, bytes (B x 81)
+};
+// encoder <-> pointer decoder: the decoder registers right after its encoder and keeps that encoder's activations;
+// the training decoder's key grads flow back into the inventory and spell slot reps
+static NethackEncoderActivations* nh_enc_last = NULL;
+static Prec* nh_ptr_keygrad = NULL;   // (B, NH_INV_FLAT)
+static Prec* nh_ptr_spkeygrad = NULL; // (B, 8 * NH_SPKEY)
+static Int* nh_ptr_keyflag = NULL;    // bytes per row: bit 0 inventory key grads written, bit 1 spell key grads (else zero)
+
+// ---- small helpers ----
+
+__device__ __forceinline__ int nh_u16(const unsigned char* p) { return p[0] | (p[1] << 8); }
+__device__ __forceinline__ int nh_i32(const unsigned char* p) {
+    return (int)((unsigned)p[0] | ((unsigned)p[1] << 8) | ((unsigned)p[2] << 16) | ((unsigned)p[3] << 24));
+}
+__device__ __forceinline__ float nh_r(float v) { return to_float(from_float(v)); }
+__device__ __forceinline__ float nh_fx(long v) { return __ll2float_rn(v) * (1.0f / 16777216.0f); }
+__device__ __forceinline__ void nh_fx_add(long* p, float v) { if (v != 0.0f) atomicAdd((unsigned long long*)p, (unsigned long long)__float2ll_rn(v * 16777216.0f)); }
+__device__ __forceinline__ int nh_tok_glyph(int row, bool mon) {
+    return row <= 0 ? -1 : mon ? row - 1 : row < 454 ? NH_OBJ_LO + row - 1 : NH_BODY_OFF + row - 454;
+}
+// block-wide sum, fixed order (blockDim 256)
+__device__ __forceinline__ float nh_block_sum(float v) {
+    __shared__ float s[256];
+    s[threadIdx.x] = v;
+    __syncthreads();
+    for (int k = 128; k > 0; k >>= 1) { if (threadIdx.x < k) s[threadIdx.x] += s[threadIdx.x + k]; __syncthreads(); }
+    float t = s[0];
+    __syncthreads();
+    return t;
 }
 
-static void nethack_encoder_reg_rollout(void* w, void* activations, Allocator* alloc, int B) {
+// ---- weight tables ----
+
+__global__ void nh_eff_kernel(precision_t* e, const precision_t* E, const precision_t* K, const precision_t* S) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= NH_GLYPH_VOCAB * NH_EMBED_DIM) return;
+    int g = i / NH_EMBED_DIM, d = i % NH_EMBED_DIM;
+    e[i] = from_float(to_float(E[i]) + to_float(K[nh_glyph_kind[g] * NH_EMBED_DIM + d]) + to_float(S[nh_glyph_sub[g] * NH_EMBED_DIM + d]));
+}
+// glyph of table row r and the weight matrix whose first 32 columns read the embedding
+__device__ __forceinline__ int nh_table_glyph(int r, const NethackEncoderWeights& w, const precision_t** W, int* ld) {
+    *ld = NH_EMBED_DIM;
+    if (r < nhe::T_TRUE) { *W = w.inv1_w.data; return r; }
+    if (r < nhe::T_MON) { *W = w.invt_w.data; return r - nhe::T_TRUE; }
+    *ld = NH_LAB_IN;
+    if (r < nhe::T_ITEM) { *W = w.mr_w.data; return nh_tok_glyph(r - nhe::T_MON, true); }
+    *W = w.ir_w.data; return nh_tok_glyph(r - nhe::T_ITEM, false);
+}
+// T[r, k] = e_eff[glyph(r)] . W[k, :32]: the embedding part of the inventory, true-glyph, monster and item rep layers
+__global__ void nh_table_kernel(float* T, const precision_t* e, NethackEncoderWeights w) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= nhe::T_ROWS * 16) return;
+    int r = i / 16, k = i % 16, ld; const precision_t* W;
+    int g = nh_table_glyph(r, w, &W, &ld);
+    float acc = 0.0f;
+    if (g >= 0) for (int d = 0; d < NH_EMBED_DIM; d++) acc += to_float(e[g * NH_EMBED_DIM + d]) * to_float(W[k * ld + d]);
+    T[i] = acc;
+}
+// the rep of an empty inventory slot (no item, no true glyph, zero state bytes: BUC 0 and known set), as the decode computes it
+__global__ void nh_empty_kernel(float* x, const float* T, NethackEncoderWeights w) {
+    int k = threadIdx.x;
+    float pre = T[(nhe::T_INV + NH_PAD_GLYPH) * 16 + k] + to_float(w.inv1_b.data[k]);
+    pre += to_float(w.inv1s_w.data[k * NH_SFEAT]); pre += to_float(w.inv1s_w.data[k * NH_SFEAT + 4]);
+    x[k] = nh_r(fmaxf(pre, 0.0f));
+}
+static void nh_tables(void* w, void* acts, cudaStream_t stream) {
+    NethackEncoderWeights* ew = (NethackEncoderWeights*)w; NethackEncoderActivations* a = (NethackEncoderActivations*)acts;
+    nh_eff_kernel<<<grid_size(NH_GLYPH_VOCAB * NH_EMBED_DIM), BLOCK_SIZE, 0, stream>>>(a->e_eff.data, ew->embed_w.data, ew->ekind_w.data, ew->esub_w.data);
+    nh_table_kernel<<<grid_size(nhe::T_ROWS * 16), BLOCK_SIZE, 0, stream>>>(a->T.data, a->e_eff.data, *ew);
+    nh_empty_kernel<<<1, 16, 0, stream>>>(a->T.data + nhe::T_ROWS * 16, a->T.data, *ew);
+}
+// the scheduler refreshes a rollout buffer's tables once per weight version (nh_tables_external)
+static bool nh_cache_tables_enabled = getenv("PUF_CACHE_TABLES") && atoi(getenv("PUF_CACHE_TABLES"));
+thread_local bool nh_refresh_tables = true, nh_tables_external = false;
+void nethack_encoder_refresh_tables(void* w, void* acts, cudaStream_t stream) { nh_tables(w, acts, stream); }
+
+// ---- per-row features ----
+
+__device__ __forceinline__ void nh_hero(const unsigned char* ob, int* hx, int* hy) {
+    *hx = min(max(nh_i32(ob + NH_BL_OFF), 0), NH_MAPW - 1);
+    *hy = min(max(nh_i32(ob + NH_BL_OFF + 4), 0), NH_MAPH - 1);
+}
+// class of crop cell p (9x9 around the hero): off-map 8, the hero cell 7, else the local class LUT
+__device__ __forceinline__ int nh_crop_class(const unsigned char* ob, int hx, int hy, int p, const unsigned char* lut) {
+    if (p == NH_CGRID / 2) return 7;
+    int r = hy - NH_CHALF + p / NH_CROP, c = hx - NH_CHALF + p % NH_CROP;
+    if (r < 0 || r >= NH_MAPH || c < 0 || c >= NH_MAPW) return lut[NH_PAD_GLYPH];
+    return lut[min(nh_u16(ob + 2 * (r * NH_MAPW + c)), NH_PAD_GLYPH)];
+}
+// blstats feature j, clamped to [-1, 1]
+__device__ float nh_bl_feat(const unsigned char* bl, const unsigned char* ex, int j) {
+    float f;
+    if (j < NH_F_HUNGER) { // 25 scaled scalars: blstats without hunger (21) and condition (25)
+        int i = j + (j >= 21) + (j >= 24), v = nh_i32(bl + 4 * i);
+        f = NH_BL_ISLOG[i] ? log1pf(fmaxf((float)v, 0.0f)) * NH_BL_SCALE[i] : (float)v * NH_BL_SCALE[i];
+    } else if (j < NH_F_COND) f = j - NH_F_HUNGER == max(0, min(nh_i32(bl + 4 * NH_BL_HUNGER), 6));
+    else if (j < NH_F_PREV) f = (float)(((unsigned)nh_i32(bl + 4 * NH_BL_CONDITION) >> (j - NH_F_COND)) & 1u);
+    else if (j < NH_F_INV) f = j - NH_F_PREV == nh_i32(ex + 4);
+    else if (j < NH_F_FRAC) f = (float)nh_i32(ex + 4 * (2 + j - NH_F_INV)) * 0.125f;
+    else if (j < NH_F_DNUM) { // hp and energy fractions
+        int base = j == NH_F_FRAC ? NH_BL_HP : NH_BL_ENE, mx = nh_i32(bl + 4 * (base + 1));
+        f = fminf(fmaxf((float)nh_i32(bl + 4 * base) / (float)(mx > 1 ? mx : 1), 0.0f), 1.0f);
+    } else if (j < NH_F_ENGR) f = j - NH_F_DNUM == max(0, min(nh_i32(bl + 4 * NH_BL_DNUM), 7));
+    else if (j < NH_F_SHOP) f = nh_i32(ex) >= (j == NH_F_ENGR ? 1 : 2);
+    else if (j < NH_F_SPELL) { int v = nh_i32(ex + 4 * (NH_EXTRA_SHOP + j - NH_F_SHOP)); f = j == NH_F_SHOP ? (float)v : (float)v * 0.01f; }
+    else if (j < NH_F_WEIGHT) f = (float)nh_i32(ex + 4 * (NH_EXTRA_SHOP + 2)) * 0.125f;
+    else if (j < NH_F_ROLE) { // encumbrance softsign, capacity
+        int v = nh_i32(ex + 4 * (NH_EXTRA_SHOP + 3 + 4 * NH_SPELL_SLOTS + j - NH_F_WEIGHT));
+        float d = (float)v * 0.01f - 1.0f;
+        f = j == NH_F_WEIGHT ? d / (1.0f + fabsf(d)) : (float)v * 0.001f;
+    } else if (j < NH_F_INTRINS) f = 0.0f; // identity goes through the identity tables
+    else f = (float)((nh_i32(ex + 4 * NH_EX_INTRINS) >> (j - NH_F_INTRINS)) & 1);
+    return fminf(fmaxf(f, -1.0f), 1.0f);
+}
+// trigram ids of the message, -1 from the first missing trigram on; returns the trigram count
+__device__ int nh_msg_ids(const unsigned char* ob, int* ids) {
+    __shared__ int n;
+    const unsigned char* m = ob + NH_MSG_OFF;
+    if (threadIdx.x == 0) n = NH_MSG_LEN;
+    __syncthreads();
+    for (int i = threadIdx.x; i < NH_MSG_LEN; i += blockDim.x) {
+        bool ok = i < NH_MSG_LEN - 2 && m[i] && m[i + 1] && m[i + 2];
+        ids[i] = ok ? nh_msg_hash(nh_msg_lc(m[i]), nh_msg_lc(m[i + 1]), nh_msg_lc(m[i + 2])) : -1;
+        if (!ok) atomicMin(&n, i);
+    }
+    __syncthreads();
+    int count = n;
+    __syncthreads();
+    return count;
+}
+// one block per row: crop classes, terrain counts, blstats, message bag, spell doorstep and identity
+__global__ void __launch_bounds__(256) nh_rows_kernel(const unsigned char* obs, NethackEncoderWeights w,
+        const unsigned char* locc_lut, const unsigned char* terrc_lut, const unsigned char* secband_lut,
+        precision_t* x_local, precision_t* terr_tf, precision_t* bl_feats, precision_t* concat, int* ide_idx, unsigned char* cls) {
+    __shared__ int cnt[8 * 4 * 17], ids[NH_MSG_LEN], ide[4];
+    __shared__ unsigned int lmkey[12];
+    int b = blockIdx.x, t = threadIdx.x, hx, hy;
+    const unsigned char* ob = obs + (int64_t)b * NH_OBS_SIZE;
+    const unsigned char* bl = ob + NH_BL_OFF, *ex = bl + 4 * NH_BL_RAW;
+    precision_t* cat = concat + (int64_t)b * NH_CONCAT;
+    nh_hero(ob, &hx, &hy);
+    for (int i = t; i < NH_CGRID * NH_LOCC_DIM; i += blockDim.x)
+        x_local[(int64_t)b * NH_LOC_IN + i] = w.locc_w.data[nh_crop_class(ob, hx, hy, i / NH_LOCC_DIM, locc_lut) * NH_LOCC_DIM + i % NH_LOCC_DIM];
+    if (cls) for (int p = t; p < NH_CGRID; p += blockDim.x) cls[(int64_t)b * NH_CGRID + p] = nh_crop_class(ob, hx, hy, p, locc_lut);
+    // terrain: per (sector, band, class) counts and the nearest cell of each landmark class
+    for (int i = t; i < 8 * 4 * 17; i += blockDim.x) cnt[i] = 0;
+    if (t < 12) lmkey[t] = 0xFFFFFFFFu;
+    __syncthreads();
+    for (int cell = t; cell < NH_MGRID; cell += blockDim.x) {
+        int tc = cell == hy * NH_MAPW + hx ? 13 : terrc_lut[min(nh_u16(ob + 2 * cell), NH_PAD_GLYPH)];
+        if (tc == 255) continue;
+        int dy = cell / NH_MAPW - hy, dx = cell % NH_MAPW - hx;
+        if (tc < 12) atomicMin(&lmkey[tc], ((unsigned)max(abs(dx), abs(dy)) << 11) | (unsigned)cell);
+        atomicAdd(&cnt[secband_lut[(dy + 20) * 157 + dx + 78] * 17 + tc], 1);
+    }
+    int n = nh_msg_ids(ob, ids); // syncs
+    precision_t* tf = terr_tf + (int64_t)b * NH_TERRF;
+    if (t < 12) {
+        unsigned key = lmkey[t]; float f[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        if (key != 0xFFFFFFFFu) {
+            int cell = key & 2047, cheb = key >> 11;
+            f[0] = 1.0f;
+            f[1] = (float)(cell % NH_MAPW - hx) * (1.0f / 78.0f);
+            f[2] = (float)(cell / NH_MAPW - hy) * (1.0f / 20.0f);
+            f[3] = (float)min(cheb, 30) * (1.0f / 30.0f);
+        }
+        for (int j = 0; j < 4; j++) tf[4 * t + j] = from_float(f[j]);
+    }
+    float inv_log = 1.0f / logf(1660.0f);
+    for (int i = t; i < 8 * 4 * 17; i += blockDim.x) tf[48 + i] = from_float(log1pf((float)cnt[i]) * inv_log);
+    // message bag: sum of trigram rows / sqrt(count + 1), no relu
+    for (int d = t; d < NH_MSG_HID; d += blockDim.x) {
+        float acc = 0.0f;
+        for (int i = 0; i < n; i++) acc += to_float(w.msg_w.data[(int64_t)ids[i] * NH_MSG_HID + d]);
+        cat[NH_MSG_CONCAT_OFF + d] = from_float(acc * rsqrtf((float)n + 1.0f));
+    }
+    for (int j = t; j < NH_BL_FEAT; j += blockDim.x) {
+        precision_t f = from_float(nh_bl_feat(bl, ex, j));
+        bl_feats[(int64_t)b * NH_BL_FEAT + j] = f;
+        cat[nhe::BLF + j] = f;
+    }
+    if (t == 0) { // spell doorstep [min fail, max level, count, min retention] and identity indices
+        int mf = 100, ml = 0, ns = 0, mr = 20000;
+        for (int s = 0; s < NH_SPELL_SLOTS; s++) {
+            const unsigned char* q = ob + nhe::SPELL_OFF + 16 * s;
+            if (nh_i32(q) <= 0) continue;
+            ns++; ml = max(ml, nh_i32(q + 4)); mf = min(mf, nh_i32(q + 8)); mr = min(mr, nh_i32(q + 12));
+        }
+        float v[4] = {(float)mf * 0.01f, (float)ml * (1.0f / 7.0f), (float)min(ns, 8) * 0.125f, (float)mr * 0.00005f};
+        for (int j = 0; j < 4; j++) cat[NH_SPELL_CONCAT_OFF + 2 * NH_SPM + j] = from_float(fminf(fmaxf(v[j], 0.0f), 1.0f));
+        ide[0] = ide[1] = ide[2] = 0;
+        for (int i = 0; i < 13; i++) if (nh_i32(ex + 4 * (NH_EX_ROLEOH + i))) ide[0] = i;
+        for (int i = 0; i < 5; i++) if (nh_i32(ex + 4 * (NH_EX_ROLEOH + 13 + i))) ide[1] = i;
+        for (int i = 0; i < 2; i++) if (nh_i32(ex + 4 * (NH_EX_ROLEOH + 18 + i))) ide[2] = i;
+        ide[3] = min(max(1 - nh_i32(bl + 4 * 26), 0), 2);
+        for (int j = 0; j < 4; j++) ide_idx[b * 4 + j] = ide[j];
+    }
+    __syncthreads();
+    if (t < NH_IDE_DIM) {
+        const precision_t* tab[4] = {w.ide_role_w.data, w.ide_race_w.data, w.ide_gend_w.data, w.ide_algn_w.data};
+        const int width[4] = {NH_IDE_ROLE, NH_IDE_RACE, NH_IDE_GEND, NH_IDE_ALGN};
+        int k = 0, d = t;
+        while (d >= width[k]) d -= width[k++];
+        cat[NH_IDE_CONCAT_OFF + t] = tab[k][ide[k] * width[k] + d];
+    }
+}
+__global__ void nh_concat_kernel(precision_t* concat, const precision_t* loc, const precision_t* glb, const precision_t* blo, int B) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= B * nhe::BLF) return;
+    int b = i / nhe::BLF, c = i % nhe::BLF;
+    concat[(int64_t)b * NH_CONCAT + c] = c < nhe::GLB ? loc[(int64_t)b * NH_LOC_HID + c]
+        : c < nhe::BLO ? glb[(int64_t)b * NH_GLB_HID + c - nhe::GLB] : blo[(int64_t)b * NH_BL_HID + c - nhe::BLO];
+}
+
+// ---- entity sets ----
+// A set's slots form 16-slot tiles: the inventory's 55 slots 4 tiles, the 16 monster or item tokens 1, the 8 spells 1
+// (rows 0-7). One warp per owner row (a run's first row in training, every row in rollout) holds a tile's slot reps and
+// its 16 -> 64 -> 64 MLP in mma.sync fragments and pools v over the valid slots; the forward writes every row of the
+// run. The backward recomputes each tile from the observation and runs the MLP and rep backward per tile with the
+// run's summed grads. MLP weight grads accumulate in rounds: each warp of a block stages a tile, then warp w adds the
+// staged tiles to rows 16 w .. 16 w + 15 of dW1, dW2 and the biases.
+
+namespace nhe { constexpr int NW = 4, GB = 256, FB = 1024; } // warps per block, most backward blocks per set, forward blocks per set
+__host__ __device__ __forceinline__ int nh_gb(int B) { return nhe::GB; } // backward blocks per set
+__host__ __device__ constexpr float nh_eps(int s) { return s == 0 ? 0.2f : 0.25f; } // sum-pool scale
+__host__ __device__ constexpr int nh_pool_off(int s) { return s == 0 ? NH_MINV_OFF : s == 1 ? NH_MLM_OFF : s == 2 ? NH_MLI_OFF : NH_SPELL_CONCAT_OFF; }
+__host__ __device__ constexpr int nh_nr(int s) { return s == 0 ? NH_SFEAT : s < 3 ? 14 : NH_SPIN; }       // rep input features
+__host__ __device__ constexpr int nh_np(int s) { return 5248 + 16 * nh_nr(s) + (s < 3 ? 16 : 0); }        // partial floats
+__host__ __device__ constexpr int nh_ent_off(int s) { return s == 0 ? NH_INV_OFF : s == 1 ? NH_TOKM_OFF : s == 2 ? NH_TOKI_OFF : nhe::SPELL_OFF; }
+__host__ __device__ constexpr int nh_ent_len(int s) { return s == 0 ? NH_INVTRUE_OFF + 2 * NH_INV - NH_INV_OFF : 128; }
+static_assert(NH_INVST_OFF == NH_INV_OFF + 2 * NH_INV && NH_INVTRUE_OFF == NH_INVST_OFF + NH_ST_RAW * NH_INV, "inventory bytes are contiguous");
+static_assert(NH_MINV_OFF % 2 == 0 && NH_MLM_OFF % 2 == 0 && NH_MLI_OFF % 2 == 0 && NH_SPELL_CONCAT_OFF % 2 == 0 && NH_CONCAT % 2 == 0, "pair stores");
+static_assert(sizeof(precision_t) == 2, "bf16 tiles");
+
+
+// ---- warp tiles: mma.sync m16n8k16 (bf16 in, fp32 accumulate). A 16 x 16 operand is 4 packed pairs per lane: rows
+// r = lane / 4 and r + 8, columns c = 2 (lane % 4) + {0, 1} and c + 8 + {0, 1}; a 16 x 8 accumulator is 4 floats per
+// lane: (r, c), (r, c + 1), (r + 8, c), (r + 8, c + 1) ----
+__device__ __forceinline__ unsigned nh_pk(float a, float b) { __nv_bfloat162 p = __floats2bfloat162_rn(a, b); return *(unsigned*)&p; }
+__device__ __forceinline__ float nh_lo(unsigned u) { return __uint_as_float(u << 16); }
+__device__ __forceinline__ float nh_hi(unsigned u) { return __uint_as_float(u & 0xFFFF0000u); }
+__device__ __forceinline__ void nh_mma(float d[4], const unsigned a[4], unsigned b0, unsigned b1) {
+    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n"
+        : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3]) : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+}
+__device__ __forceinline__ unsigned nh_trans(unsigned v) { unsigned d; asm("movmatrix.sync.aligned.m8n8.trans.b16 %0, %1;" : "=r"(d) : "r"(v)); return d; }
+// store an A operand's 16 x 16 tile (rows i, columns j) transposed into M[j0 + j][i] (row-major, ld 16)
+__device__ __forceinline__ void nh_st_t(precision_t* M, int j0, const unsigned A[4]) {
+    int l = threadIdx.x % 32;
+    #pragma unroll
+    for (int q = 0; q < 4; q++) *(unsigned*)&M[(j0 + 8 * (q >> 1) + l / 4) * 16 + 8 * (q & 1) + 2 * (l % 4)] = nh_trans(A[q]);
+}
+// the pair M[i][j], M[i][j + 1] of a row-major bf16 matrix
+__device__ __forceinline__ unsigned nh_ld2(const precision_t* M, int ld, int i, int j) { return *(const unsigned*)(M + i * ld + j); }
+// the A operand of rows i0 .. i0 + 15, columns j0 .. j0 + 15 of a row-major matrix
+__device__ __forceinline__ void nh_lda(unsigned A[4], const precision_t* M, int ld, int i0, int j0) {
+    int r = threadIdx.x % 32 / 4, c = 2 * (threadIdx.x % 4);
+    A[0] = nh_ld2(M, ld, i0 + r, j0 + c); A[1] = nh_ld2(M, ld, i0 + r + 8, j0 + c);
+    A[2] = nh_ld2(M, ld, i0 + r, j0 + c + 8); A[3] = nh_ld2(M, ld, i0 + r + 8, j0 + c + 8);
+}
+// accumulator tiles 2 kt, 2 kt + 1 as the A operand of the next product
+template<int KT> __device__ __forceinline__ void nh_to_a(unsigned A[KT][4], const float C[2 * KT][4]) {
+    #pragma unroll
+    for (int kt = 0; kt < KT; kt++) {
+        A[kt][0] = nh_pk(C[2 * kt][0], C[2 * kt][1]); A[kt][1] = nh_pk(C[2 * kt][2], C[2 * kt][3]);
+        A[kt][2] = nh_pk(C[2 * kt + 1][0], C[2 * kt + 1][1]); A[kt][3] = nh_pk(C[2 * kt + 1][2], C[2 * kt + 1][3]);
+    }
+}
+// A operand from per-row values: xa row r, xb row r + 8, each at columns c, c + 1, c + 8, c + 9
+__device__ __forceinline__ void nh_rows_a(unsigned A[4], const float xa[4], const float xb[4]) {
+    A[0] = nh_pk(xa[0], xa[1]); A[1] = nh_pk(xb[0], xb[1]); A[2] = nh_pk(xa[2], xa[3]); A[3] = nh_pk(xb[2], xb[3]);
+}
+// element q (columns c, c + 1, c + 8, c + 9) of row r (h = 0) or r + 8 (h = 1) of an A operand
+__device__ __forceinline__ float nh_a_at(const unsigned A[4], int h, int q) {
+    unsigned u = A[h + 2 * (q >> 1)];
+    return q & 1 ? nh_hi(u) : nh_lo(u);
+}
+
+struct NhMlp { const precision_t *w1, *b1, *w2, *b2; };
+__device__ __forceinline__ NhMlp nh_mlp_w(const NethackEncoderWeights& w, int s) {
+    return s == 0 ? NhMlp{w.mv1_w.data, w.mv1_b.data, w.mv2_w.data, w.mv2_b.data} : s == 1 ? NhMlp{w.mm1_w.data, w.mm1_b.data, w.mm2_w.data, w.mm2_b.data}
+         : s == 2 ? NhMlp{w.im1_w.data, w.im1_b.data, w.im2_w.data, w.im2_b.data} : NhMlp{w.spm1_w.data, w.spm1_b.data, w.spm2_w.data, w.spm2_b.data};
+}
+// a set's MLP in shared memory, rows padded so the fragment loads are free of bank conflicts
+namespace nhe { constexpr int L1 = 24, L2 = 72; } // row strides of W1 (64 x 16) and W2 (64 x 64)
+struct NhW { __align__(16) precision_t w1[64 * nhe::L1], w2[64 * nhe::L2], b1[64], b2[64]; };
+__device__ void nh_load_w(NhW& W, const NethackEncoderWeights& w, int s) { // the whole block
+    NhMlp m = nh_mlp_w(w, s);
+    for (int i = threadIdx.x; i < 64 * 16 / 8; i += blockDim.x) *(uint4*)&W.w1[i / 2 * nhe::L1 + i % 2 * 8] = ((const uint4*)m.w1)[i];
+    for (int i = threadIdx.x; i < 64 * 64 / 8; i += blockDim.x) *(uint4*)&W.w2[i / 8 * nhe::L2 + i % 8 * 8] = ((const uint4*)m.w2)[i];
+    for (int i = threadIdx.x; i < 64; i += blockDim.x) { W.b1[i] = m.b1[i]; W.b2[i] = m.b2[i]; }
+    __syncthreads();
+}
+// a set's MLP read in place (row strides 16, 64) or from shared memory (L1, L2)
+struct NhWv { const precision_t *w1, *w2, *b1, *b2; int l1, l2; };
+__device__ __forceinline__ NhWv nh_wv(const NhW& W) { return {W.w1, W.w2, W.b1, W.b2, nhe::L1, nhe::L2}; }
+__device__ __forceinline__ NhWv nh_wv(const NethackEncoderWeights& w, int s) { NhMlp m = nh_mlp_w(w, s); return {m.w1, m.w2, m.b1, m.b2, 16, 64}; }
+// the B operand of C = A M for row-major M in shared memory (row stride ld): rows k0 .. k0 + 15, columns n0 .. n0 + 7
+__device__ __forceinline__ void nh_ldb_t(unsigned& b0, unsigned& b1, const precision_t* M, int ld, int k0, int n0) {
+    unsigned addr = (unsigned)__cvta_generic_to_shared(M + (k0 + threadIdx.x % 16) * ld + n0);
+    asm volatile("ldmatrix.sync.aligned.m8n8.x2.trans.shared.b16 {%0, %1}, [%2];" : "=r"(b0), "=r"(b1) : "r"(addr));
+}
+// h = relu(r(x W1^T) + b1) as the A operand (the rounding of today's training)
+__device__ __forceinline__ void nh_fwd1(const NhWv& m, const unsigned x[4], unsigned h[4][4]) {
+    int n = threadIdx.x % 32 / 4, c = 2 * (threadIdx.x % 4);
+    #pragma unroll
+    for (int kt = 0; kt < 4; kt++) {
+        float t[2][4] = {};
+        #pragma unroll
+        for (int u = 0; u < 2; u++) {
+            int row = 16 * kt + 8 * u + n;
+            nh_mma(t[u], x, nh_ld2(m.w1, m.l1, row, c), nh_ld2(m.w1, m.l1, row, c + 8));
+            for (int i = 0; i < 4; i++) t[u][i] = nh_r(fmaxf(nh_r(t[u][i]) + to_float(m.b1[16 * kt + 8 * u + c + i % 2]), 0.0f));
+        }
+        h[kt][0] = nh_pk(t[0][0], t[0][1]); h[kt][1] = nh_pk(t[0][2], t[0][3]); h[kt][2] = nh_pk(t[1][0], t[1][1]); h[kt][3] = nh_pk(t[1][2], t[1][3]);
+    }
+}
+// tile nt of v = relu(r(h W2^T) + b2)
+__device__ __forceinline__ void nh_fwd2(const NhWv& m, const unsigned h[4][4], int nt, float v[4]) {
+    int n = threadIdx.x % 32 / 4, c = 2 * (threadIdx.x % 4);
+    v[0] = v[1] = v[2] = v[3] = 0.0f;
+    #pragma unroll
+    for (int kt = 0; kt < 4; kt++) nh_mma(v, h[kt], nh_ld2(m.w2, m.l2, 8 * nt + n, 16 * kt + c), nh_ld2(m.w2, m.l2, 8 * nt + n, 16 * kt + c + 8));
+    for (int i = 0; i < 4; i++) v[i] = nh_r(fmaxf(nh_r(v[i]) + to_float(m.b2[8 * nt + c + i % 2]), 0.0f));
+}
+// sum and max pool of v over valid slots; a lane holds columns 8 nt + c + u. Ties keep the lower slot (the first max).
+struct NhPool { float sum[8][2], mx[8][2]; int arg[8][2]; };
+__device__ __forceinline__ void nh_pool_init(NhPool& p) {
+    for (int nt = 0; nt < 8; nt++) for (int u = 0; u < 2; u++) { p.sum[nt][u] = 0.0f; p.mx[nt][u] = -1.0f; p.arg[nt][u] = 1 << 30; }
+}
+// the tile's v (rows slot, slot + 8; valid va, vb) into the pool
+__device__ __forceinline__ void nh_pool_tile(NhPool& p, const NhWv& m, const unsigned x[4], int slot, bool va, bool vb) {
+    unsigned h[4][4];
+    nh_fwd1(m, x, h);
+    #pragma unroll
+    for (int nt = 0; nt < 8; nt++) {
+        float v[4];
+        nh_fwd2(m, h, nt, v);
+        for (int u = 0; u < 2; u++) {
+            if (va) { p.sum[nt][u] += v[u]; if (v[u] > p.mx[nt][u]) { p.mx[nt][u] = v[u]; p.arg[nt][u] = slot; } }
+            if (vb) { p.sum[nt][u] += v[2 + u]; if (v[2 + u] > p.mx[nt][u]) { p.mx[nt][u] = v[2 + u]; p.arg[nt][u] = slot + 8; } }
+        }
+    }
+}
+// combine the 8 lanes holding the same columns (a symmetric butterfly: every lane ends with the same values)
+__device__ __forceinline__ void nh_pool_reduce(NhPool& p) {
+    #pragma unroll
+    for (int o = 4; o < 32; o <<= 1) for (int nt = 0; nt < 8; nt++) for (int u = 0; u < 2; u++) {
+        p.sum[nt][u] += __shfl_xor_sync(0xffffffffu, p.sum[nt][u], o);
+        float m = __shfl_xor_sync(0xffffffffu, p.mx[nt][u], o); int g = __shfl_xor_sync(0xffffffffu, p.arg[nt][u], o);
+        if (m > p.mx[nt][u] || (m == p.mx[nt][u] && g < p.arg[nt][u])) { p.mx[nt][u] = m; p.arg[nt][u] = g; }
+    }
+}
+// lane l's pooled pair: columns 2 l, 2 l + 1 (tile nt = l / 4 of its own columns); max -1 when no slot is valid
+__device__ __forceinline__ void nh_pool_pair(const NhPool& p, float* sum, float* mx, int* arg) {
+    int l = threadIdx.x % 32;
+    #pragma unroll
+    for (int nt = 0; nt < 8; nt++) if (nt == l / 4) for (int u = 0; u < 2; u++) { sum[u] = p.sum[nt][u]; mx[u] = p.mx[nt][u]; arg[u] = p.arg[nt][u]; }
+}
+
+// ---- slot decode ----
+
+// inventory slot s: state features (bf16-rounded), glyph and true glyph
+__device__ void nh_inv_slot(const unsigned char* ob, int s, float f[NH_SFEAT], int* g, int* gt) {
+    int raw = nh_u16(ob + NH_INV_OFF + 2 * s), st[NH_ST_RAW];
+    *g = min(raw, NH_PAD_GLYPH); *gt = min(nh_u16(ob + NH_INVTRUE_OFF + 2 * s), NH_PAD_GLYPH);
+    for (int j = 0; j < NH_ST_RAW; j++) st[j] = (signed char)ob[NH_INVST_OFF + NH_ST_RAW * s + j];
+    for (int k = 0; k < 4; k++) f[k] = st[0] == k;                // BUC
+    bool known = st[1] != -128;
+    f[4] = known;
+    f[5] = known ? fmaxf(fminf((float)st[1], 7.0f), -7.0f) * (1.0f / 7.0f) : 0.0f;
+    f[6] = fminf(fmaxf((float)st[2], 0.0f), 30.0f) * (1.0f / 30.0f);
+    f[7] = (float)st[3] * (1.0f / 3.0f);                          // erosion
+    f[8] = (float)st[4] * (1.0f / 3.0f);
+    for (int k = 0; k < 7; k++) f[9 + k] = (st[5] >> k) & 1;      // worn, wielded, swap, quivered, poisoned, greased, fixed
+    f[16] = (float)st[6];                                          // type known
+    int ot = raw - NH_GLYPH_OBJ_OFF, cat = ot >= 0 && ot < NH_NUM_OBJECTS ? nh_obj_armcat_dev[ot] : -1;
+    for (int k = 0; k < 7; k++) f[17 + k] = cat == k;              // armor category
+    for (int j = 0; j < NH_SFEAT; j++) f[j] = nh_r(f[j]);
+}
+// x[s][k] = relu(T_inv[g] + b + T_true[gt] + Ws sf) at columns c, c + 1, c + 8, c + 9
+__device__ void nh_inv_x(const float* T, const NethackEncoderWeights& w, int g, int gt, const float f[NH_SFEAT], float x[4]) {
+    int c = 2 * (threadIdx.x % 4);
+    #pragma unroll
+    for (int q = 0; q < 4; q++) {
+        int k = c + (q & 1) + 8 * (q >> 1);
+        float pre = T[(nhe::T_INV + g) * 16 + k] + to_float(w.inv1_b.data[k]);
+        if (gt != NH_PAD_GLYPH) pre += T[(nhe::T_TRUE + gt) * 16 + k];
+        for (int j = 0; j < NH_SFEAT; j++) pre += to_float(w.inv1s_w.data[k * NH_SFEAT + j]) * f[j];
+        x[q] = nh_r(fmaxf(pre, 0.0f));
+    }
+}
+// per-slot bits of the inventory: valid, worn, wielded, quivered, and worn amulets, rings, eyewear
+struct NhInvMeta { unsigned long long valid, worn, wield, quiver, cat[3]; };
+__device__ NhInvMeta nh_inv_meta(const unsigned char* ob) {
+    NhInvMeta m;
+    unsigned long long* out[7] = {&m.valid, &m.worn, &m.wield, &m.quiver, &m.cat[0], &m.cat[1], &m.cat[2]};
+    bool bit[2][7] = {};
+    for (int h = 0; h < 2; h++) {
+        int s = threadIdx.x % 32 + 32 * h;
+        if (s >= NH_INV) continue;
+        int raw = nh_u16(ob + NH_INV_OFF + 2 * s), fl = ob[NH_INVST_OFF + NH_ST_RAW * s + 5], ot = raw - NH_GLYPH_OBJ_OFF;
+        bool v = min(raw, NH_PAD_GLYPH) != NH_PAD_GLYPH, worn = v && (fl & 1);
+        bit[h][0] = v; bit[h][1] = worn; bit[h][2] = v && (fl & 2); bit[h][3] = v && (fl & 8);
+        bit[h][4] = worn && ot >= 178 && ot <= 188; bit[h][5] = worn && ot >= 150 && ot <= 177; bit[h][6] = worn && ot >= 207 && ot <= 209;
+    }
+    for (int i = 0; i < 7; i++) *out[i] = __ballot_sync(0xffffffffu, bit[0][i]) | ((unsigned long long)__ballot_sync(0xffffffffu, bit[1][i]) << 32);
+    return m;
+}
+// accessory panel block of slot s: 0 amulet, 1-2 worn rings in slot order, 3 eyewear, -1 none
+__device__ __forceinline__ int nh_inv_acc(const NhInvMeta& m, int s) {
+    unsigned long long below = (1ull << s) - 1;
+    if (m.cat[0] >> s & 1) return __popcll(m.cat[0] & below) < 1 ? 0 : -1;
+    if (m.cat[1] >> s & 1) { int n = __popcll(m.cat[1] & below); return n < 2 ? 1 + n : -1; }
+    if (m.cat[2] >> s & 1) return __popcll(m.cat[2] & below) < 1 ? 3 : -1;
+    return -1;
+}
+// the slot shown in accessory block a, -1 none
+__device__ __forceinline__ int nh_inv_accslot(const NhInvMeta& m, int a) {
+    unsigned long long q = a == 0 ? m.cat[0] : a == 3 ? m.cat[2] : a == 1 ? m.cat[1] : m.cat[1] & (m.cat[1] - 1);
+    return q ? __ffsll(q) - 1 : -1;
+}
+// panel value dd in [0, 256): wield [x16 | sf24], quiver [x16 | sf24], worn mean x16, 4 accessory blocks [x16 | sf24]
+// (X: slot reps, sf: slot state features)
+__device__ float nh_inv_panel(const float* sf, const precision_t* X, const NhInvMeta& m, int dd) {
+    if (dd >= 96) {
+        int a = (dd - 96) / 40, e = (dd - 96) % 40, s = nh_inv_accslot(m, a);
+        if (s < 0) return 0.0f;
+        return e < 16 ? to_float(X[s * 16 + e]) : sf[s * NH_SFEAT + e - 16];
+    }
+    if (dd >= 80) {
+        float sum = 0.0f;
+        for (unsigned long long q = m.worn; q; q &= q - 1) sum += to_float(X[(__ffsll(q) - 1) * 16 + dd - 80]);
+        return m.worn ? nh_r(sum / (float)__popcll(m.worn)) : 0.0f;
+    }
+    int e = dd % 40; float acc = 0.0f;
+    for (unsigned long long q = dd < 40 ? m.wield : m.quiver; q; q &= q - 1) {
+        int s = __ffsll(q) - 1;
+        acc = nh_r(acc + (e < 16 ? to_float(X[s * 16 + e]) : sf[s * NH_SFEAT + e - 16]));
+    }
+    return acc;
+}
+// token k of set s (1 monsters, 2 items): features (bf16-rounded, 0 when empty) and table row; returns valid
+__device__ bool nh_tok_slot(const unsigned char* ob, int s, int k, const unsigned char* haz, float f[14], int* trow) {
+    const unsigned char* e = ob + (s == 1 ? NH_TOKM_OFF : NH_TOKI_OFF) + 8 * k;
+    int row = nh_u16(e), dx = (signed char)e[2], dy = (signed char)e[3], cheb = max(abs(dx), abs(dy));
+    for (int j = 0; j < 14; j++) f[j] = 0.0f;
+    *trow = min(row, s == 1 ? nhe::NMON - 1 : nhe::NITEM - 1);
+    if (row <= 0) return false;
+    f[0] = fmaxf(fminf((float)dx * (1.0f / 40.0f), 1.0f), -1.0f);
+    f[1] = fmaxf(fminf((float)dy * (1.0f / 11.0f), 1.0f), -1.0f);
+    f[2] = fminf((float)cheb, 15.0f) * (1.0f / 15.0f);
+    f[3] = (float)k * (1.0f / 15.0f);
+    if (s == 1) {
+        int hb = haz[(row - 1) % 381];
+        f[4] = e[4] & 1; f[5] = (e[4] & 8) != 0; f[6] = (e[4] & 4) != 0; f[7] = cheb <= 1;
+        f[8] = fminf((float)e[5] * 0.04f, 1.0f); f[9] = fminf((float)e[6] * (1.0f / 24.0f), 1.0f);
+        for (int j = 0; j < 4; j++) f[10 + j] = (hb >> j) & 1;
+    } else { f[4] = e[5] & 1; f[5] = (e[5] & 2) != 0; } // underfoot, corpse
+    for (int j = 0; j < 14; j++) f[j] = nh_r(f[j]);
+    return true;
+}
+// token rep relu(T[row] + W[:, 32:46] f + b) at columns c, c + 1, c + 8, c + 9
+__device__ void nh_tok_x(const float* T, const NethackEncoderWeights& w, int s, int trow, const float f[14], float x[4]) {
+    const precision_t* W = s == 1 ? w.mr_w.data : w.ir_w.data, *bias = s == 1 ? w.mr_b.data : w.ir_b.data;
+    int c = 2 * (threadIdx.x % 4), base = s == 1 ? nhe::T_MON : nhe::T_ITEM;
+    #pragma unroll
+    for (int q = 0; q < 4; q++) {
+        int j = c + (q & 1) + 8 * (q >> 1);
+        float acc = T[(base + trow) * 16 + j];
+        for (int k = 0; k < 14; k++) acc += f[k] * to_float(W[j * NH_LAB_IN + 32 + k]);
+        x[q] = nh_r(fmaxf(acc + to_float(bias[j]), 0.0f));
+    }
+}
+// spell slot k: book glyph (-1 when empty) and the key's 36 inputs [e_eff[g] | known, level, fail, retention]; returns valid
+__device__ bool nh_spell_slot(const unsigned char* ob, int k, int* g, float sc[4]) {
+    const unsigned char* q = ob + nhe::SPELL_OFF + 16 * k;
+    int id = nh_u16(q), lev = nh_u16(q + 4), fail = nh_u16(q + 8), know = q[12] | (q[13] << 8) | (q[14] << 16);
+    *g = id > 0 ? min(id + NH_GLYPH_OBJ_OFF, NH_PAD_GLYPH) : -1;
+    sc[0] = id > 0; sc[1] = fminf((float)lev * 0.142857f, 1.0f); sc[2] = fminf((float)fail * 0.01f, 1.0f); sc[3] = fminf((float)know * 0.00005f, 1.0f);
+    return id > 0;
+}
+__device__ __forceinline__ float nh_spell_in(const precision_t* e_eff, int g, const float sc[4], int i) {
+    return i < 32 ? (g >= 0 ? to_float(e_eff[g * NH_EMBED_DIM + i]) : 0.0f) : sc[i - 32];
+}
+// key relu(spk_w in), no bias, at columns c, c + 1, c + 8, c + 9
+__device__ void nh_spell_x(const precision_t* e_eff, const precision_t* spk_w, int g, const float sc[4], float x[4]) {
+    int c = 2 * (threadIdx.x % 4);
+    #pragma unroll
+    for (int q = 0; q < 4; q++) {
+        int k = c + (q & 1) + 8 * (q >> 1); float acc = 0.0f;
+        for (int i = 0; i < NH_SPIN; i++) acc += to_float(spk_w[k * NH_SPIN + i]) * nh_spell_in(e_eff, g, sc, i);
+        x[q] = nh_r(fmaxf(acc, 0.0f));
+    }
+}
+
+// the lane's two slots of tile t (rows r, r + 8): reps as the A operand, validity, table row or glyph; with fs, the
+// slots' rep input features go to fs [16][nr] (0 for slots without features), shared by the 4 lanes of each slot
+struct NhSlots { int g[2], gt[2]; bool v[2], uf[2]; };
+// keys (inventory, spells; may be NULL): the row's slot reps from the forward, read instead of recomputed; ft (may be
+// NULL): the features transposed, [40][16] bf16, and for spells a second [40][16] with the bf16 remainders
+__device__ void nh_tile_x(const unsigned char* ob, int s, int t, const float* T, const precision_t* e_eff, const NethackEncoderWeights& w,
+        const unsigned char* haz, const precision_t* keys, unsigned A[4], NhSlots& d, float* fs, precision_t* ft = NULL) {
+    int lane = threadIdx.x % 32, r = lane / 4, c = 2 * (lane % 4), nr = nh_nr(s);
+    float x[2][4];
+    #pragma unroll
+    for (int h = 0; h < 2; h++) {
+        int k = 16 * t + r + 8 * h;
+        float f[NH_SPIN];
+        #pragma unroll
+        for (int i = 0; i < NH_SPIN; i++) f[i] = 0.0f;
+        for (int q = 0; q < 4; q++) x[h][q] = 0.0f;
+        d.v[h] = d.uf[h] = false; d.g[h] = d.gt[h] = -1;
+        bool feat = false;
+        if (s == 0) {
+            if (k < NH_INV) {
+                nh_inv_slot(ob, k, f, &d.g[h], &d.gt[h]);
+                const unsigned char* st = ob + NH_INVST_OFF + NH_ST_RAW * k;
+                bool empty = d.g[h] == NH_PAD_GLYPH && d.gt[h] == NH_PAD_GLYPH && !(st[0] | st[1] | st[2] | st[3] | st[4] | st[5] | st[6] | st[7]);
+                if (keys) for (int q = 0; q < 4; q++) x[h][q] = to_float(keys[k * 16 + c + (q & 1) + 8 * (q >> 1)]);
+                else if (empty) for (int q = 0; q < 4; q++) x[h][q] = T[nhe::T_ROWS * 16 + c + (q & 1) + 8 * (q >> 1)];
+                else nh_inv_x(T, w, d.g[h], d.gt[h], f, x[h]);
+                d.v[h] = d.g[h] != NH_PAD_GLYPH; feat = true;
+            }
+        } else if (s < 3) {
+            d.v[h] = feat = nh_tok_slot(ob, s, k, haz, f, &d.g[h]);
+            d.uf[h] = d.v[h] && f[4] > 0.5f;
+            nh_tok_x(T, w, s, d.g[h], f, x[h]);
+        } else if (h == 0) {
+            float sc[4];
+            d.v[h] = feat = nh_spell_slot(ob, k, &d.g[h], sc);
+            if (keys) for (int q = 0; q < 4; q++) x[h][q] = to_float(keys[k * 16 + c + (q & 1) + 8 * (q >> 1)]);
+            else nh_spell_x(e_eff, w.spk_w.data, d.g[h], sc, x[h]);
+            #pragma unroll
+            for (int i = 0; i < NH_SPIN; i++) f[i] = nh_spell_in(e_eff, d.g[h], sc, i);
+        }
+        if (fs) {
+            #pragma unroll
+            for (int i = 0; i < NH_SPIN; i++) if (i % 4 == lane % 4 && i < nr) fs[(r + 8 * h) * nr + i] = feat ? f[i] : 0.0f;
+        }
+        if (ft) {
+            #pragma unroll
+            for (int i = 0; i < 40; i++) if (i % 4 == lane % 4) {
+                float v = feat && i < nr && i < NH_SPIN ? f[i < NH_SPIN ? i : 0] : 0.0f;
+                precision_t hi = from_float(v);
+                ft[i * 16 + r + 8 * h] = hi;
+                if (s == 3) ft[640 + i * 16 + r + 8 * h] = from_float(v - to_float(hi));
+            }
+        }
+    }
+    nh_rows_a(A, x[0], x[1]);
+}
+
+struct NhArgs {
+    const unsigned char* obs; const float* T; const precision_t* e_eff; NethackEncoderWeights w; const unsigned char* haz;
+    int B; bool training;
+    precision_t *concat, *inv_keys, *spell_keys;                // forward outputs
+    const precision_t *gc, *inv_kgrad, *spell_kgrad;           // backward inputs
+    const unsigned char* keyflag;                              // which rows' key grads the decoder wrote
+    long *dT, *dE; float* part[4];                              // backward outputs
+    unsigned char *same, *arg;     // training, per set and row: the row continues a run; per set and owner row, pooled first-max slots
+};
+
+// the run length of row b in set s if it starts a run (any row in rollout), else 0
+__device__ __forceinline__ int nh_runlen(const NhArgs& a, int s, int b) {
+    if (b >= a.B) return 0;
+    if (!a.same) return 1;
+    const unsigned char* same = a.same + (int64_t)s * a.B;
+    if (same[b]) return 0;
+    int e = b + 1;
+    while (e < a.B && e % nhe::RUN && same[e]) e++;
+    return e - b;
+}
+struct NhInvFwd { __align__(16) precision_t X[64 * 16]; float sf[64 * NH_SFEAT]; }; // a warp's slot reps and state features
+__device__ void nh_fwd_inv(const NhArgs& a, int b, int e, NhInvFwd& f, const NhWv& W) {
+    int lane = threadIdx.x % 32, r = lane / 4, c = 2 * (lane % 4);
+    const unsigned char* ob = a.obs + (int64_t)b * NH_OBS_SIZE;
+    NhPool p; nh_pool_init(p);
+    for (int t = 0; t < 4; t++) {
+        NhSlots d; unsigned A[4];
+        nh_tile_x(ob, 0, t, a.T, a.e_eff, a.w, a.haz, NULL, A, d, f.sf + 16 * t * NH_SFEAT);
+        for (int hh = 0; hh < 2; hh++) {
+            int k = 16 * t + r + 8 * hh;
+            if (k < NH_INV) for (int q = 0; q < 4; q += 2) *(unsigned*)&f.X[k * 16 + c + 4 * q] = A[hh + q];
+        }
+        if (__any_sync(0xffffffffu, d.v[0] || d.v[1])) nh_pool_tile(p, W, A, 16 * t + r, d.v[0], d.v[1]);
+    }
+    __syncwarp();
+    NhInvMeta mt = nh_inv_meta(ob);
+    float pv[8];
+    for (int i = 0; i < 8; i++) pv[i] = nh_inv_panel(f.sf, f.X, mt, 2 * lane + 64 * (i / 2) + i % 2);
+    nh_pool_reduce(p);
+    float ps[2], pm[2]; int pa[2];
+    nh_pool_pair(p, ps, pm, pa);
+    unsigned sp = nh_pk(ps[0] * nh_eps(0), ps[1] * nh_eps(0)), mp = nh_pk(fmaxf(pm[0], 0.0f), fmaxf(pm[1], 0.0f));
+    for (int row = b; row < e; row++) {
+        uint4* kd = (uint4*)(a.inv_keys + (int64_t)row * NH_INV * 16);
+        for (int i = lane; i < NH_INV * 2; i += 32) kd[i] = ((const uint4*)f.X)[i];
+        unsigned* cd = (unsigned*)(a.concat + (int64_t)row * NH_CONCAT);
+        for (int i = 0; i < 4; i++) cd[nhe::PASS / 2 + lane + 32 * i] = nh_pk(pv[2 * i], pv[2 * i + 1]);
+        cd[NH_MINV_OFF / 2 + lane] = sp; cd[NH_MINV_OFF / 2 + 32 + lane] = mp;
+    }
+    if (a.arg) ((unsigned short*)(a.arg + (int64_t)b * 64))[lane] = (unsigned short)(min(pa[0], 255) | min(pa[1], 255) << 8);
+    __syncwarp();
+}
+// rollout: inventory owner b on the whole block, a tile per warp (the latency of one owner is the kernel's)
+struct NhInvBlk { __align__(16) precision_t X[64 * 16]; float sf[64 * NH_SFEAT], sum[4][64], mx[4][64]; int arg[4][64]; };
+__device__ void nh_fwd_inv_block(const NhArgs& a, int b, int e, NhInvBlk& f, const NhWv& W) {
+    int t = threadIdx.x / 32, lane = threadIdx.x % 32, r = lane / 4, c = 2 * (lane % 4);
+    const unsigned char* ob = a.obs + (int64_t)b * NH_OBS_SIZE;
+    NhPool p; nh_pool_init(p);
+    NhSlots d; unsigned A[4];
+    nh_tile_x(ob, 0, t, a.T, a.e_eff, a.w, a.haz, NULL, A, d, f.sf + 16 * t * NH_SFEAT);
+    for (int hh = 0; hh < 2; hh++) {
+        int k = 16 * t + r + 8 * hh;
+        if (k < NH_INV) for (int q = 0; q < 4; q += 2) *(unsigned*)&f.X[k * 16 + c + 4 * q] = A[hh + q];
+    }
+    if (__any_sync(0xffffffffu, d.v[0] || d.v[1])) nh_pool_tile(p, W, A, 16 * t + r, d.v[0], d.v[1]);
+    nh_pool_reduce(p);
+    float ps[2], pm[2]; int pa[2];
+    nh_pool_pair(p, ps, pm, pa);
+    for (int u = 0; u < 2; u++) { f.sum[t][2 * lane + u] = ps[u]; f.mx[t][2 * lane + u] = pm[u]; f.arg[t][2 * lane + u] = pa[u]; }
+    __syncthreads();
+    NhInvMeta mt = nh_inv_meta(ob);
+    int tid = threadIdx.x;
+    float pv[2] = {nh_inv_panel(f.sf, f.X, mt, 2 * tid), nh_inv_panel(f.sf, f.X, mt, 2 * tid + 1)};
+    float sum = 0.0f, mx = -1.0f; int arg = 1 << 30;
+    if (tid < 64) for (int k = 0; k < 4; k++) { sum += f.sum[k][tid]; if (f.mx[k][tid] > mx) { mx = f.mx[k][tid]; arg = f.arg[k][tid]; } }
+    for (int row = b; row < e; row++) {
+        uint4* kd = (uint4*)(a.inv_keys + (int64_t)row * NH_INV * 16);
+        if (tid < NH_INV * 2) kd[tid] = ((const uint4*)f.X)[tid];
+        ((unsigned*)(a.concat + (int64_t)row * NH_CONCAT + nhe::PASS))[tid] = nh_pk(pv[0], pv[1]);
+    }
+    if (tid < 64) for (int row = b; row < e; row++) {
+        a.concat[(int64_t)row * NH_CONCAT + NH_MINV_OFF + tid] = from_float(sum * nh_eps(0));
+        a.concat[(int64_t)row * NH_CONCAT + NH_MINV_OFF + 64 + tid] = from_float(fmaxf(mx, 0.0f));
+    }
+    __syncthreads();
+}
+// monster, item or spell owner b (run b .. e - 1) on one warp: pools, token-0 and underfoot reps, spell keys
+__device__ void nh_fwd_owner(const NhArgs& a, int s, int b, int e, const NhWv& W) {
+    int lane = threadIdx.x % 32, r = lane / 4, c = 2 * (lane % 4);
+    const unsigned char* ob = a.obs + (int64_t)b * NH_OBS_SIZE;
+    NhPool p; nh_pool_init(p);
+    NhSlots d; unsigned A[4];
+    nh_tile_x(ob, s, 0, a.T, a.e_eff, a.w, a.haz, NULL, A, d, NULL);
+    if (__any_sync(0xffffffffu, d.v[0] || d.v[1])) nh_pool_tile(p, W, A, r, d.v[0], d.v[1]);
+    if (s < 3) { // token-0 rep (lanes 0-3 hold slot 0) and, for items, the sum of underfoot reps
+        float u[4];
+        for (int q = 0; q < 4; q++) {
+            u[q] = (d.uf[0] ? nh_a_at(A, 0, q) : 0.0f) + (d.uf[1] ? nh_a_at(A, 1, q) : 0.0f);
+            for (int o = 4; o < 32; o <<= 1) u[q] += __shfl_xor_sync(0xffffffffu, u[q], o);
+        }
+        if (lane < 4) for (int row = b; row < e; row++) {
+            unsigned* td = (unsigned*)(a.concat + (int64_t)row * NH_CONCAT + nh_pool_off(s) + 128);
+            td[c / 2] = d.v[0] ? A[0] : 0u; td[c / 2 + 4] = d.v[0] ? A[2] : 0u;
+            if (s == 2) { td[8 + c / 2] = nh_pk(u[0], u[1]); td[12 + c / 2] = nh_pk(u[2], u[3]); }
+        }
+    } else for (int row = b; row < e; row++) { // spell keys: slot r
+        unsigned* kd = (unsigned*)(a.spell_keys + (int64_t)row * 128 + r * 16);
+        kd[c / 2] = A[0]; kd[c / 2 + 4] = A[2];
+    }
+    nh_pool_reduce(p);
+    float ps[2], pm[2]; int pa[2];
+    nh_pool_pair(p, ps, pm, pa);
+    unsigned sp = nh_pk(ps[0] * nh_eps(s), ps[1] * nh_eps(s)), mp = nh_pk(fmaxf(pm[0], 0.0f), fmaxf(pm[1], 0.0f));
+    for (int row = b; row < e; row++) {
+        unsigned* pd = (unsigned*)(a.concat + (int64_t)row * NH_CONCAT + nh_pool_off(s));
+        pd[lane] = sp; pd[32 + lane] = mp;
+    }
+    if (a.arg) ((unsigned short*)(a.arg + ((int64_t)s * a.B + b) * 64))[lane] = (unsigned short)(min(pa[0], 255) | min(pa[1], 255) << 8);
+}
+// forward: block per item, grid-stride (inventory: one row, a tile per warp; other sets: 4 rows, a row per warp)
+// the owners of chunk b0 (rows b0 .. b0 + n - 1) in set s, by the whole block: bit i set when row b0 + i starts a run
+// (every row in rollout). Warp w compares rows b0 + w + 1, + 5, .. with the rows before them, all loads in flight
+// together; the run flags go to a.same for the backward.
+__device__ unsigned nh_chunk_owners(const NhArgs& a, int s, int b0, int n, unsigned* sh) {
+    if (!a.same) return (1u << n) - 1;
+    int warp = threadIdx.x / 32, lane = threadIdx.x % 32;
+    unsigned diff = 0;
+    for (int i = warp + 1; i < n; i += 4) {
+        const unsigned short* x = (const unsigned short*)(a.obs + (int64_t)(b0 + i) * NH_OBS_SIZE + nh_ent_off(s));
+        const unsigned short* y = (const unsigned short*)((const unsigned char*)x - NH_OBS_SIZE);
+        bool d = false;
+        for (int j = lane; j < nh_ent_len(s) / 2; j += 32) d |= x[j] != y[j];
+        diff |= (unsigned)d << i;
+    }
+    diff = __reduce_or_sync(0xffffffffu, diff);
+    __syncthreads();
+    if (threadIdx.x == 0) *sh = 1;
+    __syncthreads();
+    if (lane == 0 && diff) atomicOr(sh, diff);
+    __syncthreads();
+    unsigned owners = *sh & ((1u << n) - 1);
+    if (threadIdx.x < n) a.same[(int64_t)s * a.B + b0 + threadIdx.x] = !(owners >> threadIdx.x & 1);
+    return owners;
+}
+// the end of the run that starts at bit i of a chunk's owners
+__device__ __forceinline__ int nh_chunk_end(unsigned owners, int i, int n) {
+    unsigned later = owners & ~((2u << i) - 1);
+    return later ? __ffs(later) - 1 : n;
+}
+// forward: block (set blockIdx.x % 4) per chunk in turn (training: a RUN-row chunk; rollout, where every row is an
+// owner: one inventory row, or 4 other rows): an inventory owner takes the 4 warps (a tile each), other owners go
+// round-robin to the warps
+template<bool ROLLOUT> __global__ void __launch_bounds__(128) nh_set_fwd_kernel(NhArgs a) {
+    __shared__ union { NhInvFwd w[4]; NhInvBlk b; } f;
+    __shared__ unsigned sh;
+    int s = blockIdx.x % 4, warp = threadIdx.x / 32, cr = ROLLOUT ? 4 : nhe::RUN;
+    NhWv W = nh_wv(a.w, s);
+    if constexpr (ROLLOUT) if (s == 0) { for (int b = blockIdx.x / 4; b < a.B; b += gridDim.x / 4) nh_fwd_inv_block(a, b, b + 1, f.b, W); return; }
+    if (!ROLLOUT && s == 0) { // a contiguous range of B / blocks rows: its owners round-robin over the warps
+        int nb = gridDim.x / 4, rows = (a.B + nb - 1) / nb, lo = blockIdx.x / 4 * rows, hi = min(a.B, lo + rows), k = 0;
+        for (int b0 = lo / nhe::RUN * nhe::RUN; b0 < hi; b0 += nhe::RUN) {
+            int n = min(nhe::RUN, a.B - b0);
+            unsigned owners = nh_chunk_owners(a, 0, b0, n, &sh);
+            for (unsigned q = owners; q; q &= q - 1) {
+                int i = __ffs(q) - 1;
+                if (b0 + i < lo || b0 + i >= hi) continue;
+                if (k++ % 4 == warp) nh_fwd_inv(a, b0 + i, b0 + nh_chunk_end(owners, i, n), f.w[warp], W);
+            }
+        }
+        return;
+    }
+    for (int b0 = blockIdx.x / 4 * cr; b0 < a.B; b0 += gridDim.x / 4 * cr) {
+        int n = min(cr, a.B - b0);
+        unsigned owners = nh_chunk_owners(a, s, b0, n, &sh);
+        for (unsigned q = owners, k = 0; q; q &= q - 1, k++) {
+            if (k % 4 != warp) continue;
+            int i = __ffs(q) - 1;
+            nh_fwd_owner(a, s, b0 + i, b0 + nh_chunk_end(owners, i, n), W);
+        }
+    }
+}
+
+// ---- backward ----
+
+struct NhStage { precision_t dv[64 * 16], h[64 * 16], dh[64 * 16], x[16 * 16]; }; // a tile's MLP terms, [column][slot]
+struct NhScratch { float gx[16 * 16]; precision_t ft[2 * 40 * 16]; int g[16], gt[16]; }; // per-tile rep backward, in the stage
+struct NhOwner { float G[160], gp[256]; unsigned char arg[64]; }; // run-summed pooled (+ token) and panel grads, first-max slots
+static_assert(sizeof(NhScratch) <= sizeof(NhStage), "scratch lives in the stage");
+
+// backward of tile t of the current owner (rows b .. e): MLP backward (valid tiles), rep grads, table scatters and rep
+// weight grads; stages the tile's MLP terms and returns true when the tile has a valid slot
+__device__ bool nh_tile_bwd(const NhArgs& a, int s, int t, int b, int e, const NhOwner& O, const NhInvMeta& mt,
+        const float* gp, const NhW& W, NhStage& st, float racc[5][4], float rb[4]) {
+    int lane = threadIdx.x % 32, r = lane / 4, c = 2 * (lane % 4);
+    const unsigned char* ob = a.obs + (int64_t)b * NH_OBS_SIZE;
+    NhSlots d;
+    unsigned X[1][4];
+    NhScratch& sc = *(NhScratch*)&st;
+    const precision_t* keys = s == 0 ? a.inv_keys + (int64_t)b * NH_INV * 16 : s == 3 ? a.spell_keys + (int64_t)b * 128 : NULL;
+    float kg[2][4] = {}; // run-summed key grads (inventory, spells)
+    const precision_t* kgr = s == 0 ? a.inv_kgrad : s == 3 ? a.spell_kgrad : NULL;
+    if (kgr) for (int row = b; row < e; row++) { // a row's loads all in flight together; rows the decoder flagged zero skipped
+        if (a.keyflag && !(a.keyflag[row] & (s == 0 ? 1 : 2))) continue;
+        #pragma unroll
+        for (int hh = 0; hh < 2; hh++) {
+            int k0 = 16 * t + r + 8 * hh, ld = s == 0 ? NH_INV * 16 : 128;
+            if (k0 >= (s == 0 ? NH_INV : 8)) continue;
+            #pragma unroll
+            for (int q = 0; q < 4; q += 2) { unsigned u = nh_ld2(kgr, ld, row, k0 * 16 + c + 4 * q); kg[hh][q] += nh_lo(u); kg[hh][q + 1] += nh_hi(u); }
+        }
+    }
+    if (s == 0) { // an inventory tile without items carries only key grads: nothing to do when they are zero
+        bool live = false;
+        for (int hh = 0; hh < 2; hh++) {
+            int k0 = 16 * t + r + 8 * hh;
+            live |= k0 < NH_INV && nh_u16(ob + NH_INV_OFF + 2 * k0) < NH_PAD_GLYPH;
+            for (int q = 0; q < 4; q++) live |= kg[hh][q] != 0.0f;
+        }
+        if (!__any_sync(0xffffffffu, live)) return false;
+    }
+    nh_tile_x(ob, s, t, a.T, a.e_eff, a.w, a.haz, keys, X[0], d, NULL, sc.ft);
+    bool any = __any_sync(0xffffffffu, d.v[0] || d.v[1]);
+    float dx[2][4] = {}; unsigned dv[4][4], h[4][4], dh[4][4];
+    if (any) {
+        NhWv m = nh_wv(W);
+        nh_fwd1(m, X[0], h);
+        #pragma unroll
+        for (int kt = 0; kt < 4; kt++) { // dv = relu'(v) (eps g_sum + [first max] g_max), tiles 2 kt, 2 kt + 1
+            float v[2][4];
+            #pragma unroll
+            for (int u = 0; u < 2; u++) {
+                nh_fwd2(m, h, 2 * kt + u, v[u]);
+                int col = 16 * kt + 8 * u + c;
+                float2 gs = *(const float2*)&O.G[col], gm = *(const float2*)&O.G[64 + col];
+                unsigned ar = *(const unsigned short*)&O.arg[col];
+                for (int i = 0; i < 4; i++) {
+                    int hh = i / 2, slot = 16 * t + r + 8 * hh;
+                    float g = 0.0f;
+                    if (d.v[hh] && v[u][i] > 0.0f) g = nh_eps(s) * (i % 2 ? gs.y : gs.x) + ((ar >> 8 * (i % 2) & 255) == slot ? (i % 2 ? gm.y : gm.x) : 0.0f);
+                    v[u][i] = nh_r(g);
+                }
+            }
+            nh_to_a<1>(&dv[kt], v);
+        }
+        #pragma unroll
+        for (int kt = 0; kt < 4; kt++) { // dh = relu'(h) r(dv W2), tiles 2 kt, 2 kt + 1
+            float g[2][4] = {};
+            #pragma unroll
+            for (int u = 0; u < 2; u++) {
+                for (int k2 = 0; k2 < 4; k2++) { unsigned b0, b1; nh_ldb_t(b0, b1, W.w2, nhe::L2, 16 * k2, 16 * kt + 8 * u); nh_mma(g[u], dv[k2], b0, b1); }
+                for (int i = 0; i < 4; i++) g[u][i] = nh_a_at(h[kt], i / 2, 2 * u + i % 2) > 0.0f ? nh_r(g[u][i]) : 0.0f;
+            }
+            nh_to_a<1>(&dh[kt], g);
+        }
+        float t2[2][4] = {};
+        for (int nt = 0; nt < 2; nt++) for (int k2 = 0; k2 < 4; k2++) { unsigned b0, b1; nh_ldb_t(b0, b1, W.w1, nhe::L1, 16 * k2, 8 * nt); nh_mma(t2[nt], dh[k2], b0, b1); }
+        for (int q = 0; q < 4; q++) { dx[0][q] = t2[q >> 1][q & 1]; dx[1][q] = t2[q >> 1][2 + (q & 1)]; }
+    }
+    // slot grads: MLP + keys / panel (inventory), token-0 / underfoot (tokens), CAST pointer (spells); then the rep relu
+    unsigned nz = 0; // slots with a nonzero grad
+    float gx[2][4];
+    for (int hh = 0; hh < 2; hh++) {
+        int k0 = 16 * t + r + 8 * hh;
+        float g[4];
+        for (int q = 0; q < 4; q++) g[q] = 0.0f;
+        if (s == 0 && k0 < NH_INV) {
+            for (int q = 0; q < 4; q++) g[q] = dx[hh][q] + kg[hh][q];
+            int acc = d.v[hh] ? nh_inv_acc(mt, k0) : -1;
+            for (int q = 0; q < 4; q++) {
+                int k = c + (q & 1) + 8 * (q >> 1);
+                if (mt.wield >> k0 & 1) g[q] += gp[k];
+                if (mt.quiver >> k0 & 1) g[q] += gp[40 + k];
+                if (mt.worn >> k0 & 1) g[q] += gp[80 + k] / (float)__popcll(mt.worn);
+                if (acc >= 0) g[q] += gp[96 + 40 * acc + k];
+            }
+        } else if (s > 0 && s < 3 && d.v[hh]) {
+            for (int q = 0; q < 4; q++) {
+                int k = c + (q & 1) + 8 * (q >> 1);
+                g[q] = dx[hh][q];
+                if (k0 == 0) g[q] += O.G[128 + k];
+                if (s == 2 && d.uf[hh]) g[q] += O.G[144 + k];
+            }
+        } else if (s == 3 && hh == 0) {
+            for (int q = 0; q < 4; q++) g[q] = dx[hh][q] + kg[hh][q];
+        }
+        int sl = r + 8 * hh;
+        bool z = true;
+        for (int q = 0; q < 4; q++) { g[q] = nh_a_at(X[0], hh, q) > 0.0f ? g[q] : 0.0f; z &= g[q] == 0.0f; sc.gx[sl * 16 + c + (q & 1) + 8 * (q >> 1)] = g[q]; gx[hh][q] = g[q]; }
+        unsigned m = __ballot_sync(0xffffffffu, !z);
+        for (int q = 0; q < 8; q++) if (m >> 4 * q & 15) nz |= 1u << (q + 8 * hh);
+        if (lane % 4 == 0) { sc.g[sl] = d.v[hh] ? d.g[hh] : -1; sc.gt[sl] = s == 0 && k0 < NH_INV ? d.gt[hh] : -1; }
+    }
+    __syncwarp();
+    // table scatters (2^24 fixed point) and rep weight grads (registers, entries lane + 32 i of 16 x nr), nonzero slots only
+    int nr = nh_nr(s);
+    if (s < 3) {
+        float pad = 0.0f;
+        for (unsigned q = nz; q; q &= q - 1) {
+            int sl = __ffs(q) - 1;
+            if (lane >= 16) continue;
+            float g = sc.gx[sl * 16 + lane];
+            if (s > 0) nh_fx_add(&a.dT[((s == 1 ? nhe::T_MON : nhe::T_ITEM) + sc.g[sl]) * 16 + lane], g);
+            else {
+                if (sc.gt[sl] != NH_PAD_GLYPH) nh_fx_add(&a.dT[(nhe::T_TRUE + sc.gt[sl]) * 16 + lane], g);
+                if (sc.g[sl] >= 0) nh_fx_add(&a.dT[(nhe::T_INV + sc.g[sl]) * 16 + lane], g); else pad += g;
+            }
+        }
+        if (s == 0 && lane < 16) nh_fx_add(&a.dT[(nhe::T_INV + NH_PAD_GLYPH) * 16 + lane], pad);
+    } else for (unsigned q = nz; q; q &= q - 1) { // embedding grad of the book glyph
+        int sl = __ffs(q) - 1;
+        if (sc.g[sl] < 0) continue;
+        float g = 0.0f;
+        for (int kk = 0; kk < 16; kk++) g += sc.gx[sl * 16 + kk] * to_float(a.w.spk_w.data[kk * NH_SPIN + lane]);
+        nh_fx_add(&a.dE[sc.g[sl] * NH_EMBED_DIM + lane], g);
+    }
+    if (nz) { // rep weight grads on tensor cores: dWr += gx^T F, gx as bf16 high and low parts (spells' F too)
+        unsigned gh[4], gl[4], ah[4], al[4];
+        float lo[2][4];
+        for (int hh = 0; hh < 2; hh++) for (int q = 0; q < 4; q++) lo[hh][q] = gx[hh][q] - nh_r(gx[hh][q]);
+        nh_rows_a(ah, gx[0], gx[1]); nh_rows_a(al, lo[0], lo[1]);
+        const int order[4] = {0, 2, 1, 3};
+        for (int q = 0; q < 4; q++) { gh[q] = nh_trans(ah[order[q]]); gl[q] = nh_trans(al[order[q]]); }
+        const unsigned ONE = nh_pk(1.0f, 1.0f);
+        #pragma unroll
+        for (int nt = 0; nt < 5; nt++) {
+            if (8 * nt >= nr) break;
+            unsigned b0 = nh_ld2(sc.ft, 16, 8 * nt + r, c), b1 = nh_ld2(sc.ft, 16, 8 * nt + r, c + 8);
+            nh_mma(racc[nt], gh, b0, b1); nh_mma(racc[nt], gl, b0, b1);
+            if (s == 3) nh_mma(racc[nt], gh, nh_ld2(sc.ft + 640, 16, 8 * nt + r, c), nh_ld2(sc.ft + 640, 16, 8 * nt + r, c + 8));
+        }
+        nh_mma(rb, gh, ONE, ONE); nh_mma(rb, gl, ONE, ONE);
+    }
+    __syncwarp();
+    if (!any) return false;
+    for (int kt = 0; kt < 4; kt++) { nh_st_t(st.dv, 16 * kt, dv[kt]); nh_st_t(st.h, 16 * kt, h[kt]); nh_st_t(st.dh, 16 * kt, dh[kt]); } // the tile's MLP terms, transposed
+    nh_st_t(st.x, 0, X[0]);
+    return true;
+}
+
+// the run-summed grads of owner b (run b .. e - 1) and its first-max slots; threads i0, i0 + n, .. of the n sharing O
+// (warp-wide; inventory: G = the pooled grads, gp = the panel grads; tokens: G[128 ..] the token-0 and underfoot grads)
+__device__ void nh_owner_grads(const NhArgs& a, int s, int b, int e, NhOwner& O, float* gp) {
+    int lane = threadIdx.x % 32, off = nh_pool_off(s), np = s == 0 ? 192 : s == 1 ? 72 : s == 2 ? 80 : 64; // column pairs
+    float g[6][2] = {};
+    for (int row = b; row < e; row++) { // a row's loads all in flight together
+        const precision_t* gr = a.gc + (int64_t)row * NH_CONCAT;
+        #pragma unroll
+        for (int j = 0; j < 6; j++) {
+            int k = 2 * (lane + 32 * j);
+            if (k >= 2 * np) continue;
+            unsigned u = *(const unsigned*)(gr + (s == 0 && k >= 128 ? nhe::PASS + k - 128 : off + k));
+            g[j][0] += nh_lo(u); g[j][1] += nh_hi(u);
+        }
+    }
+    #pragma unroll
+    for (int j = 0; j < 6; j++) {
+        int k = 2 * (lane + 32 * j);
+        if (k >= 2 * np) continue;
+        float* d = s == 0 && k >= 128 ? gp + k - 128 : O.G + k;
+        d[0] = g[j][0]; d[1] = g[j][1];
+    }
+    if (s == 1) for (int k = 144 + lane; k < 160; k += 32) O.G[k] = 0.0f;
+    if (lane < 16) ((unsigned*)O.arg)[lane] = ((const unsigned*)(a.arg + ((int64_t)s * a.B + b) * 64))[lane];
+}
+// backward: block (set blockIdx.x % 4, GB per set) over a contiguous row range; its owners (from the run lengths) go
+// round-robin to the warps. Each round every warp stages its next tile with a valid slot, then warp w adds the staged
+// tiles to rows 16 w .. of dW1, dW2 and the biases. Per-block partials [w1 | b1 | w2 | b2 | wr | br]
+__global__ void __launch_bounds__(128) nh_set_bwd_kernel(NhArgs a) {
+    __shared__ __align__(16) NhStage st[nhe::NW];
+    __shared__ NhOwner own[nhe::NW];
+    __shared__ int list[128], nlist, staged[nhe::NW];
+    __shared__ NhW W;
+    int s = blockIdx.x % 4, blk = blockIdx.x / 4, warp = threadIdx.x / 32, lane = threadIdx.x % 32, r = lane / 4, c = 2 * (lane % 4);
+    nh_load_w(W, a.w, s);
+    int rows = (a.B + nh_gb(a.B) - 1) / nh_gb(a.B), lo = blk * rows, hi = min(a.B, lo + rows);
+    { // the owner rows of the range, in order (rows <= 128)
+        int b = lo + threadIdx.x, len = b < hi ? nh_runlen(a, s, b) : 0;
+        unsigned m = __ballot_sync(0xffffffffu, len > 0);
+        __shared__ int wcount[nhe::NW];
+        if (lane == 0) wcount[warp] = __popc(m);
+        __syncthreads();
+        int base = 0;
+        for (int w = 0; w < warp; w++) base += wcount[w];
+        if (len) list[base + __popc(m & ((1u << lane) - 1))] = b | len << 24;
+        if (threadIdx.x == 0) nlist = wcount[0] + wcount[1] + wcount[2] + wcount[3];
+        __syncthreads();
+    }
+    const unsigned ONE = nh_pk(1.0f, 1.0f);
+    int nt_s = s == 0 ? 4 : 1, t = nt_s, oi = warp - nhe::NW, ob = 0, oe = 0;
+    float gw2[8][4] = {}, gw1[2][4] = {}, gb2[4] = {}, gb1[4] = {}, racc[5][4] = {}, rb[4] = {};
+    NhInvMeta mt = {};
+    NhOwner& O = own[warp];
+    while (true) {
+        bool stg = false;
+        while (!stg) {
+            if (t == nt_s) { // the next owner of this warp: its run-summed grads and first-max slots
+                oi += nhe::NW;
+                if (oi >= nlist) break;
+                ob = list[oi] & 0xFFFFFF; oe = ob + (list[oi] >> 24); t = 0;
+                nh_owner_grads(a, s, ob, oe, O, O.gp);
+                if (s == 0) mt = nh_inv_meta(a.obs + (int64_t)ob * NH_OBS_SIZE);
+                __syncwarp();
+            }
+            stg = nh_tile_bwd(a, s, t, ob, oe, O, mt, O.gp, W, st[warp], racc, rb);
+            t++;
+        }
+        if (lane == 0) staged[warp] = stg;
+        bool more = __syncthreads_or(stg);
+        if (!more) break;
+        for (int j = 0; j < nhe::NW; j++) if (staged[j]) { // rows 16 warp .. of dW2, dW1, b2, b1 over the staged tiles
+            const NhStage& q = st[j];
+            unsigned A[4];
+            nh_lda(A, q.dv, 16, 16 * warp, 0);
+            for (int nt = 0; nt < 8; nt++) nh_mma(gw2[nt], A, nh_ld2(q.h, 16, 8 * nt + r, c), nh_ld2(q.h, 16, 8 * nt + r, c + 8));
+            nh_mma(gb2, A, ONE, ONE);
+            nh_lda(A, q.dh, 16, 16 * warp, 0);
+            for (int nt = 0; nt < 2; nt++) nh_mma(gw1[nt], A, nh_ld2(q.x, 16, 8 * nt + r, c), nh_ld2(q.x, 16, 8 * nt + r, c + 8));
+            nh_mma(gb1, A, ONE, ONE);
+        }
+        __syncthreads();
+    }
+    float* pp = a.part[s] + (int64_t)blk * nh_np(s);
+    for (int hh = 0; hh < 2; hh++) {
+        int row = 16 * warp + r + 8 * hh;
+        for (int nt = 0; nt < 8; nt++) for (int u = 0; u < 2; u++) pp[1088 + row * 64 + 8 * nt + c + u] = gw2[nt][2 * hh + u];
+        for (int nt = 0; nt < 2; nt++) for (int u = 0; u < 2; u++) pp[row * 16 + 8 * nt + c + u] = gw1[nt][2 * hh + u];
+        if (lane % 4 == 0) { pp[5184 + row] = gb2[2 * hh]; pp[1024 + row] = gb1[2 * hh]; }
+    }
+    // rep weight grads: the warps' registers summed in warp order
+    float* red = (float*)st;
+    int nr = nh_nr(s);
+    for (int nt = 0; nt < 5; nt++) for (int i = 0; i < 4; i++) {
+        int k = r + 8 * (i / 2), j = 8 * nt + c + i % 2;
+        if (j < nr) red[warp * 640 + k * nr + j] = racc[nt][i];
+    }
+    if (lane % 4 == 0) { red[warp * 640 + 16 * nr + r] = rb[0]; red[warp * 640 + 16 * nr + r + 8] = rb[2]; }
+    __syncthreads();
+    for (int i = threadIdx.x; i < 16 * nr + (s < 3 ? 16 : 0); i += blockDim.x) {
+        float v = 0.0f;
+        for (int w = 0; w < nhe::NW; w++) v += red[w * 640 + i];
+        pp[5248 + i] = v;
+    }
+}
+// ---- backward helpers ----
+
+// sums each set's G partials in block order and writes its grads: [w1 64x16 | b1 | w2 64x64 | b2 | wr 16 x nr | br 16]
+struct NhSetOut { precision_t *w1, *b1, *w2, *b2, *wr, *br; int ldr, colr, nr, np; const float* part; };
+struct NhSetOuts { NhSetOut s[4]; };
+__global__ void nh_set_reduce_kernel(NhSetOuts os, int gb) {
+    const NhSetOut& o = os.s[blockIdx.y];
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= o.np) return;
+    float t = 0.0f;
+    for (int g = 0; g < gb; g++) t += o.part[(int64_t)g * o.np + i];
+    precision_t v = from_float(t);
+    if (i < 1024) o.w1[i] = v;
+    else if ((i -= 1024) < 64) o.b1[i] = v;
+    else if ((i -= 64) < 4096) o.w2[i] = v;
+    else if ((i -= 4096) < 64) o.b2[i] = v;
+    else if ((i -= 64) < 16 * o.nr) o.wr[(i / o.nr) * o.ldr + o.colr + i % o.nr] = v;
+    else o.br[i - 16 * o.nr] = v;
+}
+// grads of the table weights: dW[k, d] = sum over rows of dT[r, k] e_eff[glyph(r), d]. Block per 32-row chunk of a
+// table, thread per (k, d), summed across chunks in fixed point (acc: 4 tables x 16 x 32)
+namespace nhe { constexpr int TCHUNK = 32; }
+__device__ __forceinline__ int nh_chunk(int c, int* lo, int* hi) { // chunk c -> table and its row range
+    const int b[5] = {nhe::T_INV, nhe::T_TRUE, nhe::T_MON, nhe::T_ITEM, nhe::T_ROWS};
+    for (int tb = 0; tb < 4; tb++) {
+        int n = (b[tb + 1] - b[tb] + nhe::TCHUNK - 1) / nhe::TCHUNK;
+        if (c < n) { *lo = b[tb] + c * nhe::TCHUNK; *hi = min(b[tb + 1], *lo + nhe::TCHUNK); return tb; }
+        c -= n;
+    }
+    return -1;
+}
+__global__ void __launch_bounds__(512) nh_table_wgrad_kernel(long* acc, NethackEncoderWeights w, const long* dT, const precision_t* e) {
+    int lo, hi, tb = nh_chunk(blockIdx.x, &lo, &hi), k = threadIdx.x / 32, d = threadIdx.x % 32;
+    float sum = 0.0f;
+    for (int r = lo; r < hi; r++) {
+        int ld; const precision_t* W; int gl = nh_table_glyph(r, w, &W, &ld);
+        if (gl >= 0) sum += nh_fx(dT[r * 16 + k]) * to_float(e[gl * NH_EMBED_DIM + d]);
+    }
+    nh_fx_add(&acc[tb * 512 + threadIdx.x], sum);
+}
+__global__ void nh_table_out_kernel(NethackEncoderWeights g, const long* acc) {
+    int tb = blockIdx.x, kd = threadIdx.x;
+    precision_t* out[4] = {g.inv1_w.data, g.invt_w.data, g.mr_w.data, g.ir_w.data};
+    out[tb][kd / 32 * (tb < 2 ? NH_EMBED_DIM : NH_LAB_IN) + kd % 32] = from_float(nh_fx(acc[tb * 512 + kd]));
+}
+// dL/d e_eff = embed_w grad: the four tables' dT W plus the spell keys' scatter
+__global__ void nh_embed_grad_kernel(precision_t* dE_out, NethackEncoderWeights w, const long* dT, const long* dE) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= NH_GLYPH_VOCAB * NH_EMBED_DIM) return;
+    int g = i / NH_EMBED_DIM, d = i % NH_EMBED_DIM;
+    int mon = g < 381 ? nhe::T_MON + g + 1 : -1;
+    int item = g >= NH_OBJ_LO && g < NH_OBJ_LO + 453 ? nhe::T_ITEM + g - NH_OBJ_LO + 1
+             : g >= NH_BODY_OFF && g < NH_BODY_OFF + 381 ? nhe::T_ITEM + 454 + g - NH_BODY_OFF : -1;
+    float v = nh_fx(dE[i]);
+    for (int k = 0; k < 16; k++) {
+        v += nh_fx(dT[(nhe::T_INV + g) * 16 + k]) * to_float(w.inv1_w.data[k * NH_EMBED_DIM + d]);
+        v += nh_fx(dT[(nhe::T_TRUE + g) * 16 + k]) * to_float(w.invt_w.data[k * NH_EMBED_DIM + d]);
+        if (mon >= 0) v += nh_fx(dT[mon * 16 + k]) * to_float(w.mr_w.data[k * NH_LAB_IN + d]);
+        if (item >= 0) v += nh_fx(dT[item * 16 + k]) * to_float(w.ir_w.data[k * NH_LAB_IN + d]);
+    }
+    dE_out[i] = from_float(v);
+}
+// e_eff = E + K[kind] + S[sub]: the kind and sub grads are row sums of the embedding grad over each class.
+// Kind rows are long (up to 3048 glyphs): block per (kind, d). Sub rows hold 14 glyphs: thread per (sub, d).
+__global__ void nh_kind_grad_kernel(precision_t* dK, const precision_t* dE) {
+    int r = blockIdx.x / NH_EMBED_DIM, d = blockIdx.x % NH_EMBED_DIM;
+    float acc = 0.0f;
+    for (int j = nh_kind_csr_off[r] + threadIdx.x; j < nh_kind_csr_off[r + 1]; j += blockDim.x) acc += to_float(dE[nh_kind_csr_glyph[j] * NH_EMBED_DIM + d]);
+    acc = nh_block_sum(acc);
+    if (threadIdx.x == 0) dK[r * NH_EMBED_DIM + d] = from_float(acc);
+}
+__global__ void nh_sub_grad_kernel(precision_t* dS, const precision_t* dE) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= NH_NSUB * NH_EMBED_DIM) return;
+    int r = i / NH_EMBED_DIM, d = i % NH_EMBED_DIM;
+    float acc = 0.0f;
+    for (int j = nh_sub_csr_off[r]; j < nh_sub_csr_off[r + 1]; j++) acc += to_float(dE[nh_sub_csr_glyph[j] * NH_EMBED_DIM + d]);
+    dS[i] = from_float(acc);
+}
+// dst = src where out > 0 else 0 (src row stride ld, may equal dst), with per-block column sums for the bias grad.
+// A thread owns 8 columns; a block of 256 threads covers 256 / (n / 8) rows per step over its share of the rows.
+__global__ void __launch_bounds__(256) nh_relu_bwd_kernel(precision_t* dst, const precision_t* src, int ld, const precision_t* out, float* part, int B, int n) {
+    __shared__ float s[256 * 8];
+    int t = threadIdx.x, tpr = n / 8, rpi = 256 / tpr, c = 8 * (t % tpr), rows = (B + gridDim.x - 1) / gridDim.x;
+    int r0 = blockIdx.x * rows, r1 = min(B, r0 + rows);
+    float acc[8] = {};
+    if (t < rpi * tpr) for (int r = r0 + t / tpr; r < r1; r += rpi) {
+        uint4 o = *(const uint4*)(out + (int64_t)r * n + c), d;
+        const unsigned* sp = (const unsigned*)(src + (int64_t)r * ld + c);
+        const precision_t* op = (const precision_t*)&o; precision_t* dp = (precision_t*)&d;
+        #pragma unroll
+        for (int k = 0; k < 4; k++) {
+            unsigned v = sp[k]; const precision_t* sv = (const precision_t*)&v;
+            #pragma unroll
+            for (int u = 0; u < 2; u++) {
+                float g = to_float(op[2 * k + u]) > 0.0f ? to_float(sv[u]) : 0.0f;
+                dp[2 * k + u] = from_float(g); acc[2 * k + u] += g;
+            }
+        }
+        *(uint4*)(dst + (int64_t)r * n + c) = d;
+    }
+    #pragma unroll
+    for (int k = 0; k < 8; k++) s[t * 8 + k] = acc[k];
+    __syncthreads();
+    if (t < tpr) for (int k = 0; k < 8; k++) {
+        float v = 0.0f;
+        for (int j = 0; j < rpi; j++) v += s[(j * tpr + t) * 8 + k];
+        part[(int64_t)blockIdx.x * n + c + k] = v;
+    }
+}
+__global__ void nh_colsum_kernel(precision_t* bgrad, const float* part, int n) {
+    int c = blockIdx.x * blockDim.x + threadIdx.x;
+    if (c >= n) return;
+    float t = 0.0f;
+    for (int k = 0; k < nhe::CHUNKS; k++) t += part[k * n + c];
+    bgrad[c] = from_float(t);
+}
+static void nh_relu_bwd(float* part, precision_t* dst, const precision_t* src, int ld, const precision_t* out, int n, Prec bgrad, int B, cudaStream_t stream) {
+    assert(n % 8 == 0 && n <= 2048 && ld % 2 == 0);
+    nh_relu_bwd_kernel<<<nhe::CHUNKS, 256, 0, stream>>>(dst, src, ld, out, part, B, n);
+    nh_colsum_kernel<<<grid_size(n), BLOCK_SIZE, 0, stream>>>(bgrad.data, part, n);
+}
+// local class table grad: dlocc[c, d] = sum over crop cells of class c of dx_local[b, 8p + d]. Block per 32 rows; thread
+// t owns d = t % 8 and cells t / 8 + 32 k; the block's 72 sums are added in fixed point (acc), then rounded once
+__global__ void __launch_bounds__(256) nh_locc_bwd_kernel(long* acc, const precision_t* dx, const unsigned char* classes, int B) {
+    __shared__ float s[256][9];
+    int t = threadIdx.x, d = t % NH_LOCC_DIM;
+    float sum[NH_LOCC_CLASSES] = {};
+    for (int b = blockIdx.x * 32; b < min(B, blockIdx.x * 32 + 32); b++) {
+        for (int p = t / NH_LOCC_DIM; p < NH_CGRID; p += 256 / NH_LOCC_DIM) {
+            float g = to_float(dx[(int64_t)b * NH_LOC_IN + p * NH_LOCC_DIM + d]);
+            int cls = classes[(int64_t)b * NH_CGRID + p];
+            #pragma unroll
+            for (int c = 0; c < NH_LOCC_CLASSES; c++) sum[c] += c == cls ? g : 0.0f;
+        }
+    }
+    for (int c = 0; c < NH_LOCC_CLASSES; c++) s[t][c] = sum[c];
+    __syncthreads();
+    if (t < NH_LOCC_CLASSES * NH_LOCC_DIM) {
+        int c = t / NH_LOCC_DIM, dd = t % NH_LOCC_DIM; float v = 0.0f;
+        for (int u = dd; u < 256; u += NH_LOCC_DIM) v += s[u][c];
+        nh_fx_add(&acc[t], v);
+    }
+}
+__global__ void nh_locc_out_kernel(precision_t* out, const long* acc) {
+    if (threadIdx.x < 72) out[threadIdx.x] = from_float(nh_fx(acc[threadIdx.x]));
+}
+// message grad as a GEMM: C[b, v] = trigram counts, G[b] = message grad / sqrt(count + 1); msg_w grad = C^T G
+__global__ void __launch_bounds__(256) nh_msg_bwd_kernel(precision_t* C, precision_t* G, const unsigned char* obs, const precision_t* gc, int B) {
+    __shared__ int ids[NH_MSG_LEN], cnt[NH_MSG_VOCAB];
+    int b = blockIdx.x;
+    for (int i = threadIdx.x; i < NH_MSG_VOCAB; i += blockDim.x) cnt[i] = 0;
+    int n = nh_msg_ids(obs + (int64_t)b * NH_OBS_SIZE, ids);
+    for (int i = threadIdx.x; i < n; i += blockDim.x) atomicAdd(&cnt[ids[i]], 1);
+    __syncthreads();
+    for (int i = threadIdx.x; i < NH_MSG_VOCAB; i += blockDim.x) C[(int64_t)b * NH_MSG_VOCAB + i] = from_float((float)cnt[i]);
+    for (int d = threadIdx.x; d < NH_MSG_HID; d += blockDim.x)
+        G[(int64_t)b * NH_MSG_HID + d] = from_float(to_float(gc[(int64_t)b * NH_CONCAT + NH_MSG_CONCAT_OFF + d]) * rsqrtf((float)n + 1.0f));
+}
+// identity table grads: block per (table, row, d), summing the rows that picked it
+__global__ void nh_ide_bwd_kernel(NethackEncoderWeights g, const int* idx, const precision_t* gc, int B) {
+    const int rows[4] = {13, 5, 2, 3}, width[4] = {NH_IDE_ROLE, NH_IDE_RACE, NH_IDE_GEND, NH_IDE_ALGN};
+    precision_t* out[4] = {g.ide_role_w.data, g.ide_race_w.data, g.ide_gend_w.data, g.ide_algn_w.data};
+    int i = blockIdx.x, tb = 0, col = NH_IDE_CONCAT_OFF;
+    while (i >= rows[tb] * width[tb]) { i -= rows[tb] * width[tb]; col += width[tb]; tb++; }
+    int j = i / width[tb], d = i % width[tb];
+    float acc = 0.0f;
+    for (int b = threadIdx.x; b < B; b += blockDim.x) if (idx[b * 4 + tb] == j) acc += to_float(gc[(int64_t)b * NH_CONCAT + col + d]);
+    acc = nh_block_sum(acc);
+    if (threadIdx.x == 0) out[tb][i] = from_float(acc);
+}
+
+// ---- encoder interface ----
+
+// Side streams per thread, made by the trainer before capture: the entity sets run on the first beside the dense
+// branches, and in the backward the second takes the terrain, blstats, message and identity grads. Without them
+// (a bench capture) everything runs on the main stream.
+struct NhFork { cudaStream_t side[2]; cudaEvent_t fork, join[2]; };
+static thread_local NhFork nh_fk = {};
+void nethack_streams_init() {
+    if (nh_fk.side[0]) return;
+    for (int i = 0; i < 2; i++) {
+        assert(cudaStreamCreateWithFlags(&nh_fk.side[i], cudaStreamNonBlocking) == cudaSuccess);
+        assert(cudaEventCreateWithFlags(&nh_fk.join[i], cudaEventDisableTiming) == cudaSuccess);
+    }
+    cublas_init_stream(nh_fk.side[1]); // the dense backward GEMMs
+    assert(cudaEventCreateWithFlags(&nh_fk.fork, cudaEventDisableTiming) == cudaSuccess);
+}
+// side stream i starts after the main stream's work so far
+static cudaStream_t nh_fork(cudaStream_t main, int i) {
+    if (!nh_fk.side[0]) return main;
+    assert(cudaEventRecord(nh_fk.fork, main) == cudaSuccess && cudaStreamWaitEvent(nh_fk.side[i], nh_fk.fork, 0) == cudaSuccess);
+    return nh_fk.side[i];
+}
+static void nh_join(cudaStream_t side, int i, cudaStream_t main) {
+    if (side == main) return;
+    assert(cudaEventRecord(nh_fk.join[i], side) == cudaSuccess && cudaStreamWaitEvent(main, nh_fk.join[i], 0) == cudaSuccess);
+}
+
+// grid cap for the rollout's elementwise kernels (PUF_NARROW_BLOCKS), never in training
+static inline int nh_narrow_grid(int blocks, bool training) {
+    static thread_local int cap = -1;
+    if (cap < 0) cap = getenv("PUF_NARROW_BLOCKS") ? atoi(getenv("PUF_NARROW_BLOCKS")) : 0;
+    return !training && cap > 0 && blocks > cap ? cap : blocks;
+}
+
+static NhArgs nh_args(NethackEncoderWeights* ew, NethackEncoderActivations* a, const unsigned char* obs, int B) {
+    NhArgs sa = {obs, a->T.data, a->e_eff.data, *ew, nh_haz_lut_dev, B, a->training};
+    sa.concat = a->concat.data; sa.inv_keys = a->inv_out.data; sa.spell_keys = a->spk_keys.data;
+    sa.gc = a->gc.data; sa.inv_kgrad = nh_ptr_keygrad ? nh_ptr_keygrad->data : NULL; sa.spell_kgrad = nh_ptr_spkeygrad ? nh_ptr_spkeygrad->data : NULL;
+    sa.keyflag = nh_ptr_keyflag ? (const unsigned char*)nh_ptr_keyflag->data : NULL;
+    sa.dT = a->dT.data; sa.dE = a->dE.data;
+    sa.same = a->training ? (unsigned char*)a->same.data : NULL; sa.arg = a->training ? (unsigned char*)a->arg.data : NULL;
+    for (int k = 0; k < 4; k++) sa.part[k] = a->part[k].data;
+    return sa;
+}
+
+static Prec nh_forward(void* w, void* acts, Prec input, cudaStream_t stream) {
     NethackEncoderWeights* ew = (NethackEncoderWeights*)w;
-    NethackEncoderActivations* a = (NethackEncoderActivations*)activations;
-    a->training = false;
-    a->glyph_idx = {.shape = {B, NH_MGRID}};
-    a->crop_glyph = {.shape = {B, NH_CGRID}};
-    a->e_eff = {.shape = {NH_GLYPH_VOCAB, NH_EMBED_DIM}};
-    a->x_local = {.shape = {B, NH_LOC_IN}};
-    a->terr_tf = {.shape = {B, NH_TERRF}};
-    a->terr_h = {.shape = {B, NH_TERR_H1}};
-    a->inv_idx = {.shape = {B, NH_INV}};
-    a->invt_idx = {.shape = {B, NH_INV}};
-    a->spell_idx = {.shape = {B, 8}};
-    a->inv_sfeat = {.shape = {B, NH_INV * NH_SFEAT}};
-    a->inv_T = {.shape = {NH_ITBL, NH_INV_HID}};
-    a->invt_T = {.shape = {NH_ITBL, NH_INV_HID}};
-    a->inv_out = {.shape = {B, NH_INV_FLAT}};
-    a->loc_out = {.shape = {B, NH_LOC_HID}};
-    a->loc_h1 = {.shape = {B, NH_LOC_H1}};
-    a->mh1 = {.shape = {B, NH_INV * NH_MV}};
-    a->mvv = {.shape = {B, NH_INV * NH_MV}}; a->mvmax = {.shape = {B, NH_MV}};
-    a->mrp = {.shape = {B, NH_LABK * NH_INV_HID}};
-    a->mh1m = {.shape = {B, NH_LABK * NH_MV}};
-    a->mvm = {.shape = {B, NH_LABK * NH_MV}}; a->mvmaxm = {.shape = {B, NH_MV}};
-    a->irp = {.shape = {B, NH_LABK * NH_INV_HID}};
-    a->mh1i = {.shape = {B, NH_LABK * NH_MV}};
-    a->mvi = {.shape = {B, NH_LABK * NH_MV}}; a->mvmaxi = {.shape = {B, NH_MV}};
-    a->glb_out = {.shape = {B, NH_GLB_HID}};
-    a->bl_feats = {.shape = {B, NH_BL_FEAT}};
-    a->bl_out = {.shape = {B, NH_BL_HID}};
-    a->msg_ids = {.shape = {B, NH_MSG_LEN}};
-    a->msg_out = {.shape = {B, NH_MSG_HID}};
-    a->spk_in = {.shape = {B, NH_SPELL_SLOTS * NH_SPIN}};
-    a->spk_keys = {.shape = {B, NH_SPELL_SLOTS * NH_SPKEY}};
-    a->sph1 = {.shape = {B, NH_SPELL_SLOTS * NH_SPM}};
-    a->spv = {.shape = {B, NH_SPELL_SLOTS * NH_SPM}};
-    a->spvmax = {.shape = {B, NH_SPM}};
+    NethackEncoderActivations* a = (NethackEncoderActivations*)acts;
+    int B = input.shape[0];
+    const unsigned char* obs = (const unsigned char*)input.data;
+    nh_fused_br_active = (nh_fused_br_mode & (a->training ? 2 : 1)) != 0;
+    // entity sets on the side stream: weight tables, then one warp per owner row and set
+    cudaStream_t side = nh_fork(stream, 0);
+    if (a->training || !nh_tables_external) nh_tables(ew, a, side);
+    NhArgs sa = nh_args(ew, a, obs, B);
+    // per-row features (and the training runs) on the main stream, then the sets beside the dense branches
+    nh_rows_kernel<<<B, 256, 0, stream>>>(obs, *ew, nh_locc_lut_dev, nh_terrc_lut_dev, nh_secband_lut_dev,
+        a->x_local.data, a->terr_tf.data, a->bl_feats.data, a->concat.data, a->ide_idx.data, a->training ? (unsigned char*)a->cls.data : NULL);
+    if (a->training) nh_set_fwd_kernel<false><<<4 * (B < nhe::FB ? B : nhe::FB), 128, 0, side>>>(sa);
+    else nh_set_fwd_kernel<true><<<4 * (B < nhe::FB ? B : nhe::FB), 128, 0, side>>>(sa);
+    NH_MM_BR(&a->x_local, &ew->loc_w, &a->loc_h1, ew->loc_b);
+    NH_MM_BR(&a->loc_h1, &ew->loc2_w, &a->loc_out, ew->loc2_b);
+    NH_MM_BR(&a->terr_tf, &ew->terr1_w, &a->terr_h, ew->terr1_b);
+    NH_MM_BR(&a->terr_h, &ew->terr2_w, &a->glb_out, ew->terr2_b);
+    NH_MM_BR(&a->bl_feats, &ew->bl_w, &a->bl_out, ew->bl_b);
+    nh_concat_kernel<<<grid_size(B * nhe::BLF), BLOCK_SIZE, 0, stream>>>(a->concat.data, a->loc_out.data, a->glb_out.data, a->bl_out.data, B);
+    nh_join(side, 0, stream);
+    NH_MM_BR(&a->concat, &ew->proj_w, &a->out, ew->proj_b);
+    a->obs = obs;
+    return a->out;
+}
+
+static void nh_backward(void* w, void* acts, Prec grad, cudaStream_t stream) {
+    NethackEncoderWeights* ew = (NethackEncoderWeights*)w;
+    NethackEncoderActivations* a = (NethackEncoderActivations*)acts;
+    NethackEncoderWeights& g = a->g;
+    int B = grad.shape[0], H = ew->hidden;
+    const unsigned char* obs = a->obs;
+    // projection
+    nh_relu_bwd(a->colpart.data, grad.data, grad.data, H, a->out.data, H, g.proj_b, B, stream);
+    puf_mm_tn(&grad, &a->concat, &g.proj_w, stream);
+    puf_mm_nn(&grad, &ew->proj_w, &a->gc, stream);
+    // entity sets and the embedding tables on the side stream
+    cudaStream_t side = nh_fork(stream, 0);
+    NhArgs sa = nh_args(ew, a, obs, B);
+    cudaMemsetAsync(a->dT.data, 0, numel(a->dT.shape) * sizeof(long), side);
+    cudaMemsetAsync(a->dE.data, 0, numel(a->dE.shape) * sizeof(long), side);
+    cudaMemsetAsync(a->dW_tab.data, 0, numel(a->dW_tab.shape) * sizeof(long), side);
+    cudaMemsetAsync(g.mr_w.data, 0, numel(g.mr_w.shape) * sizeof(precision_t), side);
+    cudaMemsetAsync(g.ir_w.data, 0, numel(g.ir_w.shape) * sizeof(precision_t), side);
+    assert((B + nh_gb(B) - 1) / nh_gb(B) <= 128);
+    nh_set_bwd_kernel<<<4 * nh_gb(B), nhe::NW * 32, 0, side>>>(sa);
+    NhSetOuts out = {{
+        {g.mv1_w.data, g.mv1_b.data, g.mv2_w.data, g.mv2_b.data, g.inv1s_w.data, g.inv1_b.data, NH_SFEAT, 0, NH_SFEAT, nh_np(0), a->part[0].data},
+        {g.mm1_w.data, g.mm1_b.data, g.mm2_w.data, g.mm2_b.data, g.mr_w.data, g.mr_b.data, NH_LAB_IN, 32, 14, nh_np(1), a->part[1].data},
+        {g.im1_w.data, g.im1_b.data, g.im2_w.data, g.im2_b.data, g.ir_w.data, g.ir_b.data, NH_LAB_IN, 32, 14, nh_np(2), a->part[2].data},
+        {g.spm1_w.data, g.spm1_b.data, g.spm2_w.data, g.spm2_b.data, g.spk_w.data, NULL, NH_SPIN, 0, NH_SPIN, nh_np(3), a->part[3].data}}};
+    nh_set_reduce_kernel<<<dim3(grid_size(nh_np(3)), 4), BLOCK_SIZE, 0, side>>>(out, nh_gb(B));
+    int nchunk = 2 * ((NH_GLYPH_VOCAB + nhe::TCHUNK - 1) / nhe::TCHUNK) + (nhe::NMON + nhe::TCHUNK - 1) / nhe::TCHUNK + (nhe::NITEM + nhe::TCHUNK - 1) / nhe::TCHUNK;
+    nh_table_wgrad_kernel<<<nchunk, 512, 0, side>>>(a->dW_tab.data, *ew, a->dT.data, a->e_eff.data);
+    nh_table_out_kernel<<<4, 512, 0, side>>>(g, a->dW_tab.data);
+    nh_embed_grad_kernel<<<grid_size(NH_GLYPH_VOCAB * NH_EMBED_DIM), BLOCK_SIZE, 0, side>>>(g.embed_w.data, *ew, a->dT.data, a->dE.data);
+    nh_kind_grad_kernel<<<NH_NKIND * NH_EMBED_DIM, 256, 0, side>>>(g.ekind_w.data, g.embed_w.data);
+    nh_sub_grad_kernel<<<grid_size(NH_NSUB * NH_EMBED_DIM), BLOCK_SIZE, 0, side>>>(g.esub_w.data, g.embed_w.data);
+    // terrain and blstats MLPs (their inputs are fixed features), the message and identity tables: the second side stream
+    cudaStream_t s2 = nh_fork(stream, 1);
+    float* p2 = a->colpart.data + nhe::CHUNKS * (H > 256 ? H : 256);
+    nh_relu_bwd(p2, a->g_glb.data, a->gc.data + nhe::GLB, NH_CONCAT, a->glb_out.data, NH_GLB_HID, g.terr2_b, B, s2);
+    puf_mm_tn(&a->g_glb, &a->terr_h, &g.terr2_w, s2);
+    puf_mm_nn(&a->g_glb, &ew->terr2_w, &a->g_terr1, s2);
+    nh_relu_bwd(p2, a->g_terr1.data, a->g_terr1.data, NH_TERR_H1, a->terr_h.data, NH_TERR_H1, g.terr1_b, B, s2);
+    puf_mm_tn(&a->g_terr1, &a->terr_tf, &g.terr1_w, s2);
+    nh_relu_bwd(p2, a->g_bl.data, a->gc.data + nhe::BLO, NH_CONCAT, a->bl_out.data, NH_BL_HID, g.bl_b, B, s2);
+    puf_mm_tn(&a->g_bl, &a->bl_feats, &g.bl_w, s2);
+    nh_msg_bwd_kernel<<<B, 256, 0, s2>>>(a->msg_C.data, a->msg_G.data, obs, a->gc.data, B);
+    puf_mm_tn(&a->msg_C, &a->msg_G, &g.msg_w, s2);
+    nh_ide_bwd_kernel<<<13 * NH_IDE_ROLE + 5 * NH_IDE_RACE + 2 * NH_IDE_GEND + 3 * NH_IDE_ALGN, 256, 0, s2>>>(g, a->ide_idx.data, a->gc.data, B);
+    // the local crop on the main stream: two layers, then the class table
+    nh_relu_bwd(a->colpart.data, a->g_loc.data, a->gc.data + nhe::LOC, NH_CONCAT, a->loc_out.data, NH_LOC_HID, g.loc2_b, B, stream);
+    puf_mm_tn(&a->g_loc, &a->loc_h1, &g.loc2_w, stream);
+    puf_mm_nn(&a->g_loc, &ew->loc2_w, &a->g_loc1, stream);
+    nh_relu_bwd(a->colpart.data, a->g_loc1.data, a->g_loc1.data, NH_LOC_H1, a->loc_h1.data, NH_LOC_H1, g.loc_b, B, stream);
+    puf_mm_tn(&a->g_loc1, &a->x_local, &g.loc_w, stream);
+    puf_mm_nn(&a->g_loc1, &ew->loc_w, &a->dx_local, stream);
+    cudaMemsetAsync(a->dlocc.data, 0, 72 * sizeof(long), stream);
+    nh_locc_bwd_kernel<<<(B + 31) / 32, 256, 0, stream>>>(a->dlocc.data, a->dx_local.data, (unsigned char*)a->cls.data, B);
+    nh_locc_out_kernel<<<1, 128, 0, stream>>>(g.locc_w.data, a->dlocc.data);
+    nh_join(side, 0, stream);
+    nh_join(s2, 1, stream);
+}
+
+// activations used by both phases
+static void nh_reg_common(NethackEncoderWeights* ew, NethackEncoderActivations* a, Allocator* al, int B) {
+    a->concat = {.shape = {B, NH_CONCAT}}; a->out = {.shape = {B, ew->hidden}};
+    a->inv_out = {.shape = {B, NH_INV * 16}}; a->spk_keys = {.shape = {B, 8 * 16}};
+    a->e_eff = {.shape = {NH_GLYPH_VOCAB, NH_EMBED_DIM}}; a->T = {.shape = {nhe::T_ROWS + 1, 16}}; // + the empty inventory slot
+    a->x_local = {.shape = {B, NH_LOC_IN}}; a->loc_h1 = {.shape = {B, NH_LOC_H1}}; a->loc_out = {.shape = {B, NH_LOC_HID}};
+    a->terr_tf = {.shape = {B, NH_TERRF}}; a->terr_h = {.shape = {B, NH_TERR_H1}}; a->glb_out = {.shape = {B, NH_GLB_HID}};
+    a->bl_feats = {.shape = {B, NH_BL_FEAT}}; a->bl_out = {.shape = {B, NH_BL_HID}};
     a->ide_idx = {.shape = {B, 4}};
-    a->lm_tok = {.shape = {B, NH_LABK * NH_LAB_IN}};
-    a->lm_gid = {.shape = {B, NH_LABK}};
-    a->li_tok = {.shape = {B, NH_LABK * NH_LAB_IN}};
-    a->li_gid = {.shape = {B, NH_LABK}};
-    a->concat = {.shape = {B, NH_CONCAT}};
-    a->out = {.shape = {B, ew->hidden}};
-    alloc_register(alloc,&a->glyph_idx); alloc_register(alloc,&a->crop_glyph);
-    alloc_register(alloc,&a->e_eff);
-    alloc_register(alloc,&a->x_local);
-    alloc_register(alloc,&a->terr_tf);   alloc_register(alloc,&a->terr_h);
-    alloc_register(alloc,&a->inv_idx);   alloc_register(alloc,&a->invt_idx);
-    alloc_register(alloc,&a->spell_idx);
-    alloc_register(alloc,&a->ide_idx);
-    alloc_register(alloc,&a->inv_sfeat);
-    alloc_register(alloc,&a->inv_T);     alloc_register(alloc,&a->invt_T);
-    alloc_register(alloc,&a->inv_out);
-    alloc_register(alloc,&a->loc_out);   alloc_register(alloc,&a->glb_out);
-    alloc_register(alloc,&a->loc_h1);
-    alloc_register(alloc,&a->mh1); alloc_register(alloc,&a->mvv); alloc_register(alloc,&a->mvmax);
-    alloc_register(alloc,&a->mrp); alloc_register(alloc,&a->mh1m);
-    alloc_register(alloc,&a->mvm); alloc_register(alloc,&a->mvmaxm);
-    alloc_register(alloc,&a->irp); alloc_register(alloc,&a->mh1i);
-    alloc_register(alloc,&a->mvi); alloc_register(alloc,&a->mvmaxi);
-    alloc_register(alloc,&a->bl_feats);  alloc_register(alloc,&a->bl_out);
-    alloc_register(alloc,&a->msg_ids);   alloc_register(alloc,&a->msg_out);
-    alloc_register(alloc,&a->spk_in);    alloc_register(alloc,&a->spk_keys);
-    alloc_register(alloc,&a->sph1);
-    alloc_register(alloc,&a->spv);
-    alloc_register(alloc,&a->spvmax);
-    alloc_register(alloc,&a->lm_tok);
-    alloc_register(alloc,&a->lm_gid);
-    alloc_register(alloc,&a->li_tok);
-    alloc_register(alloc,&a->li_gid);
-    alloc_register(alloc,&a->concat);    alloc_register(alloc,&a->out);
+    Prec* p[] = {&a->concat, &a->out, &a->inv_out, &a->spk_keys, &a->e_eff, &a->x_local, &a->loc_h1, &a->loc_out,
+                 &a->terr_tf, &a->terr_h, &a->glb_out, &a->bl_feats, &a->bl_out};
+    for (Prec* t : p) alloc_register(al, t);
+    alloc_register(al, &a->T);
+    alloc_register(al, &a->ide_idx);
+}
+static void nh_reg_train(void* w, void* acts, Allocator* al, Allocator* grads, int B) {
+    NethackEncoderWeights* ew = (NethackEncoderWeights*)w;
+    NethackEncoderActivations* a = (NethackEncoderActivations*)acts;
+    *a = {}; a->training = true;
+    nh_reg_common(ew, a, al, B);
+    a->gc = {.shape = {B, NH_CONCAT}};
+    a->g_loc = {.shape = {B, NH_LOC_HID}}; a->g_loc1 = {.shape = {B, NH_LOC_H1}}; a->dx_local = {.shape = {B, NH_LOC_IN}};
+    a->g_glb = {.shape = {B, NH_GLB_HID}}; a->g_terr1 = {.shape = {B, NH_TERR_H1}}; a->g_bl = {.shape = {B, NH_BL_HID}};
+    a->msg_C = {.shape = {B, NH_MSG_VOCAB}}; a->msg_G = {.shape = {B, NH_MSG_HID}};
+    a->colpart = {.shape = {2 * nhe::CHUNKS, ew->hidden > 256 ? ew->hidden : 256}}; // one per stream
+    a->dT = {.shape = {nhe::T_ROWS, 16}}; a->dE = {.shape = {NH_GLYPH_VOCAB, NH_EMBED_DIM}}; a->dW_tab = {.shape = {4, 512}};
+    a->dlocc = {.shape = {72}}; a->cls = {.shape = {(B * NH_CGRID + 3) / 4}};
+    alloc_register(al, &a->dlocc); alloc_register(al, &a->cls);
+    Prec* p[] = {&a->gc, &a->g_loc, &a->g_loc1, &a->dx_local, &a->g_glb, &a->g_terr1, &a->g_bl, &a->msg_C, &a->msg_G};
+    for (Prec* t : p) alloc_register(al, t);
+    alloc_register(al, &a->colpart);
+    a->same = {.shape = {B}}; a->arg = {.shape = {B, 64}}; // bytes: one per row and set; 64 per row and set
+    alloc_register(al, &a->same); alloc_register(al, &a->arg);
+    for (int k = 0; k < 4; k++) { a->part[k] = {.shape = {nhe::GB, nh_np(k)}}; alloc_register(al, &a->part[k]); }
+    alloc_register(al, &a->dT); alloc_register(al, &a->dE); alloc_register(al, &a->dW_tab);
+    Prec* pw = (Prec*)ew, *pg = (Prec*)&a->g; // the 46 grads mirror the 46 parameters
+    for (int i = 0; i < 46; i++) { memcpy(pg[i].shape, pw[i].shape, sizeof(pw[i].shape)); alloc_register(grads, &pg[i]); }
+    a->g.obs_size = ew->obs_size; a->g.hidden = ew->hidden;
     nh_enc_last = a;
 }
-
-static void* nethack_encoder_create_weights(void* self) {
-    Encoder* e = (Encoder*)self;
-    return nethack_encoder_create(e->in_dim, e->out_dim);
+static void nh_reg_rollout(void* w, void* acts, Allocator* al, int B) {
+    NethackEncoderActivations* a = (NethackEncoderActivations*)acts;
+    *a = {};
+    nh_reg_common((NethackEncoderWeights*)w, a, al, B);
+    nh_enc_last = a;
 }
-
 static void create_nethack_encoder(Encoder* enc) {
+    // the set kernels hold weights and tiles in shared memory: carve it out in full
+    assert(cudaFuncSetAttribute(nh_set_fwd_kernel<false>, cudaFuncAttributePreferredSharedMemoryCarveout, cudaSharedmemCarveoutMaxShared) == cudaSuccess);
+    assert(cudaFuncSetAttribute(nh_set_fwd_kernel<true>, cudaFuncAttributePreferredSharedMemoryCarveout, cudaSharedmemCarveoutMaxShared) == cudaSuccess);
+    assert(cudaFuncSetAttribute(nh_set_bwd_kernel, cudaFuncAttributePreferredSharedMemoryCarveout, cudaSharedmemCarveoutMaxShared) == cudaSuccess);
     *enc = Encoder{
-        .forward = nethack_encoder_forward,
-        .backward = nethack_encoder_backward,
+        .forward = nh_forward,
+        .backward = nh_backward,
         .init_weights = nethack_encoder_init_weights,
         .reg_params = nethack_encoder_reg_params,
-        .reg_train = nethack_encoder_reg_train,
-        .reg_rollout = nethack_encoder_reg_rollout,
+        .reg_train = nh_reg_train,
+        .reg_rollout = nh_reg_rollout,
         .create_weights = nethack_encoder_create_weights,
         .in_dim = enc->in_dim, .out_dim = enc->out_dim,
         .activation_size = sizeof(NethackEncoderActivations),
     };
 }
 
-// decoder: per-verb pointer slot heads
-// Output layout matches DefaultDecoder: [14 verb | 5x55 slots | 8 dir | value].
-// verb/dir/value are one small linear. Each item verb (wear/eat/quaff/throw/
-// zap) owns a query q_h = W_qh . hidden; slot logit i = exp(ltau_h) * cos(q_h, k_i)
-// (log-parameterized temperature: raw tau crossing zero would NaN the
-// backward, which divides logits by it)
-// where k_i projects the inventory branch's post-relu slot vector. Keys are
-// shared across heads, so the item->action mapping is position-invariant and
-// every item use trains the same projections.
+#include <mma.h>
+// ---- decoder: verb, direction and value logits, and pointer heads over the inventory and spell keys ----
+// Output row (NH_DEC_OD + 1): [26 verbs | 12 heads x 55 slots | 6 x 8 directions | 8 spells | value]. Verbs, directions
+// and the value are one linear (lin_w). Head h scores inventory slot i by exp(ltau_h) (q_h / |q_h|) . k_i with
+// q = W_q x and k_i = W_k s_i (s_i the slot's rep: the encoder's keys); the CAST head scores spell s by q_cast . key_s / 4.
+// lin_w and q_w are adjacent parameters, so [lin | q] rows come from one GEMM. One warp per sample does the rest.
 
-static constexpr int NH_DIRS = 8;
-static constexpr int NH_DIRHEADS = 6; // move|run|kick|throw|zap|apply
-static constexpr int NH_HEADS = 12; // wear|eat|quaff|throw|zap|takeoff|puton|remove|wield|apply|read|drop
-static constexpr int NH_SLOT_OD = NH_HEADS * NH_INV; // 660 slot logits
-static constexpr int NH_DEC_OD = NH_ACTIONS + NH_SLOT_OD + NH_DIRHEADS * NH_DIRS
-                                + NH_SPELL_SLOTS; // logits: verbs|slots|dirs|spell
-static constexpr int NH_DEC_LIN = NH_ACTIONS + NH_DIRHEADS * NH_DIRS + 1; // verbs|dirs|value
-static constexpr int NH_DEC_PAD = (NH_DEC_LIN + 7) / 8 * 8; // lin rows padded to mult of 8 (cublasLt alignment)
-// queries: 12 cosine inv heads + 1 dot-product spell head (row NH_HEADS)
-static constexpr int NH_QHEADS = NH_HEADS + 1;
-static constexpr int NH_QDIM = NH_QHEADS * NH_INV_HID; // stacked queries
+static constexpr int NH_DIRS = 8, NH_DIRHEADS = 6; // move|run|kick|throw|zap|apply
+static constexpr int NH_HEADS = 12;                 // wear|eat|quaff|throw|zap|takeoff|puton|remove|wield|apply|read|drop
+static constexpr int NH_SLOT_OD = NH_HEADS * NH_INV;
 static constexpr int NH_SPELL_BASE = NH_ACTIONS + NH_SLOT_OD + NH_DIRHEADS * NH_DIRS;
-// tau is padded to 8 entries (first NH_HEADS live): checkpoints are saved
-// compactly and the puffernet loader assumes every tensor is a multiple of
-// 8 floats (16-byte bf16 alignment). Pad slots are dead but NOT frozen
-// (optimizer weight decay can drift them from init) — never read.
-static constexpr int NH_TAU_PAD = 16;
+static constexpr int NH_DEC_OD = NH_SPELL_BASE + NH_SPELL_SLOTS, NH_OD1 = NH_DEC_OD + 1; // logits | value
+static constexpr int NH_DEC_LIN = NH_ACTIONS + NH_DIRHEADS * NH_DIRS + 1, NH_DEC_PAD = (NH_DEC_LIN + 7) / 8 * 8; // lin rows (+ pad)
+static constexpr int NH_QHEADS = NH_HEADS + 1, NH_QDIM = NH_QHEADS * NH_INV_HID; // the 12 pointer heads + CAST
+static constexpr int NH_LQ = NH_DEC_PAD + NH_QDIM; // a row of [lin | q]
+static constexpr int NH_TAU_PAD = 16; // log temperatures, first NH_HEADS live (checkpoint tensors are multiples of 8)
+static_assert(NH_DEC_PAD % 16 == 0 && NH_LQ % 16 == 0 && NH_INV_HID == 16 && NH_SPKEY == 16, "16-wide rows");
+namespace nhd { constexpr int WPB = 4, G = 1024; } // samples (warps) per block; backward blocks
 
 struct NethackDecoderWeights {
-    // Header mirrors DecoderWeights EXACTLY: the framework casts decoder
-    // weights to DecoderWeights to read .continuous / .logstd when deciding
-    // discrete-vs-continuous sampling (pufferlib.cu sample + train sites).
-    // weight_unused is never registered; logstd stays null; continuous false.
-    Prec weight_unused, logstd;
+    Prec weight_unused, logstd; // header mirrors DecoderWeights: the trainer reads .continuous / .logstd through it
     int hidden_dim, output_dim;
     bool continuous;
-    // pointer-head weights (v3: per-verb queries, shared cosine keys)
-    Prec lin_w; // (NH_DEC_PAD rows, hidden); first NH_DEC_LIN used
-    Prec q_w; // (NH_QDIM, hidden) stacked per-head query projections
-    Prec k_w; // (NH_INV_HID, NH_INV_HID) key projection over inv features
-    Prec tau; // (NH_TAU_PAD,) learnable LOG temperatures, first NH_HEADS live
+    Prec lin_w, q_w, k_w, tau;  // (NH_DEC_PAD, hidden), (NH_QDIM, hidden), (16, 16), (NH_TAU_PAD,)
 };
-
+static_assert(offsetof(NethackDecoderWeights, logstd) == offsetof(DecoderWeights, logstd) && offsetof(NethackDecoderWeights, continuous) == offsetof(DecoderWeights, continuous), "DecoderWeights header");
 struct NethackDecoderActivations {
-    NethackEncoderActivations* enc; // partner encoder acts (keys source)
-    Prec out; // (B, NH_DEC_OD+1)
-    Prec tmp, q; // (B, NH_DEC_PAD), (B, NH_QDIM)
-    Prec saved_input, grad_input;
-    Prec grad_out; // assembled logits+value grad
-    Prec dtmp, dq;
-    Prec keygrad; // (B, NH_INV_FLAT) -> encoder inv slice
-    Prec kmat; // (B, NH_INV_FLAT) projected keys
-    Prec qn; // query norms (B, NH_QHEADS)
-    Prec slot_logits; // (B, NH_SLOT_OD) tau_h * cos
-    Prec dkmat; // backward scratch
-    Prec spdk; // spell-key grads from the pointer (B, 8*NH_SPKEY)
-    Long tau_acc; // fixed-point dtau staging (NH_TAU_PAD,)
+    NethackEncoderActivations* enc; // the keys: enc->inv_out, enc->spk_keys
+    bool training;
+    Prec x;                         // training: the input, kept for the backward
+    Prec out, lq, qn, slot_logits;  // logits | value; [lin | q] rows; query norms (training); slot logits (rollout sampler)
+    Prec grad_out, dlq, grad_input, keygrad, spdk;
+    Int keyflag;                    // bytes: which rows of keygrad (bit 0) and spdk (bit 1) hold grads
+    Long tau_acc;                   // 2^24 fixed point, re-zeroed by the reduce
     Prec lin_wgrad, q_wgrad, k_wgrad, tau_grad;
 };
-
-// slots_done: the pointer kernel already wrote the slot logits into out (training), so only the other columns are assembled
-__global__ void nh_dec_assemble_kernel(precision_t* __restrict__ out,
-    const precision_t* __restrict__ tmp, const precision_t* __restrict__ slot_logits,
-    const precision_t* __restrict__ q, const precision_t* __restrict__ spkeys, int B, int slots_done) {
-    int od1 = NH_DEC_OD + 1, nc = slots_done ? od1 - NH_SLOT_OD : od1;
-    for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < B * nc; i += gridDim.x * blockDim.x) {
-    int b = i / nc, c = i % nc;
-    if (slots_done && c >= NH_ACTIONS) c += NH_SLOT_OD;
-    int64_t idx = (int64_t)b * od1 + c;
-    float v;
-    if (c < NH_ACTIONS) v = to_float(tmp[(int64_t)b * NH_DEC_PAD + c]);
-    else if (c < NH_ACTIONS + NH_SLOT_OD)
-        v = to_float(slot_logits[(int64_t)b * NH_SLOT_OD + (c - NH_ACTIONS)]);
-    else if (c < NH_SPELL_BASE) // per-verb dir rows from lin
-        v = to_float(tmp[(int64_t)b * NH_DEC_PAD + NH_ACTIONS + (c - NH_ACTIONS - NH_SLOT_OD)]);
-    else if (c < NH_SPELL_BASE + NH_SPELL_SLOTS) {
-        // spell head: dot(q_spell, key_s) / sqrt(keydim)
-        int s = c - NH_SPELL_BASE;
-        const precision_t* qs = q + ((int64_t)b * NH_QHEADS + NH_HEADS) * NH_INV_HID;
-        const precision_t* ks = spkeys + ((int64_t)b * NH_SPELL_SLOTS + s) * NH_SPKEY;
-        float dot = 0.0f;
-        for (int k = 0; k < NH_SPKEY; k++) dot += to_float(qs[k]) * to_float(ks[k]);
-        v = dot * 0.25f;
-    } else // value
-        v = to_float(tmp[(int64_t)b * NH_DEC_PAD + NH_DEC_LIN - 1]);
-    out[idx] = from_float(v);
-    }
-}
 
 #include "../../src/nh_dec_src.h"
 static thread_local int g_dec_fold = 0; static thread_local NhDecSrc g_dec_src = {};
 extern "C" void nh_dec_fold(int on) { g_dec_fold = on; }
 extern "C" NhDecSrc nh_dec_src_take() { NhDecSrc r = g_dec_src; g_dec_src = {}; return r; }
-// L2 norm (+eps) of each 32-dim row; runs over queries (B*NH_HEADS rows) and
-// projected keys (B*NH_INV rows)
-__global__ void nh_ptr_rownorm_kernel(precision_t* __restrict__ n,
-    const precision_t* __restrict__ rows, int total) {
-    int r = blockIdx.x * blockDim.x + threadIdx.x;
-    if (r >= total) return;
-    float acc = 0.0f;
-    for (int k = 0; k < NH_INV_HID; k++) {
-        float v = to_float(rows[(int64_t)r * NH_INV_HID + k]);
-        acc += v * v;
-    }
-    n[r] = from_float(sqrtf(acc) + 1e-6f);
-}
 
-// slot logit = exp(ltau_h) * (qhat_h . k_i): query-only normalization — key
-// magnitude reaches the logit (decoder lab: composite gear selection +3..21pp
-// vs full cosine; adopted 2026-08-25, pair +386). One thread per (b, head, slot).
-__global__ void nh_ptr3_cos_kernel(precision_t* __restrict__ slot_logits,
-    const precision_t* __restrict__ q, const precision_t* __restrict__ qn,
-    const precision_t* __restrict__ kmat,
-    const precision_t* __restrict__ tau, int B) {
-    for (int idx = blockIdx.x * blockDim.x + threadIdx.x; idx < B * NH_SLOT_OD; idx += gridDim.x * blockDim.x) {
-    int b = idx / NH_SLOT_OD, hi = idx % NH_SLOT_OD;
-    int h = hi / NH_INV, i = hi % NH_INV;
-    const precision_t* qb = q + ((int64_t)b * NH_QHEADS + h) * NH_INV_HID;
-    const precision_t* ki = kmat + ((int64_t)b * NH_INV + i) * NH_INV_HID;
-    static_assert(NH_INV_HID * sizeof(precision_t) % 16 == 0, "rows load as 16-byte vectors");
-    constexpr int NV = NH_INV_HID * sizeof(precision_t) / 16;
-    uint4 qv[NV], kv[NV]; /* rows are 16-byte aligned */
-    #pragma unroll
-    for (int v = 0; v < NV; v++) { qv[v] = ((const uint4*)qb)[v]; kv[v] = ((const uint4*)ki)[v]; }
-    const precision_t* qr = (const precision_t*)qv; const precision_t* kr = (const precision_t*)kv;
-    float dot = 0.0f;
-    #pragma unroll
-    for (int k = 0; k < NH_INV_HID; k++)
-        dot += to_float(qr[k]) * to_float(kr[k]);
-    slot_logits[idx] = from_float(expf(to_float(tau[h])) * dot /
-        to_float(qn[(int64_t)b * NH_QHEADS + h]));
-    }
-}
-
-__global__ void nh_dec_dtmp_kernel(precision_t* __restrict__ dtmp,
-    const precision_t* __restrict__ g, int B) {
-    int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    if (idx >= B * NH_DEC_PAD) return;
-    int b = idx / NH_DEC_PAD, c = idx % NH_DEC_PAD;
-    if (c >= NH_DEC_LIN) { // pad rows
-        dtmp[idx] = from_float(0.0f);
-        return;
-    }
-    // lin rows: verbs, dirs, then value (spell logits are pointer-derived)
-    int src = c < NH_ACTIONS ? c
-            : c < NH_DEC_LIN - 1 ? NH_ACTIONS + NH_SLOT_OD + (c - NH_ACTIONS)
-            : NH_DEC_OD;
-    dtmp[idx] = g[(int64_t)b * (NH_DEC_OD + 1) + src];
-}
-
-// dltau_h (fxp scalar, chain rule: dL/dltau = tau * sum g cos) + dv = tau *
-// sum_i g_hi * u_i (u = normalized key); dq_h = (dv - v (v.dv)) / ||q_h||,
-// per (sample, head) with sequential loops.
-__global__ void nh_ptr3_dq_kernel(precision_t* __restrict__ dq,
-    long long* __restrict__ tau_acc, const precision_t* __restrict__ g,
-    const precision_t* __restrict__ out, const precision_t* __restrict__ q,
-    const precision_t* __restrict__ qn, const precision_t* __restrict__ kmat,
-    const precision_t* __restrict__ tau, int B) {
-    int bh = blockIdx.x * blockDim.x + threadIdx.x;
-    if (bh >= B * NH_HEADS) return;
-    int b = bh / NH_HEADS, h = bh % NH_HEADS;
-    int64_t qrow = (int64_t)b * NH_QHEADS + h;
-    float tauv = expf(to_float(tau[h]));
-    float qnv = to_float(qn[qrow]);
-    float vhat[NH_INV_HID], dv[NH_INV_HID];
-    for (int k = 0; k < NH_INV_HID; k++) {
-        vhat[k] = to_float(q[qrow * NH_INV_HID + k]) / qnv;
-        dv[k] = 0.0f;
-    }
-    float dtau = 0.0f;
-    const int64_t gbase = (int64_t)b * (NH_DEC_OD + 1) + NH_ACTIONS + h * NH_INV;
-    for (int i = 0; i < NH_INV; i++) {
-        float gi = to_float(g[gbase + i]);
-        if (gi == 0.0f) continue;
-        float cosv = to_float(out[gbase + i]) / tauv;
-        dtau += gi * cosv;
-        const precision_t* ki = kmat + ((int64_t)b * NH_INV + i) * NH_INV_HID;
-        for (int k = 0; k < NH_INV_HID; k++)
-            dv[k] += tauv * gi * to_float(ki[k]);
-    }
-    float vdv = 0.0f;
-    for (int k = 0; k < NH_INV_HID; k++) vdv += vhat[k] * dv[k];
-    for (int k = 0; k < NH_INV_HID; k++)
-        dq[qrow * NH_INV_HID + k] = from_float((dv[k] - vhat[k] * vdv) / qnv);
-    if (dtau != 0.0f) nh_fxp_atomic_add(&tau_acc[h], dtau * tauv);
-}
-
-// spell head backward (dot-product pointer): dq_spell = 0.25 sum_s g_s k_s,
-// spdk_s = 0.25 g_s q_spell (+ the pool grad, added encoder-side). Always
-// writes its dq row and all spdk entries (zeros when CAST saw no gradient).
-__global__ void nh_spq_bwd_kernel(precision_t* __restrict__ dq,
-    precision_t* __restrict__ spdk, const precision_t* __restrict__ g,
-    const precision_t* __restrict__ q, const precision_t* __restrict__ spkeys, int B) {
-    int t = blockIdx.x * blockDim.x + threadIdx.x;
-    if (t >= B * NH_SPKEY) return;
-    int b = t / NH_SPKEY, k = t % NH_SPKEY;
-    int64_t qrow = ((int64_t)b * NH_QHEADS + NH_HEADS) * NH_INV_HID;
-    float qk = to_float(q[qrow + k]);
-    float dqk = 0.0f;
-    for (int s = 0; s < NH_SPELL_SLOTS; s++) {
-        float gs = to_float(g[(int64_t)b * (NH_DEC_OD + 1) + NH_SPELL_BASE + s]);
-        dqk += 0.25f * gs * to_float(spkeys[((int64_t)b * NH_SPELL_SLOTS + s) * NH_SPKEY + k]);
-        spdk[((int64_t)b * NH_SPELL_SLOTS + s) * NH_SPKEY + k] = from_float(0.25f * gs * qk);
-    }
-    dq[qrow + k] = from_float(dqk);
-}
-
-// dk_i = sum_h tau_h * g_hi * (v_h - u_i * cos_hi) / ||k_i||
-__global__ void nh_ptr3_dkmat_kernel(precision_t* __restrict__ dkmat,
-    const precision_t* __restrict__ g, const precision_t* __restrict__ out,
-    const precision_t* __restrict__ q, const precision_t* __restrict__ qn,
-    const precision_t* __restrict__ kmat,
-    const precision_t* __restrict__ tau, int B) {
-    int64_t idx = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
-    if (idx >= (int64_t)B * NH_INV_FLAT) return;
-    int64_t bi = idx / NH_INV_HID;
-    int64_t b = bi / NH_INV;
-    int i = (int)(bi % NH_INV);
-    int k = (int)(idx % NH_INV_HID);
-    float acc = 0.0f;
-    for (int h = 0; h < NH_HEADS; h++) {
-        int64_t gi_idx = b * (NH_DEC_OD + 1) + NH_ACTIONS + h * NH_INV + i;
-        float gi = to_float(g[gi_idx]);
-        if (gi == 0.0f) continue;
-        float tauv = expf(to_float(tau[h]));
-        float vk = to_float(q[((int64_t)b * NH_QHEADS + h) * NH_INV_HID + k])
-                 / to_float(qn[(int64_t)b * NH_QHEADS + h]);
-        acc += tauv * gi * vk;
-    }
-    dkmat[idx] = from_float(acc);
-}
-
-
-// NH_PTR_FUSED: the pointer head without the projected-key buffer (B*55 x 16) or its GEMMs. Keys are projected in registers and rounded
-// to bf16 where the old GEMM output was, so logits and grads keep the old rounding points (the logits feed a softmax at tau ~10:
-// skipping that rounding moves pointer-head gradients by percents). Same per-element formulas as rownorm + cos (fwd) and
-// nh_ptr3_dq + dkmat (bwd); the key GEMMs become in-kernel sums.
-static int nh_ptr_fused_mode() { static int m = getenv("NH_PTR_FUSED") ? atoi(getenv("NH_PTR_FUSED")) : 1; return m; }
-static bool nh_ptr_fused_on() { return nh_ptr_fused_mode() == 1; }
-__global__ void __launch_bounds__(128) nhpf_fwd_kernel(precision_t* __restrict__ slot_logits, precision_t* __restrict__ qn,
-        const precision_t* __restrict__ q, const precision_t* __restrict__ s, const precision_t* __restrict__ W,
-        const precision_t* __restrict__ tau, int B) {
-    constexpr int D = NH_INV_HID;
-    __shared__ float qs[NH_QHEADS][D], ws[D][D + 1], ss[NH_INV][D + 1], kk[NH_INV][D + 1], tv[NH_HEADS], qnv[NH_QHEADS];
-    int b = blockIdx.x, t = threadIdx.x;
-    for (int e = t; e < NH_QDIM; e += 128) qs[e / D][e % D] = to_float(q[(int64_t)b * NH_QDIM + e]);
-    for (int e = t; e < D * D; e += 128) ws[e / D][e % D] = to_float(W[e]);
-    for (int e = t; e < NH_INV_FLAT; e += 128) ss[e / D][e % D] = to_float(s[(int64_t)b * NH_INV_FLAT + e]);
-    __syncthreads();
-    if (t < NH_QHEADS) {
-        float acc = 0.0f;
-        for (int k = 0; k < D; k++) acc += qs[t][k] * qs[t][k];
-        precision_t nv = from_float(sqrtf(acc) + 1e-6f);
-        qn[(int64_t)b * NH_QHEADS + t] = nv; qnv[t] = to_float(nv);
-        if (t < NH_HEADS) tv[t] = expf(to_float(tau[t]));
-    }
-    for (int e = t; e < NH_INV_FLAT; e += 128) {
-        int i = e / D, k = e % D; float acc = 0.0f;
-        for (int m = 0; m < D; m++) acc += ss[i][m] * ws[k][m];
-        kk[i][k] = to_float(from_float(acc));
-    }
-    __syncthreads();
-    for (int e = t; e < NH_SLOT_OD; e += 128) {
-        int h = e / NH_INV, i = e % NH_INV; float dot = 0.0f;
-        for (int k = 0; k < D; k++) dot += qs[h][k] * kk[i][k];
-        slot_logits[(int64_t)b * NH_SLOT_OD + e] = from_float(tv[h] * dot / qnv[h]);
-    }
-}
-namespace nhpf { constexpr int G = 1024, T = 256; }
-__device__ float g_nhpf_part[nhpf::G][NH_INV_HID * NH_INV_HID];
-/* fixed grid over samples, 256 threads: per (sample, head) dq and dtau as nh_ptr3_dq_kernel; dkmat (bf16) as nh_ptr3_dkmat_kernel;
-   keygrad = dkmat W and the key-weight grad partials dkmat^T s summed in-block. Zero-gradient terms are added instead of skipped
-   (x + 0 = x: same results, no divergence). */
-__global__ void __launch_bounds__(256) nhpf_bwd_kernel(precision_t* __restrict__ dq, long long* __restrict__ tau_acc,
-        precision_t* __restrict__ keygrad, const precision_t* __restrict__ g, const precision_t* __restrict__ out,
-        const precision_t* __restrict__ q, const precision_t* __restrict__ qn, const precision_t* __restrict__ s,
-        const precision_t* __restrict__ W, const precision_t* __restrict__ tau, int B) {
-    constexpr int D = NH_INV_HID, T = nhpf::T;
-    __shared__ float ws[D][D + 1], vh[NH_HEADS][D + 1], ss[NH_INV][D + 1], kk[NH_INV][D + 1], dk[NH_INV][D + 1], gs[NH_HEADS][NH_INV + 1], os[NH_HEADS][NH_INV + 1];
-    __shared__ float qs[NH_HEADS][D + 1], tv[NH_HEADS], qnv[NH_HEADS], dvs[NH_HEADS][D + 1], vd[NH_HEADS];
-    int t = threadIdx.x;
-    for (int e = t; e < D * D; e += T) ws[e / D][e % D] = to_float(W[e]);
-    if (t < NH_HEADS) tv[t] = expf(to_float(tau[t]));
-    float dw = 0.0f;
-    for (int b = blockIdx.x; b < B; b += gridDim.x) {
-        __syncthreads();
-        for (int e = t; e < NH_HEADS * D; e += T) qs[e / D][e % D] = to_float(q[(int64_t)b * NH_QDIM + e]);
-        if (t < NH_HEADS) qnv[t] = to_float(qn[(int64_t)b * NH_QHEADS + t]);
-        for (int e = t; e < NH_INV_FLAT; e += T) ss[e / D][e % D] = to_float(s[(int64_t)b * NH_INV_FLAT + e]);
-        const int64_t gbase = (int64_t)b * (NH_DEC_OD + 1) + NH_ACTIONS;
-        for (int e = t; e < NH_SLOT_OD; e += T) { gs[e / NH_INV][e % NH_INV] = to_float(g[gbase + e]); os[e / NH_INV][e % NH_INV] = to_float(out[gbase + e]); }
-        __syncthreads();
-        for (int e = t; e < NH_HEADS * D; e += T) vh[e / D][e % D] = qs[e / D][e % D] / qnv[e / D];
-        for (int e = t; e < NH_INV_FLAT; e += T) {
-            int i = e / D, k = e % D; float acc = 0.0f;
-            for (int m = 0; m < D; m++) acc += ss[i][m] * ws[k][m];
-            kk[i][k] = to_float(from_float(acc));
-        }
-        __syncthreads();
-        for (int e = t; e < NH_INV_FLAT + NH_HEADS * D + NH_HEADS; e += T) {
-            if (e < NH_INV_FLAT) {
-                int i = e / D, k = e % D; float a = 0.0f;
-                for (int h = 0; h < NH_HEADS; h++) a += tv[h] * gs[h][i] * vh[h][k];
-                dk[i][k] = to_float(from_float(a));
-            } else if (e < NH_INV_FLAT + NH_HEADS * D) {
-                int f = e - NH_INV_FLAT, h = f / D, k = f % D; float a = 0.0f;
-                for (int i = 0; i < NH_INV; i++) a += tv[h] * gs[h][i] * kk[i][k];
-                dvs[h][k] = a;
-            } else {
-                int h = e - NH_INV_FLAT - NH_HEADS * D; float d = 0.0f;
-                for (int i = 0; i < NH_INV; i++) d += gs[h][i] * (os[h][i] / tv[h]);
-                if (d != 0.0f) nh_fxp_atomic_add(&tau_acc[h], d * tv[h]);
-            }
-        }
-        __syncthreads();
-        if (t < NH_HEADS) { float a = 0.0f; for (int k = 0; k < D; k++) a += vh[t][k] * dvs[t][k]; vd[t] = a; }
-        for (int e = t; e < NH_INV_FLAT; e += T) {
-            int i = e / D, m = e % D; float a = 0.0f;
-            for (int k = 0; k < D; k++) a += dk[i][k] * ws[k][m];
-            keygrad[(int64_t)b * NH_INV_FLAT + e] = from_float(a);
-        }
-        { int k = t / D, m = t % D; float a = 0.0f; for (int i = 0; i < NH_INV; i++) a += dk[i][k] * ss[i][m]; dw += a; }
-        __syncthreads();
-        for (int e = t; e < NH_HEADS * D; e += T) {
-            int h = e / D, k = e % D;
-            dq[((int64_t)b * NH_QHEADS + h) * D + k] = from_float((dvs[h][k] - vh[h][k] * vd[h]) / qnv[h]);
-        }
-    }
-    g_nhpf_part[blockIdx.x][t] = dw;
-}
-__global__ void __launch_bounds__(256) nhpf_reduce_kernel(precision_t* __restrict__ dW, int G) { /* block per 32 outputs, 8-way split, fixed order */
-    __shared__ float part[32][9];
-    int el = threadIdx.x / 8, sub = threadIdx.x % 8, e = blockIdx.x * 32 + el; float a = 0.0f;
-    for (int b = sub; b < G; b += 8) a += g_nhpf_part[b][e];
-    part[el][sub] = a;
-    __syncthreads();
-    if (sub) return;
-    float s = 0.0f; for (int k = 0; k < 8; k++) s += part[el][k];
-    dW[e] = from_float(s);
-}
-
-static_assert(sizeof(precision_t) == 2, "tensor-core pointer head needs bf16");
-/* tensor-core pointer head: one warp per sample. Projected keys kk = bf16(S W^T) (fp32 accumulate), logits = tau * (kk . q) / |q|
-   (forward rounding points as the old GEMM path); backward: dv = tau * (G kk), dk = bf16(G^T (tau vhat)), keygrad = bf16(dk W),
-   dW += dk^T S, dtau per (sample, head). */
-namespace nhpw { constexpr int WPB = 4, G = 1024; }
-struct NhpwSmem { __nv_bfloat16 S[64 * 16], K[64 * 16], Q[16 * 16]; float sc[16 * 16]; };
-struct NhpwSmemB { __nv_bfloat16 Gm[16 * 64], TV[16 * 16]; }; /* the backward stages out logits in NhpwSmem::K until kk overwrites it */
-/* s == NULL: the sample's slot vectors are its inventory segment's rows (g_nhw_X, rows past NH_INV are zero) */
-__device__ __forceinline__ void nhpw_load_s(__nv_bfloat16* S, const precision_t* __restrict__ s, int b, int lane) {
-    const uint4* src = (const uint4*)(s ? s + (int64_t)b * NH_INV_FLAT : g_nhw_X + (int64_t)g_nhw_seg[b] * nhw::R * NH_INV_HID); uint4* dst = (uint4*)S;
+struct NhdSmem { __nv_bfloat16 S[64 * 16], K[64 * 16], Q[16 * 16]; float sc[16 * 16]; };
+struct NhdSmemB { __nv_bfloat16 Gm[16 * 64], TV[16 * 16]; };
+// the sample's 55 slot reps into S (rows 55 .. 63 zero) and its 13 queries into Q (rows 13 .. 15 zero)
+__device__ __forceinline__ void nhd_load(NhdSmem& m, const precision_t* keys, const precision_t* lq, int b, int lane) {
+    const uint4* src = (const uint4*)(keys + (int64_t)b * NH_INV_FLAT); uint4* dst = (uint4*)m.S;
     for (int v = lane; v < 64 * 16 / 8; v += 32) dst[v] = v < NH_INV_FLAT / 8 ? src[v] : make_uint4(0, 0, 0, 0);
+    const uint4* qs = (const uint4*)(lq + (int64_t)b * NH_LQ + NH_DEC_PAD); uint4* qd = (uint4*)m.Q;
+    if (lane < 32) qd[lane] = lane < NH_QDIM / 8 ? qs[lane] : make_uint4(0, 0, 0, 0);
 }
-/* kk = bf16(S W^T) into K (rows 55..63 stay zero because S rows are zero) */
-__device__ __forceinline__ void nhpw_kk_f(NhpwSmem& m, const nvcuda::wmma::fragment<nvcuda::wmma::matrix_b, 16, 16, 16, __nv_bfloat16, nvcuda::wmma::col_major>& wb, int lane) {
+// kk = bf16(S W^T) into K
+__device__ __forceinline__ void nhd_kk(NhdSmem& m, const nvcuda::wmma::fragment<nvcuda::wmma::matrix_b, 16, 16, 16, __nv_bfloat16, nvcuda::wmma::col_major>& wb, int lane) {
     using namespace nvcuda;
     for (int r = 0; r < 4; r++) {
         wmma::fragment<wmma::matrix_a, 16, 16, 16, __nv_bfloat16, wmma::row_major> a; wmma::load_matrix_sync(a, m.S + r * 256, 16);
@@ -4460,108 +1945,133 @@ __device__ __forceinline__ void nhpw_kk_f(NhpwSmem& m, const nvcuda::wmma::fragm
         __syncwarp();
     }
 }
-__device__ __forceinline__ void nhpw_kk(NhpwSmem& m, const __nv_bfloat16* W, int lane) {
-    nvcuda::wmma::fragment<nvcuda::wmma::matrix_b, 16, 16, 16, __nv_bfloat16, nvcuda::wmma::col_major> wb; nvcuda::wmma::load_matrix_sync(wb, W, 16);
-    nhpw_kk_f(m, wb, lane);
-}
-__global__ void __launch_bounds__(128) nhpw_fwd_kernel(precision_t* __restrict__ slot_logits, precision_t* __restrict__ qn,
-        const precision_t* __restrict__ q, const precision_t* __restrict__ s, const precision_t* __restrict__ W, const precision_t* __restrict__ tau, int B,
-        int ld = NH_SLOT_OD) {
+// forward, warp per sample: the full output row (out) or, for the rollout sampler, the slot logits alone
+__global__ void __launch_bounds__(128) nh_dec_fwd_kernel(precision_t* __restrict__ out, precision_t* __restrict__ slots,
+        precision_t* __restrict__ qn, const precision_t* __restrict__ lq, const precision_t* __restrict__ keys,
+        const precision_t* __restrict__ spk, const precision_t* __restrict__ W, const precision_t* __restrict__ tau, int B) {
     using namespace nvcuda;
-    __shared__ __align__(32) NhpwSmem sm[nhpw::WPB]; __shared__ __align__(32) __nv_bfloat16 Ws[256];
-    __shared__ __align__(16) __nv_bfloat16 Ls[nhpw::WPB][NH_SLOT_OD + 4]; /* a sample's logits in output order, written out contiguously */
-    int w = threadIdx.x / 32, lane = threadIdx.x % 32, b = blockIdx.x * nhpw::WPB + w;
+    __shared__ __align__(32) NhdSmem sm[nhd::WPB]; __shared__ __align__(32) __nv_bfloat16 Ws[256];
+    __shared__ __align__(16) __nv_bfloat16 Ls[nhd::WPB][NH_OD1 + 1];
+    int w = threadIdx.x / 32, lane = threadIdx.x % 32, b = blockIdx.x * nhd::WPB + w;
     for (int e = threadIdx.x; e < 256; e += blockDim.x) Ws[e] = W[e];
     __syncthreads();
     if (b >= B) return;
-    NhpwSmem& m = sm[w];
-    nhpw_load_s(m.S, s, b, lane);
-    for (int e = lane; e < 256; e += 32) m.Q[e] = e < NH_QDIM ? q[(int64_t)b * NH_QDIM + e] : __float2bfloat16(0.0f);
+    NhdSmem& m = sm[w];
+    __nv_bfloat16* L = Ls[w];
+    nhd_load(m, keys, lq, b, lane);
     __syncwarp();
     float nv = 0.0f, tvh = 0.0f;
     if (lane < NH_QHEADS) {
-        float acc = 0.0f; for (int k = 0; k < 16; k++) { float v = __bfloat162float(m.Q[lane * 16 + k]); acc += v * v; }
-        precision_t n = from_float(sqrtf(acc) + 1e-6f); qn[(int64_t)b * NH_QHEADS + lane] = n; nv = to_float(n);
+        float acc = 0.0f;
+        for (int k = 0; k < 16; k++) { float v = __bfloat162float(m.Q[lane * 16 + k]); acc += v * v; }
+        precision_t n = from_float(sqrtf(acc) + 1e-6f); nv = to_float(n);
+        if (qn) qn[(int64_t)b * NH_QHEADS + lane] = n;
         if (lane < NH_HEADS) tvh = expf(to_float(tau[lane]));
     }
-    nhpw_kk(m, Ws, lane);
+    wmma::fragment<wmma::matrix_b, 16, 16, 16, __nv_bfloat16, wmma::col_major> wb; wmma::load_matrix_sync(wb, Ws, 16);
+    nhd_kk(m, wb, lane);
     wmma::fragment<wmma::matrix_b, 16, 16, 16, __nv_bfloat16, wmma::col_major> qb; wmma::load_matrix_sync(qb, m.Q, 16);
-    for (int r = 0; r < 4; r++) {
+    for (int r = 0; r < 4; r++) { // slot logits, in output order
         wmma::fragment<wmma::matrix_a, 16, 16, 16, __nv_bfloat16, wmma::row_major> a; wmma::load_matrix_sync(a, m.K + r * 256, 16);
         wmma::fragment<wmma::accumulator, 16, 16, 16, float> c; wmma::fill_fragment(c, 0.0f); wmma::mma_sync(c, a, qb, c);
         wmma::store_matrix_sync(m.sc, c, 16, wmma::mem_row_major); __syncwarp();
         for (int e = lane; e < 16 * NH_HEADS; e += 32) {
             int i = r * 16 + e / NH_HEADS, h = e % NH_HEADS;
-            float th = __shfl_sync(0xffffffff, tvh, h), nh = __shfl_sync(0xffffffff, nv, h);
-            if (i < NH_INV) Ls[w][h * NH_INV + i] = from_float(th * m.sc[(e / NH_HEADS) * 16 + h] / nh);
+            float th = __shfl_sync(0xffffffffu, tvh, h), nh = __shfl_sync(0xffffffffu, nv, h);
+            if (i < NH_INV) L[NH_ACTIONS + h * NH_INV + i] = from_float(th * m.sc[(e / NH_HEADS) * 16 + h] / nh);
         }
         __syncwarp();
     }
-    if (ld != NH_SLOT_OD) { for (int e = lane; e < NH_SLOT_OD; e += 32) slot_logits[(int64_t)b * ld + e] = Ls[w][e]; return; } /* rows of the decoder output */
-    const unsigned* lsrc = (const unsigned*)Ls[w]; unsigned* ldst = (unsigned*)(slot_logits + (int64_t)b * NH_SLOT_OD);
-    for (int e = lane; e < NH_SLOT_OD / 2; e += 32) ldst[e] = lsrc[e];
+    if (slots) {
+        const unsigned* src = (const unsigned*)(L + NH_ACTIONS); unsigned* dst = (unsigned*)(slots + (int64_t)b * NH_SLOT_OD);
+        for (int e = lane; e < NH_SLOT_OD / 2; e += 32) dst[e] = src[e];
+        return;
+    }
+    const precision_t* lin = lq + (int64_t)b * NH_LQ;
+    for (int c = lane; c < NH_ACTIONS; c += 32) L[c] = lin[c];
+    for (int c = lane; c < NH_DIRHEADS * NH_DIRS; c += 32) L[NH_ACTIONS + NH_SLOT_OD + c] = lin[NH_ACTIONS + c];
+    if (lane < NH_SPELL_SLOTS) { // CAST: q_cast . key_s / 4
+        const precision_t* ks = spk + ((int64_t)b * NH_SPELL_SLOTS + lane) * NH_SPKEY;
+        float dot = 0.0f;
+        for (int k = 0; k < NH_SPKEY; k++) dot += __bfloat162float(m.Q[NH_HEADS * 16 + k]) * to_float(ks[k]);
+        L[NH_SPELL_BASE + lane] = from_float(dot * 0.25f);
+    }
+    if (lane == 0) L[NH_DEC_OD] = lin[NH_DEC_LIN - 1];
+    __syncwarp();
+    for (int c = lane; c < NH_OD1; c += 32) out[(int64_t)b * NH_OD1 + c] = L[c];
 }
-__device__ float g_nhpw_part[nhpw::G][256];
-__global__ void __launch_bounds__(128) nhpw_bwd_kernel(precision_t* __restrict__ dq, long long* __restrict__ tau_acc,
-        precision_t* __restrict__ keygrad, const precision_t* __restrict__ g, const precision_t* __restrict__ out,
-        const precision_t* __restrict__ q, const precision_t* __restrict__ qn, const precision_t* __restrict__ s,
-        const precision_t* __restrict__ W, const precision_t* __restrict__ tau, int B) {
+__device__ float g_nhd_part[nhd::G][256];
+// backward, warp per sample over a fixed grid: d[lin | q] (lin rows, pointer queries, CAST query), slot key grads,
+// spell key grads, dtau (fixed point) and the block's dW_k partial. Most samples use no pointer head (and fewer CAST):
+// their key grads are zero and stay unwritten, keyflag says which rows hold them.
+__global__ void __launch_bounds__(128) nh_dec_bwd_kernel(precision_t* __restrict__ dlq, long* __restrict__ tau_acc,
+        precision_t* __restrict__ keygrad, precision_t* __restrict__ spdk, unsigned char* __restrict__ keyflag, const precision_t* __restrict__ g,
+        const precision_t* __restrict__ out, const precision_t* __restrict__ lq, const precision_t* __restrict__ qn,
+        const precision_t* __restrict__ keys, const precision_t* __restrict__ spk, const precision_t* __restrict__ W,
+        const precision_t* __restrict__ tau, int B) {
     using namespace nvcuda;
-    __shared__ __align__(32) NhpwSmem sm[nhpw::WPB]; __shared__ __align__(32) NhpwSmemB smb[nhpw::WPB]; /* 3 blocks per SM: W in registers, out logits in K, dW partials in S */
+    __shared__ __align__(32) NhdSmem sm[nhd::WPB]; __shared__ __align__(32) NhdSmemB smb[nhd::WPB];
     int w = threadIdx.x / 32, lane = threadIdx.x % 32;
-    NhpwSmem& m = sm[w]; NhpwSmemB& mb = smb[w]; __nv_bfloat16* Om = m.K;
-    __nv_bfloat16* Ws = (__nv_bfloat16*)m.sc; /* W staged once through the warp's scratch; both fragments then live in registers */
+    NhdSmem& m = sm[w]; NhdSmemB& mb = smb[w]; __nv_bfloat16* Om = m.K;
+    __nv_bfloat16* Ws = (__nv_bfloat16*)m.sc; // W staged once through the warp's scratch, then in registers
     for (int e = lane; e < 256; e += 32) Ws[e] = W[e];
     __syncwarp();
     wmma::fragment<wmma::matrix_b, 16, 16, 16, __nv_bfloat16, wmma::col_major> wcol; wmma::load_matrix_sync(wcol, Ws, 16);
+    wmma::fragment<wmma::matrix_b, 16, 16, 16, __nv_bfloat16, wmma::row_major> wrow; wmma::load_matrix_sync(wrow, Ws, 16);
     float tvh = lane < NH_HEADS ? expf(to_float(tau[lane])) : 0.0f;
     wmma::fragment<wmma::accumulator, 16, 16, 16, float> dwacc; wmma::fill_fragment(dwacc, 0.0f);
-    wmma::fragment<wmma::matrix_b, 16, 16, 16, __nv_bfloat16, wmma::row_major> wrow; wmma::load_matrix_sync(wrow, Ws, 16);
     __syncwarp();
-    for (int b = blockIdx.x * nhpw::WPB + w; b < B; b += gridDim.x * nhpw::WPB) {
-        const int64_t gbase = (int64_t)b * (NH_DEC_OD + 1) + NH_ACTIONS;
+    for (int b = blockIdx.x * nhd::WPB + w; b < B; b += gridDim.x * nhd::WPB) {
+        const precision_t* gr = g + (int64_t)b * NH_OD1;
+        precision_t* d = dlq + (int64_t)b * NH_LQ;
+        // lin rows: verbs, directions, value (pad rows zero); CAST query and spell key grads
+        for (int c = lane; c < NH_DEC_PAD; c += 32)
+            d[c] = c < NH_ACTIONS ? gr[c] : c < NH_DEC_LIN - 1 ? gr[NH_ACTIONS + NH_SLOT_OD + c - NH_ACTIONS] : c == NH_DEC_LIN - 1 ? gr[NH_DEC_OD] : from_float(0.0f);
         constexpr int NJ = (NH_SLOT_OD + 31) / 32;
         __nv_bfloat16 gv[NJ];
         unsigned nz = 0;
         #pragma unroll
-        for (int j = 0; j < NJ; j++) { int e = lane + 32 * j; if (e < NH_SLOT_OD) { gv[j] = g[gbase + e]; nz |= __bfloat16_as_ushort(gv[j]) & 0x7fff; } }
-        if (!__any_sync(0xffffffff, nz != 0)) { /* no pointer head used: every slot grad is +-0, so dtau and dW get exact zeros (accumulators
-                                                     start at +0 and never become -0) and dq / keygrad are +0 rows */
-            for (int e = lane; e < NH_HEADS * 16 / 8; e += 32) ((uint4*)(dq + (int64_t)b * NH_QHEADS * 16))[e] = make_uint4(0, 0, 0, 0);
-            for (int e = lane; e < NH_INV_FLAT / 8; e += 32) ((uint4*)(keygrad + (int64_t)b * NH_INV_FLAT))[e] = make_uint4(0, 0, 0, 0);
+        for (int j = 0; j < NJ; j++) { int e = lane + 32 * j; if (e < NH_SLOT_OD) { gv[j] = gr[NH_ACTIONS + e]; nz |= __bfloat16_as_ushort(gv[j]) & 0x7fff; } }
+        float gs = lane < NH_SPELL_SLOTS ? to_float(gr[NH_SPELL_BASE + lane]) : 0.0f;
+        bool ptr = __any_sync(0xffffffffu, nz != 0), cast = __any_sync(0xffffffffu, gs != 0.0f);
+        if (lane == 0) keyflag[b] = ptr | cast << 1;
+        if (lane < NH_SPKEY) { // CAST: dq_cast = sum_s g_s key_s / 4, spell key grads g_s q_cast / 4
+            float qk = to_float(lq[(int64_t)b * NH_LQ + NH_DEC_PAD + NH_HEADS * 16 + lane]), dqk = 0.0f;
+            for (int sl = 0; sl < NH_SPELL_SLOTS; sl++) {
+                float gsl = __shfl_sync(0x0000ffffu, gs, sl);
+                if (!cast) continue;
+                dqk += 0.25f * gsl * to_float(spk[((int64_t)b * NH_SPELL_SLOTS + sl) * NH_SPKEY + lane]);
+                spdk[((int64_t)b * NH_SPELL_SLOTS + sl) * NH_SPKEY + lane] = from_float(0.25f * gsl * qk);
+            }
+            d[NH_DEC_PAD + NH_HEADS * 16 + lane] = from_float(dqk);
+        }
+        if (!ptr) { // no pointer head used: every slot grad is +-0, so the pointer queries' grads are +0
+            for (int e = lane; e < NH_HEADS * 16 / 8; e += 32) ((uint4*)(d + NH_DEC_PAD))[e] = make_uint4(0, 0, 0, 0);
             continue;
         }
-        nhpw_load_s(m.S, s, b, lane);
-        { /* all loads in flight before any smem write */
-            __nv_bfloat16 ov[NJ], qv[8];
+        nhd_load(m, keys, lq, b, lane);
+        { // slot grads and logits by head, rows padded to 64
+            __nv_bfloat16 ov[NJ];
             #pragma unroll
-            for (int j = 0; j < NJ; j++) { int e = lane + 32 * j; if (e < NH_SLOT_OD) ov[j] = out[gbase + e]; }
-            #pragma unroll
-            for (int j = 0; j < 8; j++) { int e = lane + 32 * j; qv[j] = e < NH_HEADS * 16 ? q[(int64_t)b * NH_QDIM + e] : __float2bfloat16(0.0f); }
+            for (int j = 0; j < NJ; j++) { int e = lane + 32 * j; if (e < NH_SLOT_OD) ov[j] = out[(int64_t)b * NH_OD1 + NH_ACTIONS + e]; }
             #pragma unroll
             for (int j = 0; j < NJ; j++) { int e = lane + 32 * j; if (e < NH_SLOT_OD) { int h = e / NH_INV, i = e % NH_INV; mb.Gm[h * 64 + i] = gv[j]; Om[h * 64 + i] = ov[j]; } }
             for (int e = lane; e < 16 * 64; e += 32) { int h = e / 64, i = e % 64; if (h >= NH_HEADS || i >= NH_INV) { mb.Gm[e] = __float2bfloat16(0.0f); Om[e] = __float2bfloat16(0.0f); } }
-            #pragma unroll
-            for (int j = 0; j < 8; j++) m.Q[lane + 32 * j] = qv[j];
         }
         float nv = lane < NH_HEADS ? to_float(qn[(int64_t)b * NH_QHEADS + lane]) : 1.0f;
         __syncwarp();
-        /* dtau per head: sum_i g * (out / tau) */
-        if (lane < NH_HEADS) { /* dtau per head, slots in order */
-            float d = 0.0f, cv[NH_INV];
-            uint4 o4[7], g4[7]; /* rows as vectors: scalar reads were 12-way bank conflicts */
+        if (lane < NH_HEADS) { // dtau_h = tau_h sum_i g_hi logit_hi / tau_h, slots in order
+            float dt = 0.0f;
+            uint4 o4[7], g4[7];
             #pragma unroll
             for (int j = 0; j < 7; j++) { o4[j] = ((const uint4*)(Om + lane * 64))[j]; g4[j] = ((const uint4*)(mb.Gm + lane * 64))[j]; }
             const __nv_bfloat16* orow = (const __nv_bfloat16*)o4; const __nv_bfloat16* grow = (const __nv_bfloat16*)g4;
             #pragma unroll
-            for (int i = 0; i < NH_INV; i++) cv[i] = __bfloat162float(orow[i]) / tvh;
-            #pragma unroll
-            for (int i = 0; i < NH_INV; i++) d += __bfloat162float(grow[i]) * cv[i];
-            if (d != 0.0f) nh_fxp_atomic_add(&tau_acc[lane], d * tvh);
+            for (int i = 0; i < NH_INV; i++) dt += __bfloat162float(grow[i]) * (__bfloat162float(orow[i]) / tvh);
+            nh_fx_add(&tau_acc[lane], dt * tvh);
         }
-        nhpw_kk_f(m, wcol, lane);
-        /* dv = tau * (G kk): 16h x 16k, K = 64 slots */
-        {
+        nhd_kk(m, wcol, lane);
+        { // dv = G kk (16 heads x 16, K = 64 slots)
             wmma::fragment<wmma::accumulator, 16, 16, 16, float> c; wmma::fill_fragment(c, 0.0f);
             for (int kc = 0; kc < 4; kc++) {
                 wmma::fragment<wmma::matrix_a, 16, 16, 16, __nv_bfloat16, wmma::row_major> a; wmma::load_matrix_sync(a, mb.Gm + kc * 16, 64);
@@ -4570,27 +2080,20 @@ __global__ void __launch_bounds__(128) nhpw_bwd_kernel(precision_t* __restrict__
             }
             wmma::store_matrix_sync(m.sc, c, 16, wmma::mem_row_major); __syncwarp();
         }
-        /* per head: vhat, dv, vhat.dv -> dq; tau*vhat (bf16) for dk */
-        if (lane < NH_HEADS) {
+        if (lane < NH_HEADS) { // dq_h = (dv - vhat (vhat . dv)) / |q_h| with dv scaled by tau; tau vhat for the key grads
             float vd = 0.0f, vh[16], dv[16];
             #pragma unroll
-            uint4 q4[2] = {((const uint4*)(m.Q + lane * 16))[0], ((const uint4*)(m.Q + lane * 16))[1]};
-            float4 s4[4] = {((const float4*)(m.sc + lane * 16))[0], ((const float4*)(m.sc + lane * 16))[1], ((const float4*)(m.sc + lane * 16))[2], ((const float4*)(m.sc + lane * 16))[3]};
-            const __nv_bfloat16* qrow = (const __nv_bfloat16*)q4; const float* srow = (const float*)s4;
-            #pragma unroll
-            for (int k = 0; k < 16; k++) { vh[k] = __bfloat162float(qrow[k]) / nv; dv[k] = tvh * srow[k]; }
+            for (int k = 0; k < 16; k++) { vh[k] = __bfloat162float(m.Q[lane * 16 + k]) / nv; dv[k] = tvh * m.sc[lane * 16 + k]; }
             #pragma unroll
             for (int k = 0; k < 16; k++) vd += vh[k] * dv[k];
-            __nv_bfloat16 dqv[16];
-            #pragma unroll
-            __align__(16) __nv_bfloat16 tvv[16];
+            __align__(16) __nv_bfloat16 dqv[16], tvv[16];
             #pragma unroll
             for (int k = 0; k < 16; k++) { dqv[k] = from_float((dv[k] - vh[k] * vd) / nv); tvv[k] = __float2bfloat16(tvh * vh[k]); }
             ((uint4*)(mb.TV + lane * 16))[0] = ((uint4*)tvv)[0]; ((uint4*)(mb.TV + lane * 16))[1] = ((uint4*)tvv)[1];
-            uint4* dst = (uint4*)(dq + ((int64_t)b * NH_QHEADS + lane) * 16); dst[0] = ((uint4*)dqv)[0]; dst[1] = ((uint4*)dqv)[1];
+            uint4* dst = (uint4*)(d + NH_DEC_PAD + lane * 16); dst[0] = ((uint4*)dqv)[0]; dst[1] = ((uint4*)dqv)[1];
         } else if (lane < 16) for (int k = 0; k < 16; k++) mb.TV[lane * 16 + k] = __float2bfloat16(0.0f);
         __syncwarp();
-        /* dk = bf16(G^T TV) (64 x 16) into K; keygrad = bf16(dk W); dW += dk^T S */
+        // dk = bf16(G^T TV) into K; key grads = bf16(dk W); dW += dk^T S
         wmma::fragment<wmma::matrix_b, 16, 16, 16, __nv_bfloat16, wmma::row_major> tvb; wmma::load_matrix_sync(tvb, mb.TV, 16);
         for (int r = 0; r < 4; r++) {
             wmma::fragment<wmma::matrix_a, 16, 16, 16, __nv_bfloat16, wmma::col_major> a; wmma::load_matrix_sync(a, mb.Gm + r * 16, 64);
@@ -4614,155 +2117,63 @@ __global__ void __launch_bounds__(128) nhpw_bwd_kernel(precision_t* __restrict__
     __syncthreads();
     wmma::store_matrix_sync((float*)sm[w].S, dwacc, 16, wmma::mem_row_major);
     __syncthreads();
-    for (int e = threadIdx.x; e < 256; e += blockDim.x) { float a = 0.0f; for (int k = 0; k < nhpw::WPB; k++) a += ((const float*)sm[k].S)[e]; g_nhpw_part[blockIdx.x][e] = a; }
+    for (int e = threadIdx.x; e < 256; e += blockDim.x) { float a = 0.0f; for (int k = 0; k < nhd::WPB; k++) a += ((const float*)sm[k].S)[e]; g_nhd_part[blockIdx.x][e] = a; }
 }
-__global__ void __launch_bounds__(256) nhpw_reduce_kernel(precision_t* __restrict__ dW, int G) {
+// blocks 0 .. 7: dW_k (32 entries each, the G partials in fixed order); block 8: dtau, re-zeroing its accumulators
+__global__ void __launch_bounds__(256) nh_dec_reduce_kernel(precision_t* __restrict__ dW, precision_t* __restrict__ dtau, long* __restrict__ tau_acc) {
     __shared__ float part[32][9];
+    if (blockIdx.x == 8) {
+        if (threadIdx.x < NH_TAU_PAD) { dtau[threadIdx.x] = from_float(nh_fx(tau_acc[threadIdx.x])); tau_acc[threadIdx.x] = 0; }
+        return;
+    }
     int el = threadIdx.x / 8, sub = threadIdx.x % 8, e = blockIdx.x * 32 + el; float a = 0.0f;
-    for (int b = sub; b < G; b += 8) a += g_nhpw_part[b][e];
+    for (int b = sub; b < nhd::G; b += 8) a += g_nhd_part[b][e];
     part[el][sub] = a;
     __syncthreads();
     if (sub) return;
     float t = 0.0f; for (int k = 0; k < 8; k++) t += part[el][k];
     dW[e] = from_float(t);
 }
-__global__ void fill(precision_t* p, int64_t n, unsigned seed, float scale, float zero_frac) {
-    for (int64_t i = blockIdx.x * (int64_t)blockDim.x + threadIdx.x; i < n; i += (int64_t)gridDim.x * blockDim.x) {
-        unsigned h = (unsigned)i * 2654435761u ^ seed; h ^= h >> 13; h *= 0x5bd1e995; h ^= h >> 15;
-        float u = (h & 0xffffff) / 16777216.0f; float v = (u - 0.5f) * 2.0f * scale; if (u < zero_frac) v = 0.0f;
-        p[i] = from_float(v);
-    }
-}
 
-
-/* NH_PTR_FUSED=2: the old pointer path stays live; the fused kernels run into scratch and are compared (PTR_CHECK lines) */
-__device__ double g_nhpf_stat[6][2];
-static precision_t *g_pf_sl = NULL, *g_pf_qn = NULL, *g_pf_dq = NULL, *g_pf_kg = NULL, *g_pf_kw = NULL; static long long* g_pf_tau = NULL;
-static void nhpf_init(int B) { /* outside capture */
-    if (nh_ptr_fused_mode() != 2 || g_pf_sl) return;
-    assert(cudaMalloc((void**)&g_pf_sl, (size_t)B * NH_SLOT_OD * 2) == cudaSuccess && cudaMalloc((void**)&g_pf_qn, (size_t)B * NH_QHEADS * 2) == cudaSuccess);
-    assert(cudaMalloc((void**)&g_pf_dq, (size_t)B * NH_QDIM * 2) == cudaSuccess && cudaMalloc((void**)&g_pf_kg, (size_t)B * NH_INV_FLAT * 2) == cudaSuccess);
-    assert(cudaMalloc((void**)&g_pf_kw, 512) == cudaSuccess && cudaMalloc((void**)&g_pf_tau, NH_TAU_PAD * 8) == cudaSuccess);
+// the trainer's grad assembly (algo.cu), unless the loss writes grad_out itself (PUF_DEC_GRAD_FUSE)
+extern precision_t* g_dec_grad_fused; extern bool g_dec_grad_fused_on;
+// [lin_w; q_w] as one (NH_LQ, hidden) matrix (and its grads): adjacent registrations
+static Prec nh_dec_cat(Prec a, Prec b) {
+    assert(b.data == a.data + numel(a.shape));
+    return {.data = a.data, .shape = {NH_LQ, a.shape[1]}};
 }
-__global__ void nhpf_cmp_kernel(const precision_t* __restrict__ ref, const precision_t* __restrict__ got, int64_t rows, int width, int stride, int slot) {
-    double r2 = 0.0, d2 = 0.0;
-    for (int64_t e = (int64_t)blockIdx.x * blockDim.x + threadIdx.x; e < rows * width; e += (int64_t)gridDim.x * blockDim.x) {
-        int64_t i = (e / width) * stride + e % width; double a = to_float(ref[i]), b = to_float(got[i]); r2 += a * a; d2 += (a - b) * (a - b);
-    }
-    atomicAdd(&g_nhpf_stat[slot][0], r2); atomicAdd(&g_nhpf_stat[slot][1], d2);
-}
-__global__ void nhpf_cmp_tau_kernel(const long long* __restrict__ ref, const long long* __restrict__ got) {
-    int t = threadIdx.x; if (t >= NH_HEADS) return;
-    double a = nh_fxp_to_float(ref[t]), b = nh_fxp_to_float(got[t]); atomicAdd(&g_nhpf_stat[5][0], a * a); atomicAdd(&g_nhpf_stat[5][1], (a - b) * (a - b));
-}
-void nethack_pf_report(long epoch) {
-    if (nh_ptr_fused_mode() != 2) return;
-    double st[6][2], z[6][2] = {}; cudaDeviceSynchronize(); cudaMemcpyFromSymbol(st, g_nhpf_stat, sizeof st); cudaMemcpyToSymbol(g_nhpf_stat, z, sizeof z);
-    const char* nm[6] = {"logits", "qn", "dq", "keygrad", "k_wgrad", "dtau"};
-    fprintf(stderr, "PTR_CHECK epoch=%ld rel_l2:", epoch);
-    for (int s = 0; s < 6; s++) fprintf(stderr, " %s %.2e", nm[s], st[s][0] > 0 ? sqrt(st[s][1] / st[s][0]) : 0.0);
-    fprintf(stderr, "\n");
-}
-
-extern precision_t* g_dec_grad_fused; extern bool g_dec_grad_fused_on;  /* PUF_DEC_GRAD_FUSE, defined in algo.cu */
 static Prec nethack_decoder_forward(void* w, void* activations, Prec input, cudaStream_t stream) {
     NethackDecoderWeights* dw = (NethackDecoderWeights*)w;
     NethackDecoderActivations* a = (NethackDecoderActivations*)activations;
     int B = input.shape[0];
     NethackEncoderActivations* ea = a->enc;
-    if (a->saved_input.data) puf_copy(&a->saved_input, &input, stream);
-    if (a->saved_input.data) g_dec_grad_fused = a->grad_out.data;
-    static int dec_branch = getenv("NH_DEC_BRANCH") ? atoi(getenv("NH_DEC_BRANCH")) : 0;
-    NhBranch* br = (dec_branch && !a->saved_input.data) ? nh_branch_find(stream) : NULL;
-    cudaStream_t sq = stream, sk = stream;
-    if (br) {
-        assert(cudaEventRecord(br->fork, stream) == cudaSuccess);
-        sq = br->side[0]; sk = br->side[1];
-        assert(cudaStreamWaitEvent(sq, br->fork, 0) == cudaSuccess && cudaStreamWaitEvent(sk, br->fork, 0) == cudaSuccess);
+    Prec Wlq = nh_dec_cat(dw->lin_w, dw->q_w);
+    puf_mm(&input, &Wlq, &a->lq, stream);
+    if (a->training) { a->x = input; g_dec_grad_fused = a->grad_out.data; }
+    else if (g_dec_fold) { // the sampler assembles the row: [lin | q] rows as its tmp (stride NH_LQ) and its queries (stride NH_LQ / 16 heads)
+        nh_dec_fwd_kernel<<<(B + nhd::WPB - 1) / nhd::WPB, 32 * nhd::WPB, 0, stream>>>(NULL, a->slot_logits.data, NULL, a->lq.data, ea->inv_out.data, ea->spk_keys.data, dw->k_w.data, dw->tau.data, B);
+        g_dec_src = {a->lq.data, a->slot_logits.data, a->lq.data, ea->spk_keys.data, NH_ACTIONS, NH_SLOT_OD, NH_SPELL_BASE, NH_SPELL_SLOTS, NH_LQ, NH_DEC_LIN,
+                     NH_LQ / 16, (NH_DEC_PAD + NH_HEADS * 16) / 16, NH_INV_HID, NH_SPKEY, NH_OD1};
+        return a->out;
     }
-    puf_mm(&input, &dw->lin_w, &a->tmp, stream);
-    puf_mm(&input, &dw->q_w, &a->q, sq);
-    static int ptr_inf = getenv("NH_PTR_FUSED_INF") ? atoi(getenv("NH_PTR_FUSED_INF")) : 0; /* inference also takes the fused pointer kernel */
-    bool ptr_fused = nh_ptr_fused_on() && (a->saved_input.data || ptr_inf);
-    if (!ptr_fused) {
-    Prec sflat = {.data = ea->inv_out.data, .shape = {B * NH_INV, NH_INV_HID}};
-    Prec kflat = {.data = a->kmat.data, .shape = {B * NH_INV, NH_INV_HID}};
-    puf_mm(&sflat, &dw->k_w, &kflat, sk);
-    nh_ptr_rownorm_kernel<<<grid_size(B * NH_QHEADS), BLOCK_SIZE, 0, sq>>>(
-        a->qn.data, a->q.data, B * NH_QHEADS);
-    }
-    if (br) for (int k = 0; k < 2; k++) {
-        assert(cudaEventRecord(br->join[k], br->side[k]) == cudaSuccess);
-        assert(cudaStreamWaitEvent(stream, br->join[k], 0) == cudaSuccess);
-    }
-    int slots_done = ptr_fused && a->saved_input.data && nh_ptr_fused_mode() != 2;
-    if (slots_done) nhpw_fwd_kernel<<<(B + nhpw::WPB - 1) / nhpw::WPB, 32 * nhpw::WPB, 0, stream>>>(a->out.data + NH_ACTIONS, a->qn.data, a->q.data, g_nhw_keys_seg ? NULL : ea->inv_out.data, dw->k_w.data, dw->tau.data, B, NH_DEC_OD + 1);
-    else if (ptr_fused) nhpw_fwd_kernel<<<(B + nhpw::WPB - 1) / nhpw::WPB, 32 * nhpw::WPB, 0, stream>>>(a->slot_logits.data, a->qn.data, a->q.data, ea->inv_out.data, dw->k_w.data, dw->tau.data, B);
-    else
-    nh_ptr3_cos_kernel<<<nh_narrow_grid(grid_size(B * NH_SLOT_OD), a->saved_input.data != NULL), BLOCK_SIZE, 0, stream>>>(
-        a->slot_logits.data, a->q.data, a->qn.data, a->kmat.data, dw->tau.data, B);
-    if (nh_ptr_fused_mode() == 2 && a->saved_input.data && g_pf_sl) {
-        nhpw_fwd_kernel<<<(B + nhpw::WPB - 1) / nhpw::WPB, 32 * nhpw::WPB, 0, stream>>>(g_pf_sl, g_pf_qn, a->q.data, ea->inv_out.data, dw->k_w.data, dw->tau.data, B);
-        nhpf_cmp_kernel<<<128, 256, 0, stream>>>(a->slot_logits.data, g_pf_sl, B, NH_SLOT_OD, NH_SLOT_OD, 0);
-        nhpf_cmp_kernel<<<64, 256, 0, stream>>>(a->qn.data, g_pf_qn, B, NH_QHEADS, NH_QHEADS, 1);
-    }
-    if (g_dec_fold && !a->saved_input.data) { g_dec_src = {a->tmp.data, a->slot_logits.data, a->q.data, ea->spk_keys.data, NH_ACTIONS, NH_SLOT_OD, NH_SPELL_BASE, NH_SPELL_SLOTS, NH_DEC_PAD, NH_DEC_LIN, NH_QHEADS, NH_HEADS, NH_INV_HID, NH_SPKEY, NH_DEC_OD + 1}; return a->out; }
-    nh_dec_assemble_kernel<<<nh_narrow_grid(grid_size(B * (slots_done ? NH_DEC_OD + 1 - NH_SLOT_OD : NH_DEC_OD + 1)), a->saved_input.data != NULL), BLOCK_SIZE, 0, stream>>>(
-        a->out.data, a->tmp.data, a->slot_logits.data, a->q.data, ea->spk_keys.data, B, slots_done);
+    nh_dec_fwd_kernel<<<(B + nhd::WPB - 1) / nhd::WPB, 32 * nhd::WPB, 0, stream>>>(a->out.data, NULL, a->training ? a->qn.data : NULL, a->lq.data,
+        ea->inv_out.data, ea->spk_keys.data, dw->k_w.data, dw->tau.data, B);
     return a->out;
 }
-
-static Prec nethack_decoder_backward(void* w, void* activations,
-    Float grad_logits, Float grad_logstd, Float grad_value, cudaStream_t stream) {
+static Prec nethack_decoder_backward(void* w, void* activations, Float grad_logits, Float grad_logstd, Float grad_value, cudaStream_t stream) {
     (void)grad_logstd;
     NethackDecoderWeights* dw = (NethackDecoderWeights*)w;
     NethackDecoderActivations* a = (NethackDecoderActivations*)activations;
-    int B = a->saved_input.shape[0];
+    int B = a->x.shape[0];
     NethackEncoderActivations* ea = a->enc;
     if (!(g_dec_grad_fused_on && g_dec_grad_fused == a->grad_out.data))
-    assemble_decoder_grad<<<grid_size(B * (NH_DEC_OD + 1)), BLOCK_SIZE, 0, stream>>>(
-        a->grad_out.data, grad_logits.data, grad_value.data, B, NH_DEC_OD, NH_DEC_OD + 1);
-    nh_dec_dtmp_kernel<<<grid_size(B * NH_DEC_PAD), BLOCK_SIZE, 0, stream>>>(
-        a->dtmp.data, a->grad_out.data, B);
-    cudaMemsetAsync(a->tau_acc.data, 0, NH_TAU_PAD * sizeof(long long), stream);
-    if (nh_ptr_fused_on()) {
-        static bool co = cudaFuncSetAttribute(nhpw_bwd_kernel, cudaFuncAttributePreferredSharedMemoryCarveout, cudaSharedmemCarveoutMaxShared) == cudaSuccess; (void)co;
-        nhpw_bwd_kernel<<<nhpw::G, 32 * nhpw::WPB, 0, stream>>>(a->dq.data, (long long*)a->tau_acc.data, a->keygrad.data, a->grad_out.data, a->out.data,
-            a->q.data, a->qn.data, g_nhw_keys_seg ? NULL : ea->inv_out.data, dw->k_w.data, dw->tau.data, B);
-        nhpw_reduce_kernel<<<NH_INV_HID * NH_INV_HID / 32, 256, 0, stream>>>(a->k_wgrad.data, nhpw::G);
-    } else
-    nh_ptr3_dq_kernel<<<grid_size(B * NH_HEADS), BLOCK_SIZE, 0, stream>>>(
-        a->dq.data, (long long*)a->tau_acc.data, a->grad_out.data, a->out.data,
-        a->q.data, a->qn.data, a->kmat.data, dw->tau.data, B);
-    nh_fxp_to_precision_kernel<<<1, 32, 0, stream>>>(
-        a->tau_grad.data, (long long*)a->tau_acc.data, NH_TAU_PAD);
-    nh_spq_bwd_kernel<<<grid_size(B * NH_SPKEY), BLOCK_SIZE, 0, stream>>>(
-        a->dq.data, a->spdk.data, a->grad_out.data, a->q.data, ea->spk_keys.data, B);
-    if (!nh_ptr_fused_on()) {
-    nh_ptr3_dkmat_kernel<<<grid_size((int64_t)B * NH_INV_FLAT), BLOCK_SIZE, 0, stream>>>(
-        a->dkmat.data, a->grad_out.data, a->out.data, a->q.data, a->qn.data,
-        a->kmat.data, dw->tau.data, B);
-    // dK = dkmat^T @ s ; keygrad (ds, into the encoder inv slice) = dkmat @ K
-    Prec dkflat = {.data = a->dkmat.data, .shape = {B * NH_INV, NH_INV_HID}};
-    Prec sflat = {.data = ea->inv_out.data, .shape = {B * NH_INV, NH_INV_HID}};
-    Prec kgflat = {.data = a->keygrad.data, .shape = {B * NH_INV, NH_INV_HID}};
-    puf_mm_tn(&dkflat, &sflat, &a->k_wgrad, stream);
-    puf_mm_nn(&dkflat, &dw->k_w, &kgflat, stream);
-    if (nh_ptr_fused_mode() == 2 && g_pf_sl) {
-        cudaMemsetAsync(g_pf_tau, 0, NH_TAU_PAD * 8, stream);
-        nhpw_bwd_kernel<<<nhpw::G, 32 * nhpw::WPB, 0, stream>>>(g_pf_dq, g_pf_tau, g_pf_kg, a->grad_out.data, a->out.data,
-            a->q.data, a->qn.data, ea->inv_out.data, dw->k_w.data, dw->tau.data, B);
-        nhpw_reduce_kernel<<<NH_INV_HID * NH_INV_HID / 32, 256, 0, stream>>>(g_pf_kw, nhpw::G);
-        nhpf_cmp_kernel<<<128, 256, 0, stream>>>(a->dq.data, g_pf_dq, B, NH_HEADS * NH_INV_HID, NH_QDIM, 2);
-        nhpf_cmp_kernel<<<128, 256, 0, stream>>>(a->keygrad.data, g_pf_kg, B, NH_INV_FLAT, NH_INV_FLAT, 3);
-        nhpf_cmp_kernel<<<1, 256, 0, stream>>>(a->k_wgrad.data, g_pf_kw, 1, 256, 256, 4);
-        nhpf_cmp_tau_kernel<<<1, 32, 0, stream>>>((long long*)a->tau_acc.data, g_pf_tau);
-    }
-    }
-    puf_mm_tn(&a->dtmp, &a->saved_input, &a->lin_wgrad, stream);
-    puf_mm_tn(&a->dq, &a->saved_input, &a->q_wgrad, stream);
-    puf_mm_nn(&a->dtmp, &dw->lin_w, &a->grad_input, stream);
-    puf_mm_nn(&a->dq, &dw->q_w, &a->grad_input, stream, 1.0f, 1.0f); /* second dgrad accumulates (beta 1): no add pass */
+        assemble_decoder_grad<<<grid_size(B * NH_OD1), BLOCK_SIZE, 0, stream>>>(a->grad_out.data, grad_logits.data, grad_value.data, B, NH_DEC_OD, NH_OD1);
+    nh_dec_bwd_kernel<<<nhd::G, 32 * nhd::WPB, 0, stream>>>(a->dlq.data, a->tau_acc.data, a->keygrad.data, a->spdk.data, (unsigned char*)a->keyflag.data, a->grad_out.data, a->out.data,
+        a->lq.data, a->qn.data, ea->inv_out.data, ea->spk_keys.data, dw->k_w.data, dw->tau.data, B);
+    nh_dec_reduce_kernel<<<9, 256, 0, stream>>>(a->k_wgrad.data, a->tau_grad.data, a->tau_acc.data);
+    Prec dWlq = nh_dec_cat(a->lin_wgrad, a->q_wgrad), Wlq = nh_dec_cat(dw->lin_w, dw->q_w);
+    puf_mm_tn(&a->dlq, &a->x, &dWlq, stream);
+    puf_mm_nn(&a->dlq, &Wlq, &a->grad_input, stream);
     return a->grad_input;
 }
 
@@ -4770,7 +2181,6 @@ __global__ void nh_fill_kernel(precision_t* p, float v, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) p[i] = from_float(v);
 }
-
 static void nethack_decoder_init_weights(void* w, uint64_t* seed, cudaStream_t stream) {
     NethackDecoderWeights* dw = (NethackDecoderWeights*)w;
     puf_kaiming_init(&dw->lin_w, 1.0f, (*seed)++, stream);
@@ -4778,99 +2188,49 @@ static void nethack_decoder_init_weights(void* w, uint64_t* seed, cudaStream_t s
     puf_kaiming_init(&dw->k_w, 1.0f, (*seed)++, stream);
     nh_fill_kernel<<<1, 32, 0, stream>>>(dw->tau.data, logf(10.0f), NH_TAU_PAD);
 }
-
 static void nethack_decoder_reg_params(void* w, Allocator* alloc) {
     NethackDecoderWeights* dw = (NethackDecoderWeights*)w;
     dw->lin_w = {.shape = {NH_DEC_PAD, dw->hidden_dim}};
     dw->q_w = {.shape = {NH_QDIM, dw->hidden_dim}};
     dw->k_w = {.shape = {NH_INV_HID, NH_INV_HID}};
     dw->tau = {.shape = {NH_TAU_PAD}};
-    alloc_register(alloc,&dw->lin_w);
-    alloc_register(alloc,&dw->q_w);
-    alloc_register(alloc,&dw->k_w);
-    alloc_register(alloc,&dw->tau);
+    alloc_register(alloc, &dw->lin_w); alloc_register(alloc, &dw->q_w);
+    alloc_register(alloc, &dw->k_w); alloc_register(alloc, &dw->tau);
 }
-
-static void nethack_decoder_reg_train(void* w, void* activations, Allocator* acts, Allocator* grads, int B_TT) {
+static void nethack_decoder_reg_train(void* w, void* activations, Allocator* acts, Allocator* grads, int B) {
     NethackDecoderWeights* dw = (NethackDecoderWeights*)w;
     NethackDecoderActivations* a = (NethackDecoderActivations*)activations;
-    *a = {};
-    nhpf_init(B_TT);
-    a->out = {.shape = {B_TT, NH_DEC_OD + 1}};
-    a->tmp = {.shape = {B_TT, NH_DEC_PAD}};
-    a->q = {.shape = {B_TT, NH_QDIM}};
-    a->saved_input = {.shape = {B_TT, dw->hidden_dim}};
-    a->grad_input = {.shape = {B_TT, dw->hidden_dim}};
-    a->grad_out = {.shape = {B_TT, NH_DEC_OD + 1}};
-    a->dtmp = {.shape = {B_TT, NH_DEC_PAD}};
-    a->dq = {.shape = {B_TT, NH_QDIM}};
-    a->keygrad = {.shape = {B_TT, NH_INV_FLAT}};
-    a->kmat = {.shape = {B_TT, NH_INV_FLAT}};
-    a->qn = {.shape = {B_TT, NH_QHEADS}};
-    a->slot_logits = {.shape = {B_TT, NH_SLOT_OD}};
-    a->dkmat = {.shape = {B_TT, NH_INV_FLAT}};
-    a->spdk = {.shape = {B_TT, NH_SPELL_SLOTS * NH_SPKEY}};
-    a->tau_acc = {.shape = {NH_TAU_PAD}};
-    a->lin_wgrad = {.shape = {NH_DEC_PAD, dw->hidden_dim}};
-    a->q_wgrad = {.shape = {NH_QDIM, dw->hidden_dim}};
-    a->k_wgrad = {.shape = {NH_INV_HID, NH_INV_HID}};
-    a->tau_grad = {.shape = {NH_TAU_PAD}};
-    alloc_register(acts,&a->out);         alloc_register(acts,&a->tmp);
-    alloc_register(acts,&a->q);           alloc_register(acts,&a->saved_input);
-    alloc_register(acts,&a->grad_input);
-    alloc_register(acts,&a->grad_out);    alloc_register(acts,&a->dtmp);
-    alloc_register(acts,&a->dq);          alloc_register(acts,&a->keygrad);
-    alloc_register(acts,&a->kmat);
-    alloc_register(acts,&a->qn);          alloc_register(acts,&a->slot_logits);
-    alloc_register(acts,&a->dkmat);       alloc_register(acts,&a->tau_acc);
-    alloc_register(acts,&a->spdk);
-    alloc_register(grads,&a->lin_wgrad);  alloc_register(grads,&a->q_wgrad);
-    alloc_register(grads,&a->k_wgrad);    alloc_register(grads,&a->tau_grad);
+    *a = {}; a->training = true;
+    a->out = {.shape = {B, NH_OD1}}; a->lq = {.shape = {B, NH_LQ}}; a->qn = {.shape = {B, NH_QHEADS}};
+    a->grad_out = {.shape = {B, NH_OD1}}; a->dlq = {.shape = {B, NH_LQ}}; a->grad_input = {.shape = {B, dw->hidden_dim}};
+    a->keygrad = {.shape = {B, NH_INV_FLAT}}; a->spdk = {.shape = {B, NH_SPELL_SLOTS * NH_SPKEY}}; a->tau_acc = {.shape = {NH_TAU_PAD}};
+    a->lin_wgrad = {.shape = {NH_DEC_PAD, dw->hidden_dim}}; a->q_wgrad = {.shape = {NH_QDIM, dw->hidden_dim}};
+    a->k_wgrad = {.shape = {NH_INV_HID, NH_INV_HID}}; a->tau_grad = {.shape = {NH_TAU_PAD}};
+    Prec* p[] = {&a->out, &a->lq, &a->qn, &a->grad_out, &a->dlq, &a->grad_input, &a->keygrad, &a->spdk};
+    for (Prec* t : p) alloc_register(acts, t);
+    a->keyflag = {.shape = {(B + 3) / 4}};
+    alloc_register(acts, &a->keyflag); alloc_register(acts, &a->tau_acc);
+    alloc_register(grads, &a->lin_wgrad); alloc_register(grads, &a->q_wgrad);
+    alloc_register(grads, &a->k_wgrad); alloc_register(grads, &a->tau_grad);
     a->enc = nh_enc_last;
     nh_ptr_keygrad = &a->keygrad;
     nh_ptr_spkeygrad = &a->spdk;
+    nh_ptr_keyflag = &a->keyflag;
 }
-
 static void nethack_decoder_reg_rollout(void* w, void* activations, Allocator* alloc, int B) {
-    (void)w; // rollout shapes are all compile-time constants
+    (void)w;
     NethackDecoderActivations* a = (NethackDecoderActivations*)activations;
     a->enc = nh_enc_last;
-    a->out = {.shape = {B, NH_DEC_OD + 1}};
-    a->tmp = {.shape = {B, NH_DEC_PAD}};
-    a->q = {.shape = {B, NH_QDIM}};
-    a->kmat = {.shape = {B, NH_INV_FLAT}};
-    a->qn = {.shape = {B, NH_QHEADS}};
-    a->slot_logits = {.shape = {B, NH_SLOT_OD}};
-    alloc_register(alloc,&a->out);
-    alloc_register(alloc,&a->tmp);
-    alloc_register(alloc,&a->q);
-    alloc_register(alloc,&a->kmat);
-    alloc_register(alloc,&a->qn);
-    alloc_register(alloc,&a->slot_logits);
+    a->out = {.shape = {B, NH_OD1}}; a->lq = {.shape = {B, NH_LQ}}; a->slot_logits = {.shape = {B, NH_SLOT_OD}};
+    alloc_register(alloc, &a->out); alloc_register(alloc, &a->lq); alloc_register(alloc, &a->slot_logits);
 }
-
-// The framework casts decoder weights to DecoderWeights to read
-// .continuous/.logstd (sampling + train sites). Any custom decoder's weights
-// struct MUST lead with an identical header — enforce it at compile time.
-static_assert(offsetof(NethackDecoderWeights, logstd) == offsetof(DecoderWeights, logstd),
-              "NethackDecoderWeights header must mirror DecoderWeights (logstd)");
-static_assert(offsetof(NethackDecoderWeights, continuous) == offsetof(DecoderWeights, continuous),
-              "NethackDecoderWeights header must mirror DecoderWeights (continuous)");
-
 static void* nethack_decoder_create_weights(void* self) {
     Decoder* d = (Decoder*)self;
-    if (d->output_dim != NH_DEC_OD) {
-        fprintf(stderr, "nethack decoder: output_dim %d != expected %d\n",
-                d->output_dim, NH_DEC_OD);
-        exit(1);
-    }
+    if (d->output_dim != NH_DEC_OD) { fprintf(stderr, "nethack decoder: output_dim %d != expected %d\n", d->output_dim, NH_DEC_OD); exit(1); }
     NethackDecoderWeights* dw = (NethackDecoderWeights*)calloc(1, sizeof(NethackDecoderWeights));
-    dw->hidden_dim = d->hidden_dim;
-    dw->output_dim = d->output_dim;
-    dw->continuous = false;
+    dw->hidden_dim = d->hidden_dim; dw->output_dim = d->output_dim; dw->continuous = false;
     return dw;
 }
-
 static void create_nethack_decoder(Decoder* dec) {
     *dec = Decoder{
         .forward = nethack_decoder_forward,
