@@ -365,17 +365,8 @@ static void nethack_item_cands(const Nethack* env, unsigned long long* cand_out,
         cand_out[verb->head] = cand;
     }
 }
-// branch-free bit expansions: per-game data-dependent loop exits mispredict when a core rotates through many games
-static uint64_t nh_bb_lut[256];
-__attribute__((constructor)) static void nh_bit_luts(void) {
-    for (int b = 0; b < 256; b++) { uint64_t v = 0;
-        for (int i = 0; i < 8; i++) if (b >> i & 1) v |= 1ull << (8 * i);
-        nh_bb_lut[b] = v; }
-}
-static inline void nh_bits_to_bytes(unsigned char* dst, unsigned long long bits, int n) { // dst[k] = bit k of bits, k < n (n >= 8)
-    int j = 0;
-    for (; j + 8 <= n; j += 8) { uint64_t v = nh_bb_lut[(bits >> j) & 0xff]; memcpy(dst + j, &v, 8); }
-    if (j < n) { uint64_t v = nh_bb_lut[(bits >> (n - 8)) & 0xff]; memcpy(dst + n - 8, &v, 8); }
+static void nh_bits_to_bytes(unsigned char* dst, unsigned long long bits, int n) { // dst[k] = bit k of bits
+    for (int k = 0; k < n; k++) dst[k] = (unsigned char)(bits >> k & 1);
 }
 // shop_price: the price of what lies underfoot, as the observation just packed it
 static void nethack_compute_mask(Nethack* env, long shop_price) {
@@ -508,9 +499,8 @@ static void nethack_compute_mask(Nethack* env, long shop_price) {
         }
         unsigned mv = legal & ~((mon & peace) | (0xf0u & (on_door ? 0xffu : door))); // peaceful-adjacent and diagonal-door moves
         unsigned rn = legal & ~(mon & ~peace); // a run at an adjacent hostile
-        uint64_t rows[NETHACK_DIR_HEADS] = {nh_bb_lut[mv ? mv : legal], nh_bb_lut[rn ? rn : legal], nh_bb_lut[legal], nh_bb_lut[legal], nh_bb_lut[legal], nh_bb_lut[legal]};
-        rows[5] = nh_bb_lut[0xffu]; // APPLY: a digging tool digs into the wall
-        memcpy(dirs, rows, sizeof rows);
+        unsigned rows[NETHACK_DIR_HEADS] = {mv ? mv : legal, rn ? rn : legal, legal, legal, legal, 0xffu}; // 5 APPLY: a digging tool digs into the wall
+        for (int k = 0; k < NETHACK_DIR_HEADS; k++) nh_bits_to_bytes(dirs + k * NETHACK_NUM_DIRS, rows[k], NETHACK_NUM_DIRS);
     } else {
         memset(dirs, 1, NETHACK_NUM_DIRS);
         int legal_dirs = 0;
@@ -574,10 +564,9 @@ static void nethack_compute_mask(Nethack* env, long shop_price) {
         int r = nethack_ray_first(env, NETHACK_DIR_DX[d], NETHACK_DIR_DY[d]);
         tbits |= (unsigned)(r == 1) << d, pbits |= (unsigned)(r == 2) << d;
     }
-    const uint64_t trow = nh_bb_lut[tbits ? tbits : 0xffu]; // no target: every direction
-    memcpy(tdirs, &trow, 8);
-    const uint64_t zrow = nh_bb_lut[(0xffu & ~pbits) ? (0xffu & ~pbits) : 0xffu]; // dig, freeze, open: any ray but a peaceful's
-    memcpy(dirs + nethack_dir_head(NETHACK_ACT_ZAP) * NETHACK_NUM_DIRS, &zrow, 8);
+    nh_bits_to_bytes(tdirs, tbits ? tbits : 0xffu, NETHACK_NUM_DIRS); // no target: every direction
+    unsigned zbits = 0xffu & ~pbits; // dig, freeze, open: any ray but a peaceful's
+    nh_bits_to_bytes(dirs + nethack_dir_head(NETHACK_ACT_ZAP) * NETHACK_NUM_DIRS, zbits ? zbits : 0xffu, NETHACK_NUM_DIRS);
 
     // refused actions: an action the game refused (it spent no move) stays off until the hero spends a move. The item
     // verbs lose that item, the spells that spell, MOVE/RUN/KICK that direction, the rest the verb; a verb whose row empties
@@ -953,40 +942,40 @@ static void nethack_execute(Nethack* env, int verb, int slot, int dirkey, int* b
         break;
     case NETHACK_ACT_WEAR:
         nethack_wear_takeoff_conflict(env, slot);
-        nethack_item_use(env, 'W', NH_ND("want to wear"), NULL, slot, &st->verb_uses[verb], bad_pick);
+        nethack_item_use(env, 'W', "want to wear", NULL, slot, &st->verb_uses[verb], bad_pick);
         break;
     case NETHACK_ACT_EAT:
-        nethack_item_use(env, 'e', NH_ND("want to eat"), NH_ND("here; eat"), slot, &st->verb_uses[verb], bad_pick); // "eat it?" and "eat one?"
+        nethack_item_use(env, 'e', "want to eat", "here; eat", slot, &st->verb_uses[verb], bad_pick); // "eat it?" and "eat one?"
         break;
     case NETHACK_ACT_QUAFF:
-        nethack_item_use(env, 'q', NH_ND("want to drink"), NH_ND("rink from the"), slot, &st->verb_uses[verb], bad_pick);
+        nethack_item_use(env, 'q', "want to drink", "rink from the", slot, &st->verb_uses[verb], bad_pick);
         break;
     case NETHACK_ACT_THROW:
-        if (nethack_item_use(env, 't', NH_ND("want to throw"), NULL, slot, &st->verb_uses[verb], bad_pick))
+        if (nethack_item_use(env, 't', "want to throw", NULL, slot, &st->verb_uses[verb], bad_pick))
             nethack_answer_direction(env, dirkey);
         break;
     case NETHACK_ACT_ZAP:
-        if (nethack_item_use(env, 'z', NH_ND("want to zap"), NULL, slot, &st->verb_uses[verb], bad_pick))
+        if (nethack_item_use(env, 'z', "want to zap", NULL, slot, &st->verb_uses[verb], bad_pick))
             nethack_answer_direction(env, dirkey);
         break;
     case NETHACK_ACT_ZAPDOWN:
-        if (nethack_item_use(env, 'z', NH_ND("want to zap"), NULL, slot, &st->verb_uses[verb], bad_pick))
+        if (nethack_item_use(env, 'z', "want to zap", NULL, slot, &st->verb_uses[verb], bad_pick))
             nethack_answer_direction(env, '>');
         break;
     case NETHACK_ACT_TAKEOFF:
-        nethack_item_use(env, 'T', NH_ND("take off"), NULL, slot, &st->verb_uses[verb], bad_pick);
+        nethack_item_use(env, 'T', "take off", NULL, slot, &st->verb_uses[verb], bad_pick);
         break;
     case NETHACK_ACT_PUTON:
-        nethack_item_use(env, 'P', NH_ND("put on"), NULL, slot, &st->verb_uses[verb], bad_pick);
+        nethack_item_use(env, 'P', "put on", NULL, slot, &st->verb_uses[verb], bad_pick);
         break;
     case NETHACK_ACT_REMOVE:
-        nethack_item_use(env, 'R', NH_ND("remove"), NULL, slot, &st->verb_uses[verb], bad_pick);
+        nethack_item_use(env, 'R', "remove", NULL, slot, &st->verb_uses[verb], bad_pick);
         break;
     case NETHACK_ACT_WIELD:
         nethack_verb_wield(env, slot, bad_pick);
         break;
     case NETHACK_ACT_APPLY:
-        if (nethack_item_use(env, 'a', NH_ND("apply"), NULL, slot, &st->verb_uses[verb], bad_pick)) {
+        if (nethack_item_use(env, 'a', "apply", NULL, slot, &st->verb_uses[verb], bad_pick)) {
             // a digging tool digs the chosen way (APPLYDOWN digs down); an instrument improvises, and a frost or fire horn
             // then fires the chosen way
             nethack_apply_dialogue(env);
@@ -994,7 +983,7 @@ static void nethack_execute(Nethack* env, int verb, int slot, int dirkey, int* b
         }
         break;
     case NETHACK_ACT_ZAPSELF:
-        if (nethack_item_use(env, 'z', NH_ND("want to zap"), NULL, slot, &st->verb_uses[verb], bad_pick))
+        if (nethack_item_use(env, 'z', "want to zap", NULL, slot, &st->verb_uses[verb], bad_pick))
             nethack_answer_direction(env, '.');
         break;
     case NETHACK_ACT_CASTSELF:
@@ -1007,7 +996,7 @@ static void nethack_execute(Nethack* env, int verb, int slot, int dirkey, int* b
         break;
     case NETHACK_ACT_APPLYDOWN: {
         int ds = nethack_digger_slot(env);
-        if (ds >= 0 && nethack_item_use(env, 'a', NH_ND("apply"), NULL, ds, &st->verb_uses[verb], bad_pick)) {
+        if (ds >= 0 && nethack_item_use(env, 'a', "apply", NULL, ds, &st->verb_uses[verb], bad_pick)) {
             nethack_apply_dialogue(env);
             nethack_answer_direction(env, '>');
         }
@@ -1019,7 +1008,7 @@ static void nethack_execute(Nethack* env, int verb, int slot, int dirkey, int* b
         // charging scroll charges it
         int tl = env->target_slot >= 0 && env->target_slot < NETHACK_INV_SLOTS ? env->inv_letters[env->target_slot] : 0;
         if (tl && env->inv_true[env->target_slot] != NETHACK_PAD_GLYPH) tl = 0;
-        if (nethack_item_use(env, 'r', NH_ND("read"), NULL, slot, &st->verb_uses[verb], bad_pick)) {
+        if (nethack_item_use(env, 'r', "read", NULL, slot, &st->verb_uses[verb], bad_pick)) {
             if (oc == 9) st->reads_scroll++;
             else if (oc == 10) st->reads_book++;
             if (tl && !env->obs.done && env->misc[NETHACK_MISC_XWAIT]) {
@@ -1049,7 +1038,7 @@ static void nethack_execute(Nethack* env, int verb, int slot, int dirkey, int* b
                 if (env->inv_true[i] == NH_GLYPH_OBJ_OFF + NH_OTYP_AMULET_OF_YENDOR) am = i;
             if (am >= 0) {
                 st->offers++;
-                nethack_item_use(env, 0x80 | 'o', NH_ND("sacrifice"), NULL, am, NULL, NULL);
+                nethack_item_use(env, 0x80 | 'o', "sacrifice", NULL, am, NULL, NULL);
                 nethack_drain_prompts(env);
                 break;
             }
@@ -1061,7 +1050,7 @@ static void nethack_execute(Nethack* env, int verb, int slot, int dirkey, int* b
             if (env->inv_oclasses[i] == 12) continue; // gold: no flash
             const signed char* st8 = &env->obs.inv_state[i * NLE_INV_STATE_FIELDS];
             if (st8[0] != 0 || (st8[5] & 1)) continue;  // BUC known, or worn
-            nethack_item_use(env, 'd', NH_ND("drop"), NULL, i, NULL, NULL);
+            nethack_item_use(env, 'd', "drop", NULL, i, NULL, NULL);
         }
         if (!env->obs.done) {
             nethack_send_key(env, ',');
@@ -1094,7 +1083,7 @@ static void nethack_execute(Nethack* env, int verb, int slot, int dirkey, int* b
         break;
     }
     case NETHACK_ACT_DROP:
-        nethack_item_use(env, 'd', NH_ND("drop"), NULL, slot, &st->verb_uses[verb], bad_pick);
+        nethack_item_use(env, 'd', "drop", NULL, slot, &st->verb_uses[verb], bad_pick);
         break;
     }
 }

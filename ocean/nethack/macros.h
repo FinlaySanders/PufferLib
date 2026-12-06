@@ -52,21 +52,13 @@ static int nethack_msg_is_prompt(const Nethack* env) {
     return e > 0 && m[e-1] == '?';
 }
 
-// a topline needle: a 2..31-byte literal as a 32-byte zero-padded array (one vector load; the padding ends it)
-#define NH_ND(s) (__extension__({ static_assert(sizeof(s) >= 3 && sizeof(s) <= 32, "a needle of 2..31 bytes");          \
-                                  static const char nh_nd_[32] = s; nh_nd_; }))
-// strstr on the topline (NUL-terminated, or all NLE_MESSAGE_SIZE bytes) for a padded needle nd of len bytes: the first and last
-// bytes compared at 32 start positions a step, a candidate confirmed by one vector compare of its len bytes
-static int nethack_msg_has(const Nethack* env, const char* nd, size_t len) {
-    (void)len;
-    if (memchr(env->message, 0, NLE_MESSAGE_SIZE)) return strstr((const char*) env->message, nd) != NULL;
+// the topline contains needle (a topline that fills the buffer has no terminator: search a terminated copy)
+static int nethack_msg_contains(const Nethack* env, const char* needle) {
+    if (memchr(env->message, 0, NLE_MESSAGE_SIZE)) return strstr((const char*)env->message, needle) != NULL;
     char buf[NLE_MESSAGE_SIZE + 1];
-    memcpy(buf, env->message, NLE_MESSAGE_SIZE);
-    buf[NLE_MESSAGE_SIZE] = '\0';
-    return strstr(buf, nd) != NULL;
+    memcpy(buf, env->message, NLE_MESSAGE_SIZE), buf[NLE_MESSAGE_SIZE] = 0;
+    return strstr(buf, needle) != NULL;
 }
-static inline size_t nh_nd_len(const char* nd) { return strlen(nd); }
-#define nethack_msg_contains(env, needle) nethack_msg_has((env), NH_ND(needle), sizeof(needle) - 1)
 
 // parse a getobj bracket list ("[b-d f or ?*]") into cand[]; returns count
 static int nethack_parse_candidates(const Nethack* env, char* cand, int cap) {
@@ -234,13 +226,13 @@ static void nethack_answer_menu(Nethack* env) {
 
 // item-verb flow: press the command, walk the engine's prompts, choose the
 // slot's letter at the getobj gate (ESC + bad_pick if the engine refuses it);
-// returns 1 on a successful use. gate / floor: NH_ND needles (floor may be NULL)
+// returns 1 on a successful use. gate / floor: topline needles (floor may be NULL)
 static int nethack_item_use(Nethack* env, int cmd, const char* gate,
                             const char* floor, int slot, long* stat, int* bad_pick) {
     nethack_send_key(env, cmd);
     for (int i = 0; i < NETHACK_AUTODISMISS_MAX && !env->obs.done; i++) {
         if (env->misc[NETHACK_MISC_XWAIT]) env->obs.action = ' ';
-        else if (env->misc[NETHACK_MISC_YN] && floor && nethack_msg_has(env, floor, nh_nd_len(floor))) {
+        else if (env->misc[NETHACK_MISC_YN] && floor && nethack_msg_contains(env, floor)) {
             // quaff: decline fountain/sink offers so the potion prompt follows;
             // eat: accept floor food except the cockatrice family
             if (cmd == 'q' || nethack_msg_contains(env, "atrice")) env->obs.action = 'n';
@@ -251,7 +243,7 @@ static int nethack_item_use(Nethack* env, int cmd, const char* gate,
                 return 1;
             }
         }
-        else if (env->misc[NETHACK_MISC_YN] && nethack_msg_has(env, gate, nh_nd_len(gate))) {
+        else if (env->misc[NETHACK_MISC_YN] && nethack_msg_contains(env, gate)) {
             char cand[52];
             int n = nethack_parse_candidates(env, cand, (int)sizeof(cand));
             char want = (char)env->inv_letters[slot];
@@ -285,7 +277,7 @@ static void nethack_wear_takeoff_conflict(Nethack* env, int slot) {
         int gi = env->inv_glyphs[i] - NH_GLYPH_OBJ_OFF;
         int cat_i = (gi >= 0 && gi < NH_NUM_OBJECTS) ? nh_obj_armcat[gi] : -1;
         if (cat_i == cat_new && i != slot) {
-            nethack_item_use(env, 'T', NH_ND("take off"), NULL, i, NULL, NULL);
+            nethack_item_use(env, 'T', "take off", NULL, i, NULL, NULL);
             return;
         }
     }
@@ -301,7 +293,7 @@ static void nethack_verb_wield(Nethack* env, int slot, int* bad_pick) {
         env->stats.verb_uses[NETHACK_ACT_WIELD]++;
         return;
     }
-    nethack_item_use(env, 'w', NH_ND("wield"), NULL, slot, &env->stats.verb_uses[NETHACK_ACT_WIELD], bad_pick);
+    nethack_item_use(env, 'w', "wield", NULL, slot, &env->stats.verb_uses[NETHACK_ACT_WIELD], bad_pick);
 }
 
 // ride an engrave dialogue typing C: the dust --More-- raises xwait ALONGSIDE the getlin — clear it before typing; decline
