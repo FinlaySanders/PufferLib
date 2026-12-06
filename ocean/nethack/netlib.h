@@ -4,8 +4,7 @@
 
 // object tables
 
-// object-type -> armor slot (ARM_SUIT=0..ARM_SHIRT=6, -1 = not armor), indexed
-// by otyp = glyph - NH_GLYPH_OBJ_OFF; generated from the engine's objects[]
+// object types (otyp = glyph - NH_GLYPH_OBJ_OFF); their armour categories come from ph_obj_armor_category
 #define NH_NUM_OBJECTS 453
 #define NH_GLYPH_OBJ_OFF 1906
 
@@ -54,8 +53,6 @@ static inline int nethack_app_index(int otyp) {
 #define NH_GRID (NH_ROWS * NH_COLS)
 
 // encoder views (GPU-side): egocentric crop + 5x5 patches over the grid
-#define NETHACK_CROP 9
-#define NETHACK_CROP_GRID (NETHACK_CROP * NETHACK_CROP)
 
 #define NETHACK_NUM_OCLASSES 18 // MAXOCLASSES; inv_oclasses pads with 18
 #define NETHACK_OFF_GLYPHS 0

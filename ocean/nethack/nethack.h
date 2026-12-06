@@ -127,12 +127,6 @@ struct Env {
 // init
 
 // demo-only obs planes; NULL in training (fills skipped)
-static unsigned char* nethack_color_sink;
-static unsigned char* nethack_invstr_sink;
-static unsigned char* nethack_tty_chars_sink;
-static signed char* nethack_tty_colors_sink;
-static unsigned char* nethack_tty_cursor_sink;
-static const char* nethack_options_override; // demo-only; NULL = default options
 
 static int nethack_want_chars; // renderers/demo bind the char grid; training leaves it unfilled
 static void nethack_bind_obs(Nethack* env) {
@@ -140,11 +134,6 @@ static void nethack_bind_obs(Nethack* env) {
     memset(o, 0, sizeof(*o));
     o->glyphs = env->glyphs = env->glyphs_local; // the engine updates the map and the item state in place; they persist across resets
     o->inv_state = env->inv_state;
-    o->colors = nethack_color_sink;
-    o->inv_strs = nethack_invstr_sink;
-    o->tty_chars = nethack_tty_chars_sink;
-    o->tty_colors = nethack_tty_colors_sink;
-    o->tty_cursor = nethack_tty_cursor_sink;
     o->blstats = env->blstats;
     o->chars = nethack_want_chars ? env->chars : NULL;
     o->message = env->message;
@@ -163,15 +152,14 @@ static void nethack_init_settings(Nethack* env) {
     c->data_dir = getenv("NETHACKDIR") ? getenv("NETHACKDIR") : "./vendor/pufferhack/build/dat";
     if (!ph_vardir_make(env->vardir, sizeof(env->vardir))) { fprintf(stderr, "nethack: cannot make a game directory\n"); exit(1); }
     c->var_dir = env->vardir; // the record one game writes is read by the next
-    c->options_file = ph_options_file(nethack_options_override ? nethack_options_override
-        : nethack_want_chars ? NETHACK_DEFAULT_OPTIONS : NETHACK_TRAIN_DEFAULT_OPTIONS);
+    c->options_file = ph_options_file(nethack_want_chars ? NETHACK_DEFAULT_OPTIONS : NETHACK_TRAIN_DEFAULT_OPTIONS);
     c->underfoot_glyphs = 1; // underfoot shows objects
     c->true_glyphs = 1; // discovered types render as true glyphs on the map
     c->seeded = c->seeded_clock = 1; // the game and its clock (moon phase) from the env's seed
     const char* ver = getenv("NETHACK_VERSION"); // 367: NetHack 3.6.7 as NLE 1.3.0 plays it (default 3.6.6)
     c->version = ver && !strcmp(ver, "367") ? 367 : 0;
     const char* skip_logs = getenv("NLE_SKIP_GAMELOGS"); // nothing reads the log files unless asked for (recorders)
-    c->skip_gamelogs = skip_logs ? (*skip_logs && *skip_logs != '0') : (!nethack_options_override && !nethack_want_chars);
+    c->skip_gamelogs = skip_logs ? (*skip_logs && *skip_logs != '0') : !nethack_want_chars;
 }
 
 void init(Nethack* env) {
@@ -257,8 +245,8 @@ static void nethack_do_reset(Nethack* env) {
 
     // seed advance
     env->seed = env->seed * 6364136223846793005UL + 1442695040888963407UL;
-    // engine-random character per reset; identity read back after start (the demo's NH_ROLE options stay across deaths)
-    if (env->multi_role != 0.0f && !nethack_options_override)
+    // engine-random character per reset; identity read back after start
+    if (env->multi_role != 0.0f)
         env->cfg.options_file = ph_options_file(nethack_want_chars
             ? "name:Agent,role:random,race:random,gender:random,align:random," NETHACK_OPTIONS_TAIL "!status_updates"
             : "name:Agent,role:random,race:random,gender:random,align:random," NETHACK_TRAIN_TAIL "!status_updates");
@@ -278,7 +266,6 @@ static void nethack_do_reset(Nethack* env) {
         env->gend_idx = (g == 1) ? 1 : 0;
     }
     ph_refresh(env->ctx, &env->obs); // full fill: prev_* seeds read blstats
-    if (nethack_msg_tap) nethack_msg_tap(env); // welcome arrives pre-step
 
     env->prev_score = 0;
     env->prev_exp = env->blstats[PH_BL_EXP];
