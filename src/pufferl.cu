@@ -1381,7 +1381,7 @@ static void* sched_slot_main(void* arg) {
     cudaSetDevice(p->hypers.gpu_id); cublas_init_handle(); infer_lt_init(); gru_stack_init((int)p->policies[0].buffer_states[s].shape[2]); long gru_ver = -1, g512_ver = -1;
     cudaStream_t stream = p->streams[s]; cublas_init_stream(stream);
 #ifdef PUFFER_NETHACK
-    nh_thread_no_splitk = getenv("NH_NO_SPLITK") && atoi(getenv("NH_NO_SPLITK"));
+    nh_thread_no_splitk = 1;
     nethack_streams_init();
 #endif
     if (green_wide()) { /* wide twin of this slot's stream: same priority, all SMs */
@@ -1391,7 +1391,7 @@ static void* sched_slot_main(void* arg) {
     cudaEvent_t pf_ev; cudaEventCreateWithFlags(&pf_ev, cudaEventDisableTiming);
     bool dup_h2d = getenv("PUF_SCHED_DUP_H2D") && atoi(getenv("PUF_SCHED_DUP_H2D")); obs_t* dup_obs = NULL; unsigned char* dup_mask = NULL;
     if (dup_h2d) { assert(cudaMalloc(&dup_obs, (size_t)vec->sched->infer.cap * OBS_SIZE * sizeof(obs_t)) == cudaSuccess); assert(cudaMalloc(&dup_mask, (size_t)vec->sched->infer.cap * vec->mask_size) == cudaSuccess); }
-    if (getenv("NH_NO_SPLITK") && atoi(getenv("NH_NO_SPLITK"))) cublasSetWorkspace(cublas_handle(stream), NULL, 0); /* no split-K for this slot's plain GEMMs */
+    cublasSetWorkspace(cublas_handle(stream), NULL, 0); /* no split-K for this slot's plain GEMMs either (a row must not depend on its batch size) */
     if (const char* cpus = getenv("PUF_SCHED_SLOT_CPUS")) { int c = -1, i = 0; char buf[256]; snprintf(buf, sizeof buf, "%s", cpus); for (char* tok = strtok(buf, ","); tok; tok = strtok(NULL, ","), i++) if (i == s) c = atoi(tok); if (c >= 0) ep_pin_cpu(c); }
     else if (getenv("PUF_CPU_AFFINITY") && s < 8) ep_pin_cpu(2 * s + 1); /* P-core SMT siblings, like the pool's submitters */
     int R = vec->agents_per_buf, H = p->hypers.horizon; long mask = vec->mask_size; EnvSched* es = vec->sched;

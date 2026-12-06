@@ -223,7 +223,7 @@ struct NhEpiloguePlan {
 };
 thread_local std::vector<NhEpiloguePlan> nh_epilogue_plans;
 thread_local bool nh_fused_br_active = false;
-thread_local int nh_thread_no_splitk = 0; /* set on inference (slot) threads under NH_NO_SPLITK: every fused plan they create forbids split-K, whatever its M */
+thread_local int nh_thread_no_splitk = 0; /* set on inference (slot) threads: every fused plan they create forbids split-K, whatever its M */
 static int nh_fused_br_mode = getenv("NH_FUSED_BR") ? atoi(getenv("NH_FUSED_BR")) : 0;
 
 static bool nh_fused_br(Prec* input, Prec* weights, Prec* output, Prec bias, cudaStream_t stream) {
@@ -289,8 +289,8 @@ static bool nh_fused_br(Prec* input, Prec* weights, Prec* output, Prec bias, cud
         cublasLtMatmulPreference_t pref;
         assert(cublasLtMatmulPreferenceCreate(&pref) == CUBLAS_STATUS_SUCCESS);
         size_t workspace = 4UL << 20;
-        static int no_splitk = getenv("NH_NO_SPLITK") ? atoi(getenv("NH_NO_SPLITK")) : 0;
-        if (no_splitk && (M <= 1024 || nh_thread_no_splitk)) { /* inference plans: forbid split-K so each matmul is one kernel with one summation order */
+        if (M <= 1024 || nh_thread_no_splitk) { /* inference plans never split K: the scheduler's batch size depends on timing, and a split-K
+                                                  plan for one size sums in another order than the plan for the next, so same-seed runs diverge */
             workspace = 0; uint32_t red = CUBLASLT_REDUCTION_SCHEME_NONE;
             assert(cublasLtMatmulPreferenceSetAttribute(pref,CUBLASLT_MATMUL_PREF_REDUCTION_SCHEME_MASK,&red,sizeof(red)) == CUBLAS_STATUS_SUCCESS);
         }
