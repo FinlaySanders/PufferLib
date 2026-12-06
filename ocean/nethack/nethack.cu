@@ -1899,9 +1899,10 @@ static void create_nethack_encoder(Encoder* enc) {
 
 #include <mma.h>
 // ---- decoder: verb, direction and value logits, and pointer heads over the inventory and spell keys ----
-// Output row (NH_DEC_OD + 1): [31 verbs | 13 heads x 55 slots | 6 x 8 directions | 8 spells | value]. Verbs, directions
-// and the value are one linear (lin_w). Head h scores inventory slot i by exp(ltau_h) (q_h / |q_h|) . k_i with
-// q = W_q x and k_i = W_k s_i (s_i the slot's rep: the encoder's keys); the CAST head scores spell s by q_cast . key_s / 4.
+// Output row (NH_DEC_OD + 1): [31 verbs | 13 heads x 55 slots | 6 x 8 directions | 8 spells | value]. Every policy head scores an
+// option by exp(ltau) (q / |q|) . k: the query's length is divided out, the key's is free. Verbs and directions: q = x (the
+// decoder input), keys the lin_w rows, tau[NH_HEADS + 1] and tau[NH_HEADS + 2]. Inventory head h: q_h = W_q x, k_i = W_k s_i (s_i
+// the slot's rep: the encoder's keys), tau[h]. CAST: q_cast = W_q x, the spell keys, tau[NH_HEADS]. The value row is linear.
 // lin_w and q_w are adjacent parameters, so [lin | q] rows come from one GEMM. One warp per sample does the rest.
 
 static constexpr int NH_DIRS = 8, NH_DIRHEADS = 6; // move|run|kick|throw|zap|apply
@@ -1927,10 +1928,11 @@ struct NethackDecoderActivations {
     NethackEncoderActivations* enc; // the keys: enc->inv_out, enc->spk_keys
     bool training;
     Prec x;                         // training: the input, kept for the backward
-    Prec out, lq, qn, slot_logits;  // logits | value; [lin | q] rows; query norms (training); slot logits (rollout sampler)
+    Prec out, lq, qn, xn, slot_logits; // logits | value; [lin | q] rows; query norms (training); |x|; slot logits (rollout sampler)
     Prec grad_out, dlq, grad_input, keygrad, spdk;
     Int keyflag;                    // bytes: which rows of keygrad (bit 0) and spdk (bit 1) hold grads
     Long tau_acc;                   // 2^24 fixed point, re-zeroed by the reduce
+    Float cb;                       // per sample: (sum over verb and direction logits of g z) / |x|^2, the dx correction
     Prec lin_wgrad, q_wgrad, k_wgrad, tau_grad;
 };
 
@@ -1962,7 +1964,8 @@ __device__ __forceinline__ void nhd_kk(NhdSmem& m, const nvcuda::wmma::fragment<
 // forward, warp per sample: the full output row (out) or, for the rollout sampler, the slot logits alone
 __global__ void __launch_bounds__(128) nh_dec_fwd_kernel(precision_t* __restrict__ out, precision_t* __restrict__ slots,
         precision_t* __restrict__ qn, const precision_t* __restrict__ lq, const precision_t* __restrict__ keys,
-        const precision_t* __restrict__ spk, const precision_t* __restrict__ W, const precision_t* __restrict__ tau, int B) {
+        const precision_t* __restrict__ spk, const precision_t* __restrict__ W, const precision_t* __restrict__ tau,
+        const precision_t* __restrict__ xn, int B) {
     using namespace nvcuda;
     __shared__ __align__(32) NhdSmem sm[nhd::WPB]; __shared__ __align__(32) __nv_bfloat16 Ws[256];
     __shared__ __align__(16) __nv_bfloat16 Ls[nhd::WPB][NH_OD1 + 1];
@@ -2001,13 +2004,15 @@ __global__ void __launch_bounds__(128) nh_dec_fwd_kernel(precision_t* __restrict
         return;
     }
     const precision_t* lin = lq + (int64_t)b * NH_LQ;
-    for (int c = lane; c < NH_ACTIONS; c += 32) L[c] = lin[c];
-    for (int c = lane; c < NH_DIRHEADS * NH_DIRS; c += 32) L[NH_ACTIONS + NH_SLOT_OD + c] = lin[NH_ACTIONS + c];
-    if (lane < NH_SPELL_SLOTS) { // CAST: q_cast . key_s / 4
+    float xb = to_float(xn[b]), tv = expf(to_float(tau[NH_HEADS + 1])), td = expf(to_float(tau[NH_HEADS + 2]));
+    for (int c = lane; c < NH_ACTIONS; c += 32) L[c] = from_float(tv * to_float(lin[c]) / xb);
+    for (int c = lane; c < NH_DIRHEADS * NH_DIRS; c += 32) L[NH_ACTIONS + NH_SLOT_OD + c] = from_float(td * to_float(lin[NH_ACTIONS + c]) / xb);
+    float nc = __shfl_sync(0xffffffffu, nv, NH_HEADS); // |q_cast|
+    if (lane < NH_SPELL_SLOTS) { // CAST: exp(tau) q_cast . key_s / |q_cast|
         const precision_t* ks = spk + ((int64_t)b * NH_SPELL_SLOTS + lane) * NH_SPKEY;
         float dot = 0.0f;
         for (int k = 0; k < NH_SPKEY; k++) dot += __bfloat162float(m.Q[NH_HEADS * 16 + k]) * to_float(ks[k]);
-        L[NH_SPELL_BASE + lane] = from_float(dot * 0.25f);
+        L[NH_SPELL_BASE + lane] = from_float(expf(to_float(tau[NH_HEADS])) * dot / nc);
     }
     if (lane == 0) L[NH_DEC_OD] = lin[NH_DEC_LIN - 1];
     __syncwarp();
@@ -2021,7 +2026,7 @@ __global__ void __launch_bounds__(128) nh_dec_bwd_kernel(precision_t* __restrict
         precision_t* __restrict__ keygrad, precision_t* __restrict__ spdk, unsigned char* __restrict__ keyflag, const precision_t* __restrict__ g,
         const precision_t* __restrict__ out, const precision_t* __restrict__ lq, const precision_t* __restrict__ qn,
         const precision_t* __restrict__ keys, const precision_t* __restrict__ spk, const precision_t* __restrict__ W,
-        const precision_t* __restrict__ tau, int B) {
+        const precision_t* __restrict__ tau, const precision_t* __restrict__ xn, float* __restrict__ cb, int B) {
     using namespace nvcuda;
     __shared__ __align__(32) NhdSmem sm[nhd::WPB]; __shared__ __align__(32) NhdSmemB smb[nhd::WPB];
     int w = threadIdx.x / 32, lane = threadIdx.x % 32;
@@ -2032,14 +2037,26 @@ __global__ void __launch_bounds__(128) nh_dec_bwd_kernel(precision_t* __restrict
     wmma::fragment<wmma::matrix_b, 16, 16, 16, __nv_bfloat16, wmma::col_major> wcol; wmma::load_matrix_sync(wcol, Ws, 16);
     wmma::fragment<wmma::matrix_b, 16, 16, 16, __nv_bfloat16, wmma::row_major> wrow; wmma::load_matrix_sync(wrow, Ws, 16);
     float tvh = lane < NH_HEADS ? expf(to_float(tau[lane])) : 0.0f;
+    const float tvd[3] = {expf(to_float(tau[NH_HEADS + 1])), expf(to_float(tau[NH_HEADS + 2])), expf(to_float(tau[NH_HEADS]))}; // verbs, directions, CAST
     wmma::fragment<wmma::accumulator, 16, 16, 16, float> dwacc; wmma::fill_fragment(dwacc, 0.0f);
     __syncwarp();
     for (int b = blockIdx.x * nhd::WPB + w; b < B; b += gridDim.x * nhd::WPB) {
         const precision_t* gr = g + (int64_t)b * NH_OD1;
         precision_t* d = dlq + (int64_t)b * NH_LQ;
-        // lin rows: verbs, directions, value (pad rows zero); CAST query and spell key grads
-        for (int c = lane; c < NH_DEC_PAD; c += 32)
-            d[c] = c < NH_ACTIONS ? gr[c] : c < NH_DEC_LIN - 1 ? gr[NH_ACTIONS + NH_SLOT_OD + c - NH_ACTIONS] : c == NH_DEC_LIN - 1 ? gr[NH_DEC_OD] : from_float(0.0f);
+        // lin rows: z_r = T w_r.x / |x|, so dlq_r = g_r T / |x| (the GEMMs give dW and the first dx term), dtau = sum g z, and
+        // the dx correction -(sum g z) x / |x|^2 is applied after the dx GEMM; the value row is linear, pad rows zero
+        const precision_t* orw = out + (int64_t)b * NH_OD1;
+        float xb = to_float(xn[b]), gzv = 0.0f, gzd = 0.0f;
+        for (int c = lane; c < NH_DEC_PAD; c += 32) {
+            if (c < NH_DEC_LIN - 1) {
+                int col = c < NH_ACTIONS ? c : NH_ACTIONS + NH_SLOT_OD + c - NH_ACTIONS;
+                float gc = to_float(gr[col]), gz = gc * to_float(orw[col]);
+                if (c < NH_ACTIONS) gzv += gz; else gzd += gz;
+                d[c] = from_float(gc * tvd[c < NH_ACTIONS ? 0 : 1] / xb);
+            } else d[c] = c == NH_DEC_LIN - 1 ? gr[NH_DEC_OD] : from_float(0.0f);
+        }
+        for (int o = 16; o; o >>= 1) { gzv += __shfl_xor_sync(0xffffffffu, gzv, o); gzd += __shfl_xor_sync(0xffffffffu, gzd, o); }
+        if (lane == 0) { nh_fx_add(&tau_acc[NH_HEADS + 1], gzv); nh_fx_add(&tau_acc[NH_HEADS + 2], gzd); cb[b] = (gzv + gzd) / (xb * xb); }
         constexpr int NJ = (NH_SLOT_OD + 31) / 32;
         __nv_bfloat16 gv[NJ];
         unsigned nz = 0;
@@ -2048,15 +2065,18 @@ __global__ void __launch_bounds__(128) nh_dec_bwd_kernel(precision_t* __restrict
         float gs = lane < NH_SPELL_SLOTS ? to_float(gr[NH_SPELL_BASE + lane]) : 0.0f;
         bool ptr = __any_sync(0xffffffffu, nz != 0), cast = __any_sync(0xffffffffu, gs != 0.0f);
         if (lane == 0) keyflag[b] = ptr | cast << 1;
-        if (lane < NH_SPKEY) { // CAST: dq_cast = sum_s g_s key_s / 4, spell key grads g_s q_cast / 4
-            float qk = to_float(lq[(int64_t)b * NH_LQ + NH_DEC_PAD + NH_HEADS * 16 + lane]), dqk = 0.0f;
+        if (lane < NH_SPKEY) { // CAST, z_s = T q.k_s / n (n = |q_cast|): dq = (T sum_s g_s k_s - q (sum_s g_s z_s) / n) / n, dk_s = T g_s q / n
+            float qk = to_float(lq[(int64_t)b * NH_LQ + NH_DEC_PAD + NH_HEADS * 16 + lane]), dqk = 0.0f, gzs = 0.0f;
+            float nc = to_float(qn[(int64_t)b * NH_QHEADS + NH_HEADS]);
             for (int sl = 0; sl < NH_SPELL_SLOTS; sl++) {
                 float gsl = __shfl_sync(0x0000ffffu, gs, sl);
                 if (!cast) continue;
-                dqk += 0.25f * gsl * to_float(spk[((int64_t)b * NH_SPELL_SLOTS + sl) * NH_SPKEY + lane]);
-                spdk[((int64_t)b * NH_SPELL_SLOTS + sl) * NH_SPKEY + lane] = from_float(0.25f * gsl * qk);
+                dqk += tvd[2] * gsl * to_float(spk[((int64_t)b * NH_SPELL_SLOTS + sl) * NH_SPKEY + lane]);
+                gzs += gsl * to_float(orw[NH_SPELL_BASE + sl]);
+                spdk[((int64_t)b * NH_SPELL_SLOTS + sl) * NH_SPKEY + lane] = from_float(tvd[2] * gsl * qk / nc);
             }
-            d[NH_DEC_PAD + NH_HEADS * 16 + lane] = from_float(dqk);
+            d[NH_DEC_PAD + NH_HEADS * 16 + lane] = from_float((dqk - qk * gzs / nc) / nc);
+            if (lane == 0 && gzs != 0.0f) nh_fx_add(&tau_acc[NH_HEADS], gzs);
         }
         if (!ptr) { // no pointer head used: every slot grad is +-0, so the pointer queries' grads are +0
             for (int e = lane; e < NH_HEADS * 16 / 8; e += 32) ((uint4*)(d + NH_DEC_PAD))[e] = make_uint4(0, 0, 0, 0);
@@ -2133,6 +2153,22 @@ __global__ void __launch_bounds__(128) nh_dec_bwd_kernel(precision_t* __restrict
     for (int e = threadIdx.x; e < 256; e += blockDim.x) { float a = 0.0f; for (int k = 0; k < nhd::WPB; k++) a += ((const float*)sm[k].S)[e]; g_nhd_part[blockIdx.x][e] = a; }
 }
 // blocks 0 .. 7: dW_k (32 entries each, the G partials in fixed order); block 8: dtau, re-zeroing its accumulators
+// |x| + 1e-6 per row of the decoder input (bf16, as the query norms), warp per row
+__global__ void nh_dec_xnorm_kernel(precision_t* __restrict__ xn, const precision_t* __restrict__ x, int B, int H) {
+    int row = blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32, lane = threadIdx.x % 32;
+    if (row >= B) return;
+    float ss = 0.0f;
+    for (int k = lane; k < H; k += 32) { float v = to_float(x[(int64_t)row * H + k]); ss += v * v; }
+    for (int o = 16; o; o >>= 1) ss += __shfl_xor_sync(0xffffffffu, ss, o);
+    if (lane == 0) xn[row] = from_float(sqrtf(ss) + 1e-6f);
+}
+// dx -= cb x: the verb and direction heads' |x| term
+__global__ void nh_dec_xfix_kernel(precision_t* __restrict__ dx, const precision_t* __restrict__ x, const float* __restrict__ cb, int B, int H) {
+    int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= (int64_t)B * H) return;
+    float c = cb[i / H];
+    if (c != 0.0f) dx[i] = from_float(to_float(dx[i]) - c * to_float(x[i]));
+}
 __global__ void __launch_bounds__(256) nh_dec_reduce_kernel(precision_t* __restrict__ dW, precision_t* __restrict__ dtau, long* __restrict__ tau_acc) {
     __shared__ float part[32][9];
     if (blockIdx.x == 8) {
@@ -2162,15 +2198,16 @@ static Prec nethack_decoder_forward(void* w, void* activations, Prec input, cuda
     NethackEncoderActivations* ea = a->enc;
     Prec Wlq = nh_dec_cat(dw->lin_w, dw->q_w);
     puf_mm(&input, &Wlq, &a->lq, stream);
+    nh_dec_xnorm_kernel<<<(B + 7) / 8, 256, 0, stream>>>(a->xn.data, input.data, B, dw->hidden_dim);
     if (a->training) { a->x = input; g_dec_grad_fused = a->grad_out.data; }
     else if (g_dec_fold) { // the sampler assembles the row: [lin | q] rows as its tmp (stride NH_LQ) and its queries (stride NH_LQ / 16 heads)
-        nh_dec_fwd_kernel<<<(B + nhd::WPB - 1) / nhd::WPB, 32 * nhd::WPB, 0, stream>>>(NULL, a->slot_logits.data, NULL, a->lq.data, ea->inv_out.data, ea->spk_keys.data, dw->k_w.data, dw->tau.data, B);
+        nh_dec_fwd_kernel<<<(B + nhd::WPB - 1) / nhd::WPB, 32 * nhd::WPB, 0, stream>>>(NULL, a->slot_logits.data, NULL, a->lq.data, ea->inv_out.data, ea->spk_keys.data, dw->k_w.data, dw->tau.data, a->xn.data, B);
         g_dec_src = {a->lq.data, a->slot_logits.data, a->lq.data, ea->spk_keys.data, NH_ACTIONS, NH_SLOT_OD, NH_SPELL_BASE, NH_SPELL_SLOTS, NH_LQ, NH_DEC_LIN,
-                     NH_LQ / 16, (NH_DEC_PAD + NH_HEADS * 16) / 16, NH_INV_HID, NH_SPKEY, NH_OD1};
+                     NH_LQ / 16, (NH_DEC_PAD + NH_HEADS * 16) / 16, NH_INV_HID, NH_SPKEY, NH_OD1, dw->tau.data, a->xn.data, NH_HEADS};
         return a->out;
     }
     nh_dec_fwd_kernel<<<(B + nhd::WPB - 1) / nhd::WPB, 32 * nhd::WPB, 0, stream>>>(a->out.data, NULL, a->training ? a->qn.data : NULL, a->lq.data,
-        ea->inv_out.data, ea->spk_keys.data, dw->k_w.data, dw->tau.data, B);
+        ea->inv_out.data, ea->spk_keys.data, dw->k_w.data, dw->tau.data, a->xn.data, B);
     return a->out;
 }
 static Prec nethack_decoder_backward(void* w, void* activations, Float grad_logits, Float grad_logstd, Float grad_value, cudaStream_t stream) {
@@ -2182,11 +2219,12 @@ static Prec nethack_decoder_backward(void* w, void* activations, Float grad_logi
     if (!(g_dec_grad_fused_on && g_dec_grad_fused == a->grad_out.data))
         assemble_decoder_grad<<<grid_size(B * NH_OD1), BLOCK_SIZE, 0, stream>>>(a->grad_out.data, grad_logits.data, grad_value.data, B, NH_DEC_OD, NH_OD1);
     nh_dec_bwd_kernel<<<nhd::G, 32 * nhd::WPB, 0, stream>>>(a->dlq.data, a->tau_acc.data, a->keygrad.data, a->spdk.data, (unsigned char*)a->keyflag.data, a->grad_out.data, a->out.data,
-        a->lq.data, a->qn.data, ea->inv_out.data, ea->spk_keys.data, dw->k_w.data, dw->tau.data, B);
+        a->lq.data, a->qn.data, ea->inv_out.data, ea->spk_keys.data, dw->k_w.data, dw->tau.data, a->xn.data, a->cb.data, B);
     nh_dec_reduce_kernel<<<9, 256, 0, stream>>>(a->k_wgrad.data, a->tau_grad.data, a->tau_acc.data);
     Prec dWlq = nh_dec_cat(a->lin_wgrad, a->q_wgrad), Wlq = nh_dec_cat(dw->lin_w, dw->q_w);
     puf_mm_tn(&a->dlq, &a->x, &dWlq, stream);
     puf_mm_nn(&a->dlq, &Wlq, &a->grad_input, stream);
+    nh_dec_xfix_kernel<<<grid_size(B * dw->hidden_dim), BLOCK_SIZE, 0, stream>>>(a->grad_input.data, a->x.data, a->cb.data, B, dw->hidden_dim);
     return a->grad_input;
 }
 
@@ -2214,13 +2252,14 @@ static void nethack_decoder_reg_train(void* w, void* activations, Allocator* act
     NethackDecoderWeights* dw = (NethackDecoderWeights*)w;
     NethackDecoderActivations* a = (NethackDecoderActivations*)activations;
     *a = {}; a->training = true;
-    a->out = {.shape = {B, NH_OD1}}; a->lq = {.shape = {B, NH_LQ}}; a->qn = {.shape = {B, NH_QHEADS}};
+    a->out = {.shape = {B, NH_OD1}}; a->lq = {.shape = {B, NH_LQ}}; a->qn = {.shape = {B, NH_QHEADS}}; a->xn = {.shape = {B}}; a->cb = {.shape = {B}};
     a->grad_out = {.shape = {B, NH_OD1}}; a->dlq = {.shape = {B, NH_LQ}}; a->grad_input = {.shape = {B, dw->hidden_dim}};
     a->keygrad = {.shape = {B, NH_INV_FLAT}}; a->spdk = {.shape = {B, NH_SPELL_SLOTS * NH_SPKEY}}; a->tau_acc = {.shape = {NH_TAU_PAD}};
     a->lin_wgrad = {.shape = {NH_DEC_PAD, dw->hidden_dim}}; a->q_wgrad = {.shape = {NH_QDIM, dw->hidden_dim}};
     a->k_wgrad = {.shape = {NH_INV_HID, NH_INV_HID}}; a->tau_grad = {.shape = {NH_TAU_PAD}};
-    Prec* p[] = {&a->out, &a->lq, &a->qn, &a->grad_out, &a->dlq, &a->grad_input, &a->keygrad, &a->spdk};
+    Prec* p[] = {&a->out, &a->lq, &a->qn, &a->xn, &a->grad_out, &a->dlq, &a->grad_input, &a->keygrad, &a->spdk};
     for (Prec* t : p) alloc_register(acts, t);
+    alloc_register(acts, &a->cb);
     a->keyflag = {.shape = {(B + 3) / 4}};
     alloc_register(acts, &a->keyflag); alloc_register(acts, &a->tau_acc);
     alloc_register(grads, &a->lin_wgrad); alloc_register(grads, &a->q_wgrad);
@@ -2234,8 +2273,8 @@ static void nethack_decoder_reg_rollout(void* w, void* activations, Allocator* a
     (void)w;
     NethackDecoderActivations* a = (NethackDecoderActivations*)activations;
     a->enc = nh_enc_last;
-    a->out = {.shape = {B, NH_OD1}}; a->lq = {.shape = {B, NH_LQ}}; a->slot_logits = {.shape = {B, NH_SLOT_OD}};
-    alloc_register(alloc, &a->out); alloc_register(alloc, &a->lq); alloc_register(alloc, &a->slot_logits);
+    a->out = {.shape = {B, NH_OD1}}; a->lq = {.shape = {B, NH_LQ}}; a->xn = {.shape = {B}}; a->slot_logits = {.shape = {B, NH_SLOT_OD}};
+    alloc_register(alloc, &a->out); alloc_register(alloc, &a->lq); alloc_register(alloc, &a->xn); alloc_register(alloc, &a->slot_logits);
 }
 static void* nethack_decoder_create_weights(void* self) {
     Decoder* d = (Decoder*)self;
