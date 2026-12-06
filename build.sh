@@ -226,10 +226,8 @@ SRC_FILE=${SRC_FILE:-$SRC_DIR/$ENV.c}
 
 if [ "$(uname -m)" = "x86_64" ]; then
     SIMD_FLAGS=(-mavx2 -mfma)
-    NVCC_HOST_SIMD=(-Xcompiler=-mavx2) # env code in the trainer gets its AVX2 paths; no FMA (contraction changes reward rounding)
 else
     SIMD_FLAGS=()
-    NVCC_HOST_SIMD=()
 fi
 if [ -n "$DEBUG" ] || [ "$MODE" = "local" ]; then
     CLANG_OPT=(-g -O0 "${CLANG_WARN[@]}" "${SANITIZE_FLAGS[@]}" "${SIMD_FLAGS[@]}")
@@ -514,7 +512,6 @@ if [ "$MODE" = "native" ]; then
 	    -DPUFFERLIB_BUILD_MAIN \
 	    -Xcompiler=-DPLATFORM_DESKTOP \
 	    -Xcompiler=-fopenmp \
-	    "${NVCC_HOST_SIMD[@]}" \
 	    "${NVCC_NARROW[@]}" \
 	    "${EXTRA_CFLAGS[@]}" \
 	    $PRECISION \
