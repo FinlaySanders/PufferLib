@@ -11,7 +11,7 @@ static void (*nethack_msg_tap)(Nethack* env);
 // stock getpos waits for a key: answer with the headless engine's choice, the hero's square ('@' then '.') or ESC where ESC
 // aborts; the 16th answer in one action is ESC either way (every caller leaves on ESC; #wizsmell asks again after each pick)
 #define NETHACK_GETPOS_ANSWERS 16
-__attribute__((cold, noinline)) static void nethack_answer_getpos(Nethack* env) {
+static void nethack_answer_getpos(Nethack* env) {
     if (env->gp_len != env->stats.length) env->gp_len = env->stats.length, env->gp_n = 0;
     for (int s; env->gp_n < NETHACK_GETPOS_ANSWERS && !env->obs.done && (s = nle_in_getpos(env->ctx)); ) {
         int esc = s != 1 || env->gp_n == NETHACK_GETPOS_ANSWERS - 1;

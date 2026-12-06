@@ -687,16 +687,8 @@ static void nethack_do_reset(Nethack* env) {
               "align:random," NETHACK_OPTIONS_TAIL "!status_updates"
             : "name:Agent,role:random,race:random,gender:random,"
               "align:random," NETHACK_TRAIN_TAIL "!status_updates";
-        // the rc path is a function of the options text: hashed and formatted once per thread, the file checked every reset
-        static __thread const char* rc_key;
-        static __thread char rc_opt[520];
-        static __thread size_t rc_len;
-        if (rc_key != opts) {
-            char rcp[512];
-            rc_len = (size_t)snprintf(rc_opt, sizeof(rc_opt), "@%s", nethack_rc_path_opts(rcp, sizeof(rcp), opts));
-            rc_key = opts;
-        } else nethack_rc_ensure(rc_opt + 1, opts);
-        memcpy(env->settings.options, rc_opt, rc_len + 1);
+        char rcp[512];
+        snprintf(env->settings.options, sizeof(env->settings.options), "@%s", nethack_rc_path_opts(rcp, sizeof(rcp), opts));
     }
     env->settings.initial_seeds.seeds[0] = env->seed;
     env->settings.initial_seeds.seeds[1] = env->seed ^ 0x9E3779B97F4A7C15UL;
