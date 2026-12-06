@@ -52,7 +52,7 @@ static void nethack_item_cands(const Nethack* env, unsigned long long* cand_out,
         wep_cursed |= cur & ((unsigned long long)((s5 >> 1) & 1) << i);
         class_m[i < inv_n ? env->inv_oclasses[i] : NETHACK_NUM_OCLASSES] |= bit;
         int gn = env->inv_glyphs[i] - NH_GLYPH_OBJ_OFF;
-        catm[(unsigned)gn < NH_NUM_OBJECTS ? nh_obj_armcat[gn] + 1 : 0] |= bit;
+        catm[ph_obj_armor_category(gn) + 1] |= bit;
         cont_m |= (unsigned long long)((unsigned)(gn - 189) <= 194 - 189) << i; // LARGE_BOX .. BAG_OF_HOLDING
     }
     *wand_out = 0;

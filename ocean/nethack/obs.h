@@ -122,7 +122,9 @@ static void nethack_pack_obs(Nethack* env) {
             nh_put16(t, sp + 1);
             t[2] = (unsigned char)(c % NH_COLS - hx), t[3] = (unsigned char)(c / NH_COLS - hy);
             t[4] = (unsigned char)((peace ? 2 : 1) | (det ? 4 : 0) | (pet ? 8 : 0));
-            t[5] = (unsigned char)NH_MON_DIFF[sp], t[6] = (unsigned char)NH_MON_SPEED[sp];
+            int diff, speed;
+            ph_mon_info(sp, &diff, &speed, NULL);
+            t[5] = (unsigned char)diff, t[6] = (unsigned char)speed;
         }
         unsigned char* ip = o + NETHACK_OFF_TOKI;
         memset(ip, 0, NETHACK_V3_K * NETHACK_V3_ITEMF);

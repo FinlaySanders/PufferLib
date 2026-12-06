@@ -537,7 +537,7 @@ static int nethack_net_forward(NethackNet* net, const unsigned char* obs) { // f
         for (int c = 0; c < 7; c++) sf[9 + c] = (float)((st[5] >> c) & 1);
         sf[16] = (float)st[6];
         int ot = inv[slot] - NH_GLYPH_OBJ_OFF; // armor slot category one-hot
-        int cat = (ot >= 0 && ot < NH_NUM_OBJECTS) ? nh_obj_armcat[ot] : -1;
+        int cat = ph_obj_armor_category(ot);
         for (int c = 0; c < 7; c++) sf[17 + c] = cat == c ? 1.0f : 0.0f;
         net->otyp[slot] = (ot >= 0 && ot < NH_NUM_OBJECTS) ? ot : -1;
         net->wld[slot] = sf[10];
@@ -659,7 +659,7 @@ static int nethack_net_forward(NethackNet* net, const unsigned char* obs) { // f
                         o[39] = cheb <= 1 ? 1.f : 0.f;
                         float df = f5 * 0.04f; o[40] = df > 1.f ? 1.f : df;
                         float sp = f6 * (1.0f/24.0f); o[41] = sp > 1.f ? 1.f : sp;
-                        int hb = NH_MON_HAZ[(row - 1) % NH_MONS_STATIC_N];
+                        int hb; ph_mon_info((row - 1) % NETHACK_NUMMONS, NULL, NULL, &hb);
                         for (int hz = 0; hz < 4; hz++) o[42 + hz] = (float)((hb >> hz) & 1);
                     } else {
                         o[36] = (f5 & 1) ? 1.f : 0.f;

@@ -270,12 +270,12 @@ static int nethack_item_use(Nethack* env, int cmd, const char* gate,
 // same-slot armor swap: take off the worn piece first so upgrading is atomic
 static void nethack_wear_takeoff_conflict(Nethack* env, int slot) {
     int gn = env->inv_glyphs[slot] - NH_GLYPH_OBJ_OFF;
-    int cat_new = (gn >= 0 && gn < NH_NUM_OBJECTS) ? nh_obj_armcat[gn] : -1;
+    int cat_new = ph_obj_armor_category(gn);
     if (cat_new < 0) return;
     for (int i = 0; i < NETHACK_INV_SLOTS && env->inv_letters[i]; i++) {
         if (!(env->obs.inv_state[i * PH_INV_STATE_FIELDS + 5] & 1)) continue;
         int gi = env->inv_glyphs[i] - NH_GLYPH_OBJ_OFF;
-        int cat_i = (gi >= 0 && gi < NH_NUM_OBJECTS) ? nh_obj_armcat[gi] : -1;
+        int cat_i = ph_obj_armor_category(gi);
         if (cat_i == cat_new && i != slot) {
             nethack_item_use(env, 'T', "take off", NULL, i, NULL, NULL);
             return;

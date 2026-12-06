@@ -112,32 +112,8 @@ static void nh_glyph_csr_init(void) {
     cudaMemcpyToSymbol(nh_kind_csr_off, ko, sizeof ko); cudaMemcpyToSymbol(nh_kind_csr_glyph, kg, sizeof kg);
     cudaMemcpyToSymbol(nh_sub_csr_off, so, sizeof so); cudaMemcpyToSymbol(nh_sub_csr_glyph, sg, sizeof sg);
 }
-// armor category per otyp (ARM_SUIT 0 .. ARM_SHIRT 6, -1 not armor), device copy of nh_obj_armcat in netlib.h
-static __device__ const signed char nh_obj_armcat_dev[NH_NUM_OBJECTS] = {
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,2,2,2,2,2,2,2,2,2,
-  2,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
-  0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,6,6,5,5,5,
-  5,5,5,5,5,5,5,5,5,1,1,1,1,1,1,1,3,3,3,3,
-  4,4,4,4,4,4,4,4,4,4,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-};
+// armor category per otyp (ARM_SUIT 0 .. ARM_SHIRT 6, -1 not armor), from the engine at start
+static __device__ signed char nh_obj_armcat_dev[NH_NUM_OBJECTS];
 // the otyp a glyph stands for: an object glyph's own, an unidentified-appearance token the otyp of its appearance slot
 // (shuffles stay inside a class or armour group), else -1
 __host__ __device__ __forceinline__ int nh_model_otyp(int g) {
@@ -228,11 +204,16 @@ static void nh_v5_luts_init(void) {
     cudaMemcpy(nh_terrc_lut_dev, ter, NH_GLYPH_VOCAB, cudaMemcpyHostToDevice);
     free(loc); free(ter);
 }
-static unsigned char* nh_haz_lut_dev = NULL; // species -> hazard bits
+static unsigned char* nh_haz_lut_dev = NULL; // species -> hazard bits; also fills the armour categories
 static void nh_haz_lut_init(void) {
     if (nh_haz_lut_dev) return;
-    cudaMalloc(&nh_haz_lut_dev, NH_MONS_STATIC_N);
-    cudaMemcpy(nh_haz_lut_dev, NH_MON_HAZ, NH_MONS_STATIC_N, cudaMemcpyHostToDevice);
+    unsigned char haz[NETHACK_NUMMONS];
+    for (int sp = 0; sp < NETHACK_NUMMONS; sp++) { int h; ph_mon_info(sp, NULL, NULL, &h); haz[sp] = (unsigned char)h; }
+    cudaMalloc(&nh_haz_lut_dev, NETHACK_NUMMONS);
+    cudaMemcpy(nh_haz_lut_dev, haz, NETHACK_NUMMONS, cudaMemcpyHostToDevice);
+    signed char cat[NH_NUM_OBJECTS];
+    for (int ot = 0; ot < NH_NUM_OBJECTS; ot++) cat[ot] = (signed char)ph_obj_armor_category(ot);
+    cudaMemcpyToSymbol(nh_obj_armcat_dev, cat, sizeof cat);
 }
 
 // message trigrams: lowercased chars hashed into NH_MSG_VOCAB buckets
