@@ -46,7 +46,7 @@ static void nethack_engid_conclude(Nethack* env, int a) {
 // where the agent knows type otyp to be: the appearance index the game identified it at (the discoveries list shows it), else
 // the one the agent deduced, else -1
 static int nethack_kn_where(Nethack* env, int otyp) {
-    int s = nle_type_known(env->ctx, otyp);
+    int s = ph_type_known(env->ctx, otyp);
     if (s >= 0) return nethack_app_index(s);
     for (int a = 0; a < NETHACK_APP_N; a++) if (env->kn_otyp[a] == otyp) return a;
     return -1;
@@ -90,7 +90,7 @@ static void nethack_kn_overlay(Nethack* env) {
         if (gl < NETHACK_GLYPH_OBJ_LO || gl >= NETHACK_GLYPH_OBJ_HI) continue;
         int a = nethack_app_index(gl - NETHACK_GLYPH_OBJ_LO);
         if (a < 0) continue;
-        signed char* st = env->obs.inv_state + i * NLE_INV_STATE_FIELDS;
+        signed char* st = env->obs.inv_state + i * PH_INV_STATE_FIELDS;
         // the slot keeps the overlay until the engine re-exports it, which may rewrite the state bytes alone
         if (env->kn_otyp[a] && (env->inv_true[i] == NETHACK_PAD_GLYPH || env->inv_true[i] == NH_GLYPH_OBJ_OFF + env->kn_otyp[a]))
             env->inv_true[i] = (short)(NH_GLYPH_OBJ_OFF + env->kn_otyp[a]), st[6] = 1, st[7] = 0;
@@ -105,7 +105,7 @@ static void nethack_do_engrave_id(Nethack* env) {
     int slot = -1;
     for (int i = 0; i < NETHACK_INV_SLOTS && env->inv_letters[i]; i++) {
         if (env->inv_oclasses[i] != 11
-            || env->obs.inv_state[i * NLE_INV_STATE_FIELDS + 6] != 0) continue;
+            || env->obs.inv_state[i * PH_INV_STATE_FIELDS + 6] != 0) continue;
         int lb = nethack_letter_bit(env->inv_letters[i]);
         if (lb >= 0 && (env->engid_tested & (1ULL << lb))) continue;
         slot = i;

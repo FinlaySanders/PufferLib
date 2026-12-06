@@ -14,8 +14,8 @@
 
 // NH_TTY=1: the map panel shows the game's real tty screen instead of the obs
 static int demo_tty;
-static unsigned char demo_tty_chars[NLE_TERM_LI * NLE_TERM_CO];
-static signed char demo_tty_colors[NLE_TERM_LI * NLE_TERM_CO];
+static unsigned char demo_tty_chars[PH_TERM_LI * PH_TERM_CO];
+static signed char demo_tty_colors[PH_TERM_LI * PH_TERM_CO];
 static unsigned char demo_tty_cursor[2];
 static void demo_note_message(Nethack* env);
 static void demo_view_setup(void) {
@@ -523,7 +523,7 @@ static int nethack_net_forward(NethackNet* net, const unsigned char* obs) { // f
         int g = inv[slot];
         if (g < 0) g = 0;
         if (g >= DEMO_VOCAB) g = DEMO_VOCAB - 1;
-        const signed char* st = invst + slot * NLE_INV_STATE_FIELDS;
+        const signed char* st = invst + slot * PH_INV_STATE_FIELDS;
         float* sf = net->sfeat + slot * DEMO_SFEAT;
         for (int c = 0; c < 4; c++) sf[c] = st[0] == c ? 1.0f : 0.0f;
         int spe_known = st[1] != -128;
@@ -1079,7 +1079,7 @@ static void demo_note_message(Nethack* env) {
 // menucolor-style BUC tint
 static const char* demo_inv_clr(Nethack* env, int i) {
     if (env->inv_oclasses[i] == 12) return "\x1b[33m"; // COIN_CLASS (objclass.h)
-    int buc = env->obs.inv_state[i * NLE_INV_STATE_FIELDS];
+    int buc = env->obs.inv_state[i * PH_INV_STATE_FIELDS];
     return buc == 1 ? "\x1b[31m" : buc == 3 ? "\x1b[32m"
          : buc == 2 ? "\x1b[37m" : "\x1b[36m";
 }
@@ -1128,8 +1128,8 @@ static void demo_map_cell(Nethack* env, int r, int c, int hero) {
 
 // tty map cell: authentic chars/colors from the game's own screen (rows 1..21)
 static void demo_map_cell_tty(int r, int c) {
-    unsigned char ch = demo_tty_chars[(r + 1) * NLE_TERM_CO + (c + 1)];
-    int clr = demo_tty_colors[(r + 1) * NLE_TERM_CO + (c + 1)] & 15;
+    unsigned char ch = demo_tty_chars[(r + 1) * PH_TERM_CO + (c + 1)];
+    int clr = demo_tty_colors[(r + 1) * PH_TERM_CO + (c + 1)] & 15;
     if (!ch || ch == ' ') {
         putchar(' ');
         return;
@@ -1140,7 +1140,7 @@ static void demo_map_cell_tty(int r, int c) {
 #define DEMO_INV_W 42 // inventory pane inner width
 
 // perm_invent pane: doname text grouped by class in game display order
-static unsigned char demo_inv_strs[NLE_INVENTORY_SIZE * NLE_INVENTORY_STR_LENGTH];
+static unsigned char demo_inv_strs[PH_INVENTORY_SIZE * PH_INVENTORY_STR_LENGTH];
 static const int demo_inv_order[] =
     {12, 5, 2, 3, 7, 9, 10, 8, 4, 11, 6, 13, 14, 15, 16, 17, 1};
 static const char* demo_class_name[18] = {0, "Illegal objects", "Weapons",
@@ -1162,7 +1162,7 @@ static int demo_inv_pane(Nethack* env, char lines[][DEMO_INV_W + 8],
                 first = 0;
             }
             snprintf(lines[n], DEMO_INV_W + 8, "%c) %s", env->inv_letters[i],
-                     demo_inv_strs + i * NLE_INVENTORY_STR_LENGTH);
+                     demo_inv_strs + i * PH_INVENTORY_STR_LENGTH);
             clrs[n] = demo_inv_clr(env, i);
             n++;
         }
@@ -1242,14 +1242,14 @@ static void demo_render(Nethack* env, int rate_hz, long steps) {
     demo_box_edge("└", "┘", NULL, NH_COLS);
     demo_inv_row(k++, last, pn, plines, pclrs);
     char title[32];
-    snprintf(title, sizeof(title), "Dlvl:%ld", bl[NLE_BL_DEPTH]);
+    snprintf(title, sizeof(title), "Dlvl:%ld", bl[PH_BL_DEPTH]);
     demo_box_edge("┌", "┐", title, NH_COLS);
     demo_inv_row(k++, last, pn, plines, pclrs);
     for (int r = 0; r < NH_ROWS; r++) {
         printf("│");
         for (int c = 0; c < NH_COLS; c++) {
             if (demo_tty) demo_map_cell_tty(r, c);
-            else demo_map_cell(env, r, c, c == bl[NLE_BL_X] && r == bl[NLE_BL_Y]);
+            else demo_map_cell(env, r, c, c == bl[PH_BL_X] && r == bl[PH_BL_Y]);
         }
         printf("│");
         demo_inv_row(k++, last, pn, plines, pclrs);
@@ -1259,14 +1259,14 @@ static void demo_render(Nethack* env, int rate_hz, long steps) {
     // status box: hitpointbar over the agent name, then the stat line
     demo_box_edge("┌", "┐", NULL, NH_COLS);
     demo_inv_row(k++, last, pn, plines, pclrs);
-    long hp = bl[NLE_BL_HP], hpm = bl[NLE_BL_HPMAX] > 0 ? bl[NLE_BL_HPMAX] : 1;
+    long hp = bl[PH_BL_HP], hpm = bl[PH_BL_HPMAX] > 0 ? bl[PH_BL_HPMAX] : 1;
     static const char* rolenm[13] = {"Archeologist", "Barbarian", "Caveman",
         "Healer", "Knight", "Monk", "Priest", "Rogue", "Ranger", "Samurai",
         "Tourist", "Valkyrie", "Wizard"};
     static const char* racenm[5] = {"human", "elven", "dwarven", "gnomish", "orcish"};
     static const char* alignnm[3] = {"lawful", "neutral", "chaotic"};
     int ir = 0, ic = 0, ig = 0, ia = 0;
-    nle_identity(env->ctx, &ir, &ic, &ig, &ia);
+    ph_identity(env->ctx, &ir, &ic, &ig, &ia);
     char name[40];
     int nl = snprintf(name, sizeof(name), "Agent the %s",
         (ir >= 0 && ir < 13) ? rolenm[ir] : "Puffer");
@@ -1288,26 +1288,26 @@ static void demo_render(Nethack* env, int rate_hz, long steps) {
              (ic >= 0 && ic < 5) ? racenm[ic] : "?");
     demo_line_add(&L, "\x1b[2m", tmp);
     snprintf(tmp, sizeof(tmp), " St:%ld Dx:%ld Co:%ld  Score:%ld",
-             bl[NLE_BL_STR25], bl[NLE_BL_DEX], bl[NLE_BL_CON], bl[NLE_BL_SCORE]);
+             bl[PH_BL_STR25], bl[PH_BL_DEX], bl[PH_BL_CON], bl[PH_BL_SCORE]);
     demo_line_add(&L, "", tmp);
     demo_line_flush(&L);
     demo_inv_row(k++, last, pn, plines, pclrs);
     static const char* conds[10] = {"Stone", "Slime", "Strngl", "FoodPois",
         "TermIll", "Blind", "Deaf", "Stun", "Conf", "Hallu"};
     static const char* hungers[5] = {"Satiated", "", "Hungry", "Weak", "Fainting"};
-    long hu = bl[NLE_BL_HUNGER];
+    long hu = bl[PH_BL_HUNGER];
     L = (DemoLine){"│", 3, 1};
     snprintf(tmp, sizeof(tmp), " Dlvl:%ld $:%ld HP:%ld(%ld) Pw:%ld(%ld) AC:%ld Xp:%ld/%ld T:%ld",
-             bl[NLE_BL_DEPTH], bl[NLE_BL_GOLD], hp, bl[NLE_BL_HPMAX],
-             bl[NLE_BL_ENE], bl[NLE_BL_ENEMAX], bl[NLE_BL_AC],
-             bl[NLE_BL_XP], bl[NLE_BL_EXP], bl[NLE_BL_TIME]);
+             bl[PH_BL_DEPTH], bl[PH_BL_GOLD], hp, bl[PH_BL_HPMAX],
+             bl[PH_BL_ENE], bl[PH_BL_ENEMAX], bl[PH_BL_AC],
+             bl[PH_BL_XP], bl[PH_BL_EXP], bl[PH_BL_TIME]);
     demo_line_add(&L, "", tmp);
     if (hu >= 0 && hu < 5 && hungers[hu][0]) {
         demo_line_add(&L, "", " ");
         demo_line_add(&L, "\x1b[33m", hungers[hu]);
     }
     for (int b = 0; b < 10; b++) {
-        if (!(bl[NLE_BL_CONDITION] & (1L << b))) continue;
+        if (!(bl[PH_BL_CONDITION] & (1L << b))) continue;
         demo_line_add(&L, "", " ");
         demo_line_add(&L, "\x1b[31;1m", conds[b]);
     }
@@ -1493,7 +1493,7 @@ static void run_demo_auto(long max_steps, int frame_ms) {
             long f = env.blstats[23] << 8 | env.blstats[24];
             if (f != pf) {
                 printf("TRACE t=%ld s=%ld d=%ld:%ld hp=%ld xp=%ld\n",
-                       env.blstats[NLE_BL_TIME], t, env.blstats[23],
+                       env.blstats[PH_BL_TIME], t, env.blstats[23],
                        env.blstats[24], env.blstats[10], env.blstats[18]);
                 pf = f;
             }

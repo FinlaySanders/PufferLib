@@ -35,7 +35,7 @@ static constexpr int NH_BL_OFF = NETHACK_OFF_BLSTATS, NH_INV_OFF = NETHACK_OFF_I
 static constexpr int NH_INVTRUE_OFF = NETHACK_OFF_INVTRUE, NH_MSG_OFF = NETHACK_OFF_MSG;
 static constexpr int NH_TOKM_OFF = NETHACK_OFF_TOKM, NH_TOKI_OFF = NETHACK_OFF_TOKI, NH_OBS_SIZE = NETHACK_OBS_SIZE;
 static_assert(NH_INV_OFF == 3738 && NH_MSG_OFF == 4398 && NH_TOKI_OFF == 4654 && NH_OBS_SIZE == 4782 && NH_V3K == 16, "obs layout");
-static_assert(NETHACK_INV_SLOTS == NH_INV && NLE_INV_STATE_FIELDS == NH_ST_RAW && NETHACK_MSG_LEN == NH_MSG_LEN, "obs layout");
+static_assert(NETHACK_INV_SLOTS == NH_INV && PH_INV_STATE_FIELDS == NH_ST_RAW && NETHACK_MSG_LEN == NH_MSG_LEN, "obs layout");
 
 static constexpr int NH_EMBED_DIM = 32;
 static constexpr int NH_CROP = 9, NH_CHALF = 4, NH_CGRID = NH_CROP * NH_CROP;

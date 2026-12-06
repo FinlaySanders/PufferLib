@@ -13,15 +13,15 @@ static void (*nethack_msg_tap)(Nethack* env);
 #define NETHACK_GETPOS_ANSWERS 16
 static void nethack_answer_getpos(Nethack* env) {
     if (env->gp_len != env->stats.length) env->gp_len = env->stats.length, env->gp_n = 0;
-    for (int s; env->gp_n < NETHACK_GETPOS_ANSWERS && !env->obs.done && (s = nle_in_getpos(env->ctx)); ) {
+    for (int s; env->gp_n < NETHACK_GETPOS_ANSWERS && !env->obs.done && (s = ph_in_getpos(env->ctx)); ) {
         int esc = s != 1 || env->gp_n == NETHACK_GETPOS_ANSWERS - 1;
         env->gp_n++;
         env->obs.action = esc ? 27 : '@';
-        env->ctx = nle_step(env->ctx, &env->obs);
+        env->ctx = ph_step(env->ctx, &env->obs);
         env->eng_n++;
-        if (!esc && !env->obs.done && nle_in_getpos(env->ctx) == 1) {
+        if (!esc && !env->obs.done && ph_in_getpos(env->ctx) == 1) {
             env->obs.action = '.';
-            env->ctx = nle_step(env->ctx, &env->obs);
+            env->ctx = ph_step(env->ctx, &env->obs);
             env->eng_n++;
         }
         if (nethack_msg_tap) nethack_msg_tap(env);
@@ -31,11 +31,11 @@ static void nethack_answer_getpos(Nethack* env) {
 static void nethack_kn_scan(Nethack* env); // deduce.h
 
 static void nethack_engine_step(Nethack* env) {
-    env->ctx = nle_step(env->ctx, &env->obs);
+    env->ctx = ph_step(env->ctx, &env->obs);
     env->eng_n++;
     if (env->engid_app >= 0 || env->engid_pre) nethack_kn_scan(env);
     if (nethack_msg_tap) nethack_msg_tap(env);
-    if (!env->obs.done && nle_in_getpos(env->ctx)) nethack_answer_getpos(env);
+    if (!env->obs.done && ph_in_getpos(env->ctx)) nethack_answer_getpos(env);
 }
 
 static void nethack_send_key(Nethack* env, int key) {
@@ -47,30 +47,30 @@ static void nethack_send_key(Nethack* env, int key) {
 static int nethack_msg_is_prompt(const Nethack* env) {
     const unsigned char* m = env->message;
     if (!m[0]) return 0;
-    int e = (int)strnlen((const char*)m, NLE_MESSAGE_SIZE);
+    int e = (int)strnlen((const char*)m, PH_MESSAGE_SIZE);
     while (e > 0 && m[e-1] == ' ') e--;
     return e > 0 && m[e-1] == '?';
 }
 
 // the topline contains needle (a topline that fills the buffer has no terminator: search a terminated copy)
 static int nethack_msg_contains(const Nethack* env, const char* needle) {
-    if (memchr(env->message, 0, NLE_MESSAGE_SIZE)) return strstr((const char*)env->message, needle) != NULL;
-    char buf[NLE_MESSAGE_SIZE + 1];
-    memcpy(buf, env->message, NLE_MESSAGE_SIZE), buf[NLE_MESSAGE_SIZE] = 0;
+    if (memchr(env->message, 0, PH_MESSAGE_SIZE)) return strstr((const char*)env->message, needle) != NULL;
+    char buf[PH_MESSAGE_SIZE + 1];
+    memcpy(buf, env->message, PH_MESSAGE_SIZE), buf[PH_MESSAGE_SIZE] = 0;
     return strstr(buf, needle) != NULL;
 }
 
 // parse a getobj bracket list ("[b-d f or ?*]") into cand[]; returns count
 static int nethack_parse_candidates(const Nethack* env, char* cand, int cap) {
     const unsigned char* m = env->message;
-    size_t len = strnlen((const char*)m, NLE_MESSAGE_SIZE);
+    size_t len = strnlen((const char*)m, PH_MESSAGE_SIZE);
     const unsigned char* br = (const unsigned char*)memchr(m, '[', len);
     int i = br ? (int)(br - m) : (int)len; // the first '[' before the end
     int n = 0;
-    for (i++; i < NLE_MESSAGE_SIZE && m[i] && n < cap; i++) {
+    for (i++; i < PH_MESSAGE_SIZE && m[i] && n < cap; i++) {
         unsigned char c = m[i];
         if (n == 0 && (c == '-' || c == ' ' || c == '$')) continue; // leading "- " (allownone) / "$" (gold)
-        if (c == '-' && i + 1 < NLE_MESSAGE_SIZE) { // compactified run
+        if (c == '-' && i + 1 < PH_MESSAGE_SIZE) { // compactified run
             for (char x = cand[n-1] + 1; x <= (char)m[i+1] && n < cap; x++)
                 cand[n++] = x;
             i++;
@@ -177,7 +177,7 @@ static void nethack_handle_prompts(Nethack* env) {
         // a known-cursed wielded weapon holds the right hand: the ring goes on the left
         int left = 0;
         for (int j = 0; ring && j < NETHACK_INV_SLOTS && env->inv_letters[j]; j++)
-            left |= (env->obs.inv_state[j * NLE_INV_STATE_FIELDS + 5] & 2) && env->obs.inv_state[j * NLE_INV_STATE_FIELDS + 0] == 1;
+            left |= (env->obs.inv_state[j * PH_INV_STATE_FIELDS + 5] & 2) && env->obs.inv_state[j * PH_INV_STATE_FIELDS + 0] == 1;
         env->obs.action = ring ? (left ? 'l' : 'r') : (commit ? 'y' : 27);
         nethack_engine_step(env);
     }
@@ -273,7 +273,7 @@ static void nethack_wear_takeoff_conflict(Nethack* env, int slot) {
     int cat_new = (gn >= 0 && gn < NH_NUM_OBJECTS) ? nh_obj_armcat[gn] : -1;
     if (cat_new < 0) return;
     for (int i = 0; i < NETHACK_INV_SLOTS && env->inv_letters[i]; i++) {
-        if (!(env->obs.inv_state[i * NLE_INV_STATE_FIELDS + 5] & 1)) continue;
+        if (!(env->obs.inv_state[i * PH_INV_STATE_FIELDS + 5] & 1)) continue;
         int gi = env->inv_glyphs[i] - NH_GLYPH_OBJ_OFF;
         int cat_i = (gi >= 0 && gi < NH_NUM_OBJECTS) ? nh_obj_armcat[gi] : -1;
         if (cat_i == cat_new && i != slot) {
@@ -285,7 +285,7 @@ static void nethack_wear_takeoff_conflict(Nethack* env, int slot) {
 
 static void nethack_verb_wield(Nethack* env, int slot, int* bad_pick) {
     // re-selecting the wielded weapon unwields (keeps WIELD reversible)
-    if (env->obs.inv_state[slot * NLE_INV_STATE_FIELDS + 5] & 2) {
+    if (env->obs.inv_state[slot * PH_INV_STATE_FIELDS + 5] & 2) {
         nethack_send_key(env, 'w');
         if (!env->obs.done && env->misc[NETHACK_MISC_YN]
             && nethack_msg_contains(env, "wield"))
@@ -346,5 +346,5 @@ static void nethack_auto_enhance(Nethack* env) {
             nethack_send_key(env, 'a');
     }
     nethack_drain_prompts(env);
-    if (!env->obs.done) nle_obs_refresh(env->ctx, &env->obs);
+    if (!env->obs.done) ph_refresh(env->ctx, &env->obs);
 }

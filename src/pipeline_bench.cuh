@@ -1,7 +1,7 @@
 #ifndef NH_ENV_TURN
 #ifdef PUFFER_NETHACK
-#define NH_ENV_TURN(e) ((long)(e)->blstats[NLE_BL_TIME])
-#define NH_ENV_DEPTH(e) ((long)(e)->blstats[NLE_BL_DEPTH])
+#define NH_ENV_TURN(e) ((long)(e)->blstats[PH_BL_TIME])
+#define NH_ENV_DEPTH(e) ((long)(e)->blstats[PH_BL_DEPTH])
 #else
 #define NH_ENV_TURN(e) 0L
 #define NH_ENV_DEPTH(e) 0L

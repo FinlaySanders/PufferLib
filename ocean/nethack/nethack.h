@@ -1,5 +1,5 @@
 // NetHack env, obs layout mirrored by ocean/nethack/nethack.cu
-// One env per agent, each owning an nle_ctx_t and a private vardir on tmpfs.
+// One env per agent, each owning a PufferHack game and a game directory that outlives its games.
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -9,43 +9,12 @@
 #include <stdint.h>
 #include <string.h>
 #include <assert.h>
-#include "fs.h"
 typedef unsigned char obs_t;
 #include "pufferenv.h"
 
-// nletypes.h, not nle.h: nle.h's `settings` macro would rewrite env->settings
-#include "nletypes.h"
+#include "pufferhack.h"
 #define NH_DNUM_PLANES 7 // the Elemental Planes
 #define NH_OTYP_AMULET_OF_YENDOR 188 // onames.h (3.6.6 and 3.6.7)
-
-#ifdef __cplusplus
-extern "C" {
-#endif
-extern nle_ctx_t* nle_start(nle_obs*, FILE*, nle_settings*);
-extern nle_ctx_t* nle_step(nle_ctx_t*, nle_obs*);
-extern nle_ctx_t* nle_obs_refresh(nle_ctx_t*, nle_obs*);
-extern int nle_path_drain(nle_ctx_t*, short*, int);
-extern long nle_shop_price(nle_ctx_t*);
-extern int nle_terrain_underfoot(nle_ctx_t*);
-extern int nle_inside_shop(nle_ctx_t*);
-extern int nle_in_getpos(nle_ctx_t*); // getpos waits for a key: 1 a position is required, 2 ESC aborts
-extern int nle_container_at(nle_ctx_t*);
-extern int nle_food_underfoot(nle_ctx_t*);
-extern int nle_discoveries(nle_ctx_t*);
-extern int nle_peaceful_at(nle_ctx_t*, int, int);
-extern void nle_weight(nle_ctx_t*, int*, int*);
-extern int nle_spells(nle_ctx_t*, short*, signed char*, signed char*, int*, int);
-extern int nle_cast_blocked(nle_ctx_t*);
-extern long nle_moves_used(nle_ctx_t*); // the moves the hero has spent (PufferHack d39f3fe)
-extern int nle_known_props(nle_ctx_t*); // NH_KPROPS: the 32 property bits the player knows
-extern int nle_type_known(nle_ctx_t*, int); // an identified type's appearance slot (the discoveries list), -1
-extern void nle_end(nle_ctx_t*);
-extern void nle_identity(nle_ctx_t*, int*, int*, int*, int*);
-extern int nle_app_token(nle_ctx_t*, int, int); // NH_APPTOK: the model's token for the object at a map cell
-extern int nle_hole_underfoot(nle_ctx_t*); // NH_ACTFIX: a seen trap door or hole underfoot
-#ifdef __cplusplus
-}
-#endif
 
 #include "netlib.h"
 
@@ -66,23 +35,23 @@ struct Env {
     // render-only and rarely used state trail at the end
     Agent agents[1];
     unsigned char* action_mask;
-    nle_ctx_t* ctx;
+    ph_game* ctx;
     int pending_reset; // NLE's coroutine must reset on a stepping thread
     int role_idx, race_idx, gend_idx; // multi-role identity (read back)
     int target_slot; // NH_TARGET: this step's TARGET head slot
     int ev_verbs[NETHACK_NUM_ACTIONS], ev_altd[3], ev_x0, ev_y0, ev_x, ev_y, ev_d0, ev_dn, ev_dl; long ev_t0, ev_epid; // NH_START_EPLOG: per-episode Astral diagnostics
-    nle_obs obs;
+    ph_obs obs;
 
     // NLE-written buffers
     short* glyphs; // the map: glyphs_local
-    long blstats[NLE_BLSTATS_SIZE];
-    unsigned char message[NLE_MESSAGE_SIZE];
-    int misc[NLE_MISC_SIZE];
-    int internal[NLE_INTERNAL_SIZE];
-    short inv_glyphs[NLE_INVENTORY_SIZE];
-    short inv_true[NLE_INVENTORY_SIZE];
-    unsigned char inv_letters[NLE_INVENTORY_SIZE];
-    unsigned char inv_oclasses[NLE_INVENTORY_SIZE];
+    long blstats[PH_BLSTATS_SIZE];
+    unsigned char message[PH_MESSAGE_SIZE];
+    int misc[PH_MISC_SIZE];
+    int internal[PH_INTERNAL_SIZE];
+    short inv_glyphs[PH_INVENTORY_SIZE];
+    short inv_true[PH_INVENTORY_SIZE];
+    unsigned char inv_letters[PH_INVENTORY_SIZE];
+    unsigned char inv_oclasses[PH_INVENTORY_SIZE];
     short spell_ids[8];
     signed char spell_levs[8], spell_fails[8];
     int spell_knows[8]; // retention turns, 0 = forgotten (slot-faithful)
@@ -143,11 +112,11 @@ struct Env {
     int wish_otyp, wish_letter, wish_ttl; // the last wish: its type, the letter the game gave it, steps left to find it
     int rf_verb[32], rf_slot[32], rf_dir[32]; long rf_at; // each one's verb, item or spell (-1 none), direction (-1 none); the move count they belong to
     int gp_len, gp_n; // getpos answers in the action whose stats.length is gp_len
-    signed char inv_state[NLE_INVENTORY_SIZE * NLE_INV_STATE_FIELDS]; // item-state backing when no observation slot is bound
+    signed char inv_state[PH_INVENTORY_SIZE * PH_INV_STATE_FIELDS]; // item-state backing when no observation slot is bound
     Log log;
     unsigned char chars[NH_GRID]; // render only: bound when a renderer asks
     short glyphs_local[NH_GRID]; // the map the engine updates in place
-    nle_settings settings;
+    ph_config cfg;
     char vardir[1024];
 };
 
@@ -167,7 +136,7 @@ static const char* nethack_options_override; // demo-only; NULL = default option
 
 static int nethack_want_chars; // renderers/demo bind the char grid; training leaves it unfilled
 static void nethack_bind_obs(Nethack* env) {
-    nle_obs* o = &env->obs;
+    ph_obs* o = &env->obs;
     memset(o, 0, sizeof(*o));
     o->glyphs = env->glyphs = env->glyphs_local; // the engine updates the map and the item state in place; they persist across resets
     o->inv_state = env->inv_state;
@@ -189,31 +158,25 @@ static void nethack_bind_obs(Nethack* env) {
 }
 
 static void nethack_init_settings(Nethack* env) {
-    memset(&env->settings, 0, sizeof(env->settings));
-    const char* source = getenv("NETHACKDIR");
-    if (source == NULL) source = "./vendor/pufferhack/build/dat";
-
-    if (nethack_make_vardir(source, env->vardir, sizeof(env->vardir)) != 0) {
-        fprintf(stderr, "nethack: failed to create vardir from source=%s\n", source);
-        strncpy(env->settings.hackdir, source, sizeof(env->settings.hackdir) - 1);
-    } else {
-        strncpy(env->settings.hackdir, env->vardir, sizeof(env->settings.hackdir) - 1);
-    }
-    env->settings.spawn_monsters = 1;
-    env->settings.underfoot_glyphs = 1; // underfoot shows objects
-    snprintf(env->settings.options, sizeof(env->settings.options), "@%s",
-             nethack_rc_path(nethack_options_override ? nethack_options_override
-                 : nethack_want_chars ? NETHACK_DEFAULT_OPTIONS : NETHACK_TRAIN_DEFAULT_OPTIONS));
-    env->settings.fix_moon_phase = true; // moon phase from seed
+    ph_config* c = &env->cfg;
+    ph_config_default(c);
+    c->data_dir = getenv("NETHACKDIR") ? getenv("NETHACKDIR") : "./vendor/pufferhack/build/dat";
+    if (!ph_vardir_make(env->vardir, sizeof(env->vardir))) { fprintf(stderr, "nethack: cannot make a game directory\n"); exit(1); }
+    c->var_dir = env->vardir; // the record one game writes is read by the next
+    c->options_file = ph_options_file(nethack_options_override ? nethack_options_override
+        : nethack_want_chars ? NETHACK_DEFAULT_OPTIONS : NETHACK_TRAIN_DEFAULT_OPTIONS);
+    c->underfoot_glyphs = 1; // underfoot shows objects
+    c->true_glyphs = 1; // discovered types render as true glyphs on the map
+    c->seeded = c->seeded_clock = 1; // the game and its clock (moon phase) from the env's seed
     const char* ver = getenv("NETHACK_VERSION"); // 367: NetHack 3.6.7 as NLE 1.3.0 plays it (default 3.6.6)
-    env->settings.version = ver && !strcmp(ver, "367") ? 367 : 0;
+    c->version = ver && !strcmp(ver, "367") ? 367 : 0;
     const char* skip_logs = getenv("NLE_SKIP_GAMELOGS"); // nothing reads the log files unless asked for (recorders)
-    env->settings.skip_gamelogs = skip_logs ? (*skip_logs && *skip_logs != '0') : (!nethack_options_override && !nethack_want_chars);
+    c->skip_gamelogs = skip_logs ? (*skip_logs && *skip_logs != '0') : (!nethack_options_override && !nethack_want_chars);
 }
 
 void init(Nethack* env) {
     env->seed = 0xCAFEBEEFUL + (unsigned long)env->rng; // rng = env index
-    // nle_start deferred to first puf_reset
+    // ph_start deferred to first puf_reset
     nethack_init_settings(env);
 }
 
@@ -246,7 +209,7 @@ static void nethack_add_log(Nethack* env, int how) { // how: nle how_done, -1 = 
     env->log.sells += (float)env->stats.sells;
     env->log.buys += (float)env->stats.buys;
     env->log.role_ix += (float)env->role_idx;
-    env->log.discoveries += (float)(nle_discoveries(env->ctx) - env->disc0);
+    env->log.discoveries += (float)(ph_discoveries(env->ctx) - env->disc0);
     env->log.min_ac += (float)env->stats.min_ac;
     env->log.burdened_frac += env->stats.length > 0
         ? (float)env->stats.burdened_steps / (float)env->stats.length : 0.0f;
@@ -285,60 +248,48 @@ static void nethack_add_log(Nethack* env, int how) { // how: nle how_done, -1 = 
 
 static void nethack_do_reset(Nethack* env) {
     if (env->ctx != NULL) {
-        nle_end(env->ctx);
+        ph_end(env->ctx);
         env->ctx = NULL;
     }
 
     nethack_bind_obs(env);
     env->obs.how_done = -2; // only really_done() sets it
 
-    env->settings.true_glyphs = true; // discovered types render as true glyphs on the map
-
     // seed advance
     env->seed = env->seed * 6364136223846793005UL + 1442695040888963407UL;
-    // engine-random character per reset; identity read back after start.
-    // Demo NH_ROLE sets nethack_options_override; keep it across deaths.
-    if (nethack_options_override) {
-        snprintf(env->settings.options, sizeof(env->settings.options), "@%s",
-                 nethack_rc_path(nethack_options_override));
-    } else if (env->multi_role != 0.0f) {
-        const char* opts = nethack_want_chars
-            ? "name:Agent,role:random,race:random,gender:random,"
-              "align:random," NETHACK_OPTIONS_TAIL "!status_updates"
-            : "name:Agent,role:random,race:random,gender:random,"
-              "align:random," NETHACK_TRAIN_TAIL "!status_updates";
-        char rcp[512];
-        snprintf(env->settings.options, sizeof(env->settings.options), "@%s", nethack_rc_path_opts(rcp, sizeof(rcp), opts));
-    }
-    env->settings.initial_seeds.seeds[0] = env->seed;
-    env->settings.initial_seeds.seeds[1] = env->seed ^ 0x9E3779B97F4A7C15UL;
-    env->settings.initial_seeds.use_init_seeds = true;
-    env->settings.time_seed = env->seed;
-    env->settings.time_seed_is_set = true;
-    env->ctx = nle_start(&env->obs, NULL, &env->settings);
+    // engine-random character per reset; identity read back after start (the demo's NH_ROLE options stay across deaths)
+    if (env->multi_role != 0.0f && !nethack_options_override)
+        env->cfg.options_file = ph_options_file(nethack_want_chars
+            ? "name:Agent,role:random,race:random,gender:random,align:random," NETHACK_OPTIONS_TAIL "!status_updates"
+            : "name:Agent,role:random,race:random,gender:random,align:random," NETHACK_TRAIN_TAIL "!status_updates");
+    env->cfg.seed_core = env->seed;
+    env->cfg.seed_disp = env->seed ^ 0x9E3779B97F4A7C15UL;
+    env->cfg.clock_seed = env->seed;
+    env->ctx = ph_start(&env->obs, &env->cfg);
+    if (!env->ctx) { fprintf(stderr, "nethack: no game started (is there game data at %s? set NETHACKDIR)\n", env->cfg.data_dir); exit(1); }
     env->eng_n++;
 
     nethack_drain_prompts(env);
     {
         int r = 0, rc = 0, g = 0, a = 0;
-        nle_identity(env->ctx, &r, &rc, &g, &a);
+        ph_identity(env->ctx, &r, &rc, &g, &a);
         env->role_idx = (r >= 0 && r < 13) ? r : 0;
         env->race_idx = (rc >= 0 && rc < 5) ? rc : 0;
         env->gend_idx = (g == 1) ? 1 : 0;
     }
-    nle_obs_refresh(env->ctx, &env->obs); // full fill: prev_* seeds read blstats
+    ph_refresh(env->ctx, &env->obs); // full fill: prev_* seeds read blstats
     if (nethack_msg_tap) nethack_msg_tap(env); // welcome arrives pre-step
 
     env->prev_score = 0;
-    env->prev_exp = env->blstats[NLE_BL_EXP];
-    env->start_gold = env->blstats[NLE_BL_GOLD];
+    env->prev_exp = env->blstats[PH_BL_EXP];
+    env->start_gold = env->blstats[PH_BL_GOLD];
     env->prev_gold = 0; // clamped net gold
-    env->prev_time = env->blstats[NLE_BL_TIME];
+    env->prev_time = env->blstats[PH_BL_TIME];
     env->prev_action = -1;
     short scratch[2 * NETHACK_PATH_MAX]; // discard boot-walk residue
-    nle_path_drain(env->ctx, scratch, NETHACK_PATH_MAX);
-    env->prev_floor = (unsigned)(env->blstats[NLE_BL_DNUM] << 8 | env->blstats[NLE_BL_DLEVEL]);
-    env->disc0 = nle_discoveries(env->ctx);
+    ph_path_drain(env->ctx, scratch, NETHACK_PATH_MAX);
+    env->prev_floor = (unsigned)(env->blstats[PH_BL_DNUM] << 8 | env->blstats[PH_BL_DLEVEL]);
+    env->disc0 = ph_discoveries(env->ctx);
     env->wish_done = 0;
     nethack_kn_reset(env);
     env->enh_ready = 0;
@@ -348,17 +299,17 @@ static void nethack_do_reset(Nethack* env) {
     memset(&env->stats, 0, offsetof(Stats, visited)); // a scout-ledger row is zeroed when a floor claims it
     memset(env->obj_mem, 0, sizeof(env->obj_mem));
     env->terr_floor = 0xFFFFFFFFu;
-    env->stats.max_depth = (int)env->blstats[NLE_BL_DEPTH];
-    env->stats.max_xp = (int)env->blstats[NLE_BL_XP];
-    env->stats.min_ac = (int)env->blstats[NLE_BL_AC];
-    env->stats.last_ac = (int)env->blstats[NLE_BL_AC];
+    env->stats.max_depth = (int)env->blstats[PH_BL_DEPTH];
+    env->stats.max_xp = (int)env->blstats[PH_BL_XP];
+    env->stats.min_ac = (int)env->blstats[PH_BL_AC];
+    env->stats.last_ac = (int)env->blstats[PH_BL_AC];
     memset(env->ev_verbs, 0, sizeof(env->ev_verbs));
     env->ev_altd[0] = env->ev_altd[1] = env->ev_altd[2] = 99;
-    env->ev_x0 = env->ev_x = (int)env->blstats[NLE_BL_X]; env->ev_y0 = env->ev_y = (int)env->blstats[NLE_BL_Y];
-    env->ev_t0 = env->blstats[NLE_BL_TIME];
-    env->ev_d0 = (int)env->blstats[NLE_BL_DEPTH]; env->ev_dn = (int)env->blstats[NLE_BL_DNUM]; env->ev_dl = (int)env->blstats[NLE_BL_DLEVEL];
+    env->ev_x0 = env->ev_x = (int)env->blstats[PH_BL_X]; env->ev_y0 = env->ev_y = (int)env->blstats[PH_BL_Y];
+    env->ev_t0 = env->blstats[PH_BL_TIME];
+    env->ev_d0 = (int)env->blstats[PH_BL_DEPTH]; env->ev_dn = (int)env->blstats[PH_BL_DNUM]; env->ev_dl = (int)env->blstats[PH_BL_DLEVEL];
     { static long epn = 0; env->ev_epid = __atomic_add_fetch(&epn, 1, __ATOMIC_RELAXED); }
-    env->stall_ctr = 0, env->stall_prev_turn = env->blstats[NLE_BL_TIME];
+    env->stall_ctr = 0, env->stall_prev_turn = env->blstats[PH_BL_TIME];
     nethack_pack_obs(env);
 }
 
@@ -369,10 +320,10 @@ void puf_reset(Nethack* env) {
 // reward
 
 static void nethack_update_stats(Nethack* env) {
-    if (env->blstats[NLE_BL_CAP] > 0) env->stats.burdened_steps++;
-    env->stats.last_hunger = (int)env->blstats[NLE_BL_HUNGER];
-    env->prev_score = env->blstats[NLE_BL_SCORE];
-    env->prev_time = env->blstats[NLE_BL_TIME];
+    if (env->blstats[PH_BL_CAP] > 0) env->stats.burdened_steps++;
+    env->stats.last_hunger = (int)env->blstats[PH_BL_HUNGER];
+    env->prev_score = env->blstats[PH_BL_SCORE];
+    env->prev_time = env->blstats[PH_BL_TIME];
 }
 
 // First-visit scout claim, keyed by (dnum, dlevel): a tile pays once per
@@ -406,26 +357,26 @@ static float nethack_reward(Nethack* env) {
     long score_before = env->prev_score; // update_stats overwrites prev_score below
     nethack_update_stats(env);
 
-    int depth = (int)env->blstats[NLE_BL_DEPTH];
+    int depth = (int)env->blstats[PH_BL_DEPTH];
 
     // term order is the record run's summation order: exp gold floor descent xp
     // score scout. Float adds are order-sensitive; reordering breaks bit repro.
     float r = 0.0f;
 
     // exp, gains only
-    long exp = env->blstats[NLE_BL_EXP];
+    long exp = env->blstats[PH_BL_EXP];
     if (exp > env->prev_exp)
         r += env->exp_coef * (float)(exp - env->prev_exp);
     env->prev_exp = exp;
 
     // gold, net of start
-    long g = env->blstats[NLE_BL_GOLD] - env->start_gold;
+    long g = env->blstats[PH_BL_GOLD] - env->start_gold;
     if (g < 0) g = 0;
     r += env->gold_coef * (float)(g - env->prev_gold);
     env->prev_gold = g;
 
     // floor: pays once per new unique (dnum, dlevel) floor entered (branches count)
-    long dn = env->blstats[NLE_BL_DNUM], dl = env->blstats[NLE_BL_DLEVEL];
+    long dn = env->blstats[PH_BL_DNUM], dl = env->blstats[PH_BL_DLEVEL];
     if (dn >= 0 && dn < 16 && dl >= 1 && dl <= 64) {
         unsigned long long fb = 1ULL << (dl - 1);
         if (!(env->stats.floors_bits[dn] & fb)) {
@@ -442,22 +393,22 @@ static float nethack_reward(Nethack* env) {
     }
 
     // xp level, max only
-    int xp = (int)env->blstats[NLE_BL_XP];
+    int xp = (int)env->blstats[PH_BL_XP];
     if (xp > env->stats.max_xp) {
         r += env->xp_coef * (float)(xp - env->stats.max_xp);
         env->stats.max_xp = xp;
     }
 
     // in-game score delta (the eval metric itself); coef 0 adds exactly 0.0f
-    r += env->score_coef * (float)(env->blstats[NLE_BL_SCORE] - score_before);
+    r += env->score_coef * (float)(env->blstats[PH_BL_SCORE] - score_before);
 
     // scout: pay every tile walked this step; a rush resolves many moves in
-    // one nle_step, so drain the engine's path rather than crediting only
+    // one ph_step, so drain the engine's path rather than crediting only
     // where the hero stopped. A mid-step level change (trapdoor, hole)
     // leaves path coords from the old floor -- skip those.
     unsigned floor = (unsigned)(dn << 8 | dl);
     short path[2 * NETHACK_PATH_MAX];
-    int n = nle_path_drain(env->ctx, path, NETHACK_PATH_MAX);
+    int n = ph_path_drain(env->ctx, path, NETHACK_PATH_MAX);
     if (floor != env->prev_floor) n = 0;
     env->prev_floor = floor;
 
@@ -471,7 +422,7 @@ static float nethack_reward(Nethack* env) {
     // no usable path: non-move verbs or never left the tile
     if (!n) {
         float c = nethack_tile_claim(env, dn, dl,
-                      env->blstats[NLE_BL_X], env->blstats[NLE_BL_Y]);
+                      env->blstats[PH_BL_X], env->blstats[PH_BL_Y]);
         fresh += c;
         touched += (c > 0.0f);
     }
@@ -481,15 +432,15 @@ static float nethack_reward(Nethack* env) {
         env->stats.new_tiles += touched;
     }
 
-    long ac = env->blstats[NLE_BL_AC];
+    long ac = env->blstats[PH_BL_AC];
     env->stats.last_ac = (int)ac;
     if ((int)ac < env->stats.min_ac) env->stats.min_ac = (int)ac;
     if (!env->obs.done) { // death-step blstats are torn down
-        env->stats.last_gold = env->blstats[NLE_BL_GOLD];
-        env->stats.last_exp = env->blstats[NLE_BL_EXP];
-        env->stats.last_xlvl = (int)env->blstats[NLE_BL_XP];
-        env->stats.last_hp = (int)env->blstats[NLE_BL_HP];
-        env->stats.last_hpmax = (int)env->blstats[NLE_BL_HPMAX];
+        env->stats.last_gold = env->blstats[PH_BL_GOLD];
+        env->stats.last_exp = env->blstats[PH_BL_EXP];
+        env->stats.last_xlvl = (int)env->blstats[PH_BL_XP];
+        env->stats.last_hp = (int)env->blstats[PH_BL_HP];
+        env->stats.last_hpmax = (int)env->blstats[PH_BL_HPMAX];
     }
     return r;
 }
@@ -537,7 +488,7 @@ static void nethack_execute(Nethack* env, int verb, int slot, int dirkey, int* b
         nethack_send_key(env, 's');
         break;
     case NETHACK_ACT_PICKUP: {
-        int purchase = nle_shop_price(env->ctx) > 0; // 0 = own/no-charge pile, nothing to pay
+        int purchase = ph_shop_price(env->ctx) > 0; // 0 = own/no-charge pile, nothing to pay
         st->verb_uses[verb]++;
         nethack_send_key(env, ',');
         nethack_answer_menu(env);
@@ -643,7 +594,7 @@ static void nethack_execute(Nethack* env, int verb, int slot, int dirkey, int* b
     }
     case NETHACK_ACT_ALTAR_ID: {
         st->verb_uses[verb]++;
-        if (env->blstats[NLE_BL_DNUM] == NH_DNUM_PLANES) {
+        if (env->blstats[PH_BL_DNUM] == NH_DNUM_PLANES) {
             // on the planes the altar verb offers the Amulet (#offer, M-o): the policy has no offer action of its own
             int am = -1;
             for (int i = 0; i < NETHACK_INV_SLOTS && env->inv_letters[i]; i++)
@@ -660,7 +611,7 @@ static void nethack_execute(Nethack* env, int verb, int slot, int dirkey, int* b
         for (int i = 0; i < NETHACK_INV_SLOTS && env->inv_letters[i] && !env->obs.done; i++) {
             if (env->inv_oclasses[i] >= NETHACK_NUM_OCLASSES) break;
             if (env->inv_oclasses[i] == 12) continue; // gold: no flash
-            const signed char* st8 = &env->obs.inv_state[i * NLE_INV_STATE_FIELDS];
+            const signed char* st8 = &env->obs.inv_state[i * PH_INV_STATE_FIELDS];
             if (st8[0] != 0 || (st8[5] & 1)) continue;  // BUC known, or worn
             nethack_item_use(env, 'd', "drop", NULL, i, NULL, NULL);
         }
@@ -708,7 +659,7 @@ static void nethack_sync_buffers(Nethack* env) {
 // stall watchdog: a key-eating modal (getpos-class) can freeze the game turn while swallowing every action; after 96 frozen
 // steps, up to 8 ESCs (a harmless no-op at the main prompt)
 static void nethack_stall_watchdog(Nethack* env) {
-    long turn = env->blstats[NLE_BL_TIME];
+    long turn = env->blstats[PH_BL_TIME];
     if (turn != env->stall_prev_turn || env->obs.done) {
         env->stall_ctr = 0;
         env->stall_prev_turn = turn;
@@ -737,19 +688,19 @@ void puf_step(Nethack* env) {
     int dh = nethack_dir_head(verb);
     int dirkey = NETHACK_DIR_KEYS[dh >= 0 ? (int)env->agents[0].actions[NETHACK_ACT_DIR0 + dh] : 0];
 
-    long time_before = env->blstats[NLE_BL_TIME];
+    long time_before = env->blstats[PH_BL_TIME];
     int bad_pick = 0;
-    long moves0 = nle_moves_used(env->ctx);
+    long moves0 = ph_moves_used(env->ctx);
     nethack_execute(env, verb, slot, dirkey, &bad_pick);
 
     env->prev_action = verb;
     env->prev_dir = dh >= 0 ? (int)env->agents[0].actions[NETHACK_ACT_DIR0 + dh] : -1;
     nethack_track_cant_hold(env); // before prompt handling blanks the message
     nethack_handle_prompts(env);
-    if (!env->obs.done) nle_obs_refresh(env->ctx, &env->obs);
+    if (!env->obs.done) ph_refresh(env->ctx, &env->obs);
     // the action spent no move: the game refused it (exact, unlike the turn counter for a fast hero). Remember it so the mask
     // keeps it off until the hero spends a move; one the mask could not single out (refused again) takes its whole verb
-    if (!env->obs.done && nle_moves_used(env->ctx) == moves0) {
+    if (!env->obs.done && ph_moves_used(env->ctx) == moves0) {
         env->stats.free_actions++;
         if (env->rf_at != moves0) env->rf_n = 0, env->rf_at = moves0;
         int rs = head >= 0 || NH_IS_CAST(verb) ? slot : -1, rd = head < 0 && !NH_IS_CAST(verb) ? env->prev_dir : -1;
@@ -762,18 +713,18 @@ void puf_step(Nethack* env) {
     if (bad_pick) env->stats.illegal_actions++;
     if (verb >= 0 && verb < NETHACK_NUM_ACTIONS) env->ev_verbs[verb]++;
     if (!env->obs.done) {
-        env->ev_x = (int)env->blstats[NLE_BL_X], env->ev_y = (int)env->blstats[NLE_BL_Y];
-        env->ev_dn = (int)env->blstats[NLE_BL_DNUM], env->ev_dl = (int)env->blstats[NLE_BL_DLEVEL];
+        env->ev_x = (int)env->blstats[PH_BL_X], env->ev_y = (int)env->blstats[PH_BL_Y];
+        env->ev_dn = (int)env->blstats[PH_BL_DNUM], env->ev_dl = (int)env->blstats[PH_BL_DLEVEL];
     }
-    if (!env->obs.done && env->blstats[NLE_BL_DNUM] == NH_DNUM_PLANES && env->blstats[NLE_BL_DEPTH] == -5) {
+    if (!env->obs.done && env->blstats[PH_BL_DNUM] == NH_DNUM_PLANES && env->blstats[PH_BL_DEPTH] == -5) {
         static const int ax[3] = {10, 40, 70}, ay[3] = {10, 6, 10}; // the Astral Plane's three high altars
-        int x = (int)env->blstats[NLE_BL_X], y = (int)env->blstats[NLE_BL_Y];
+        int x = (int)env->blstats[PH_BL_X], y = (int)env->blstats[PH_BL_Y];
         for (int k = 0; k < 3; k++) {
             int d = abs(x - ax[k]) > abs(y - ay[k]) ? abs(x - ax[k]) : abs(y - ay[k]);
             if (d < env->ev_altd[k]) env->ev_altd[k] = d;
         }
     }
-    if (env->blstats[NLE_BL_TIME] > time_before) env->stats.valid_moves++;
+    if (env->blstats[PH_BL_TIME] > time_before) env->stats.valid_moves++;
     env->stats.length++;
 
     float reward = nethack_reward(env);
@@ -794,10 +745,10 @@ void puf_step(Nethack* env) {
 
 void puf_close(Nethack* env) {
     if (env->ctx != NULL) {
-        nle_end(env->ctx);
+        ph_end(env->ctx);
         env->ctx = NULL;
     }
-    nethack_rm_vardir(env->vardir);
+    ph_vardir_remove(env->vardir);
     env->vardir[0] = '\0';
 }
 
@@ -812,13 +763,13 @@ void puf_render(Nethack* env) {
         putchar('\n');
     }
     printf("HP %ld/%ld  AC %ld  Dlvl %ld  Score %ld  T %ld\n",
-           env->blstats[NLE_BL_HP], env->blstats[NLE_BL_HPMAX],
-           env->blstats[NLE_BL_AC], env->blstats[NLE_BL_DEPTH],
-           env->blstats[NLE_BL_SCORE], env->blstats[NLE_BL_TIME]);
+           env->blstats[PH_BL_HP], env->blstats[PH_BL_HPMAX],
+           env->blstats[PH_BL_AC], env->blstats[PH_BL_DEPTH],
+           env->blstats[PH_BL_SCORE], env->blstats[PH_BL_TIME]);
     if (env->n_spells > 0)
         printf("Sp: id%d L%d fail%d%%  x%d\n", env->spell_ids[0],
                env->spell_levs[0], env->spell_fails[0], env->n_spells);
-    printf("Msg: %.*s\n", NLE_MESSAGE_SIZE, env->message);
+    printf("Msg: %.*s\n", PH_MESSAGE_SIZE, env->message);
     fflush(stdout);
 }
 

@@ -92,8 +92,8 @@ static inline int nethack_app_index(int otyp) {
 // id/level/fail%/retention turns; know 0 = forgotten, the re-read cue),
 // encumbrance percent (unclipped past 100) + raw carry capacity
 #define NETHACK_SPELL_SLOTS 8
-#define NETHACK_OFF_EXTRA (NETHACK_OFF_BLSTATS + NLE_BLSTATS_SIZE * 4)
-// intrinsics (NH_KPROPS): nle_known_props' 32 bits the player knows (resistances, telepathy, see invisible, speed; extrinsics
+#define NETHACK_OFF_EXTRA (NETHACK_OFF_BLSTATS + PH_BLSTATS_SIZE * 4)
+// intrinsics (NH_KPROPS): ph_known_props' 32 bits the player knows (resistances, telepathy, see invisible, speed; extrinsics
 // with an identified source too) -- 7% of deaths were poison instadeath at full HP with no persistent resistance input
 #define NETHACK_EXTRA_INTS (2 + NETHACK_NUM_OCLASSES + 2 + 1 + 4 * NETHACK_SPELL_SLOTS + 2 + 13 + 5 + 2 + 1)
 #define NETHACK_EXTRA_ROLEOH (2 + NETHACK_NUM_OCLASSES + 2 + 1 + 4 * NETHACK_SPELL_SLOTS + 2)
@@ -105,10 +105,10 @@ static inline int nethack_app_index(int otyp) {
 // inventory: 55 slot glyphs (slot heads index these), then 8 gated int8
 // state fields per slot [buc, spe, quan, ero1, ero2, flags, typeknown, rsvd],
 // then discovered-type glyphs (true otyp once dknown && oc_name_known, else pad)
-#define NETHACK_INV_SLOTS NLE_INVENTORY_SIZE
+#define NETHACK_INV_SLOTS PH_INVENTORY_SIZE
 #define NETHACK_OFF_INV (NETHACK_OFF_EXTRA + NETHACK_EXTRA_INTS * 4)
 #define NETHACK_OFF_INVST (NETHACK_OFF_INV + NETHACK_INV_SLOTS * 2)
-#define NETHACK_OFF_INVTRUE (NETHACK_OFF_INVST + NETHACK_INV_SLOTS * NLE_INV_STATE_FIELDS)
+#define NETHACK_OFF_INVTRUE (NETHACK_OFF_INVST + NETHACK_INV_SLOTS * PH_INV_STATE_FIELDS)
 
 // raw topline chars, null-padded; must match NH_MSG_LEN in ocean/nethack/nethack.cu
 #define NETHACK_OFF_MSG (NETHACK_OFF_INVTRUE + NETHACK_INV_SLOTS * 2)
@@ -145,7 +145,7 @@ static inline int nethack_app_index(int otyp) {
 // hunger states (hack.h): SATIATED 0, NOT_HUNGRY 1, HUNGRY 2, WEAK 3, FAINTING 4
 #define NETHACK_HUNGER_WEAK 3
 
-// nle_obs.misc[] prompt-state flags
+// ph_obs.misc[] prompt-state flags
 enum { NETHACK_MISC_YN = 0, NETHACK_MISC_GETLIN = 1, NETHACK_MISC_XWAIT = 2 };
 
 // actions

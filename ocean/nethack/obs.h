@@ -5,7 +5,7 @@
 // shuffled type shown there now becomes 835 + its appearance index; anything else, or an occluded cell, keeps ROW
 static int nethack_item_row(Nethack* env, int cell, int row) {
     if (row < 1 || row > NETHACK_GLYPH_OBJ_HI - NETHACK_GLYPH_OBJ_LO) return row;
-    int t = nle_app_token(env->ctx, cell % NH_COLS + 1, cell / NH_COLS);
+    int t = ph_app_token(env->ctx, cell % NH_COLS + 1, cell / NH_COLS);
     if (t >= NETHACK_APP_BASE && t < NETHACK_APP_BASE + NETHACK_APP_N) {
         if (env->kn_otyp[t - NETHACK_APP_BASE]) return env->kn_otyp[t - NETHACK_APP_BASE] + 1; // the agent's identification
         return 835 + (t - NETHACK_APP_BASE);
@@ -32,7 +32,7 @@ static void nethack_pack_obs(Nethack* env) {
     nethack_kn_overlay(env);
     memcpy(o + NETHACK_OFF_GLYPHS, env->glyphs, NH_GRID * sizeof(short));
     static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "obs ints are little-endian bytes");
-    for (int i = 0; i < NLE_BLSTATS_SIZE; i++) { // the blstats as 32-bit ints
+    for (int i = 0; i < PH_BLSTATS_SIZE; i++) { // the blstats as 32-bit ints
         int32_t v = (int32_t)env->blstats[i];
         memcpy(o + NETHACK_OFF_BLSTATS + 4 * i, &v, 4);
     }
@@ -40,14 +40,14 @@ static void nethack_pack_obs(Nethack* env) {
     // engraving state 0/1/2 (bit 2 = engulfed, mask-only -- keep it out of obs)
     extra[0] = env->internal[6] & 3;
     extra[1] = env->prev_action;
-    for (int i = 0; i < NLE_INVENTORY_SIZE; i++) {
+    for (int i = 0; i < PH_INVENTORY_SIZE; i++) {
         int oc = env->inv_oclasses[i];
         if (oc >= NETHACK_NUM_OCLASSES) break; // padded tail
         extra[2 + oc]++;
     }
 
     // 8-slot spell channel with retention (know 0 = forgotten, the re-read cue)
-    env->n_spells = nle_spells(env->ctx, env->spell_ids, env->spell_levs,
+    env->n_spells = ph_spells(env->ctx, env->spell_ids, env->spell_levs,
                                 env->spell_fails, env->spell_knows,
                                 NETHACK_SPELL_SLOTS);
     extra[NETHACK_EXTRA_SPELL] = env->n_spells;
@@ -60,21 +60,21 @@ static void nethack_pack_obs(Nethack* env) {
         q[3] = known ? env->spell_knows[s] : 0;
     }
 
-    extra[NETHACK_EXTRA_INTRINS] = nle_known_props(env->ctx);
+    extra[NETHACK_EXTRA_INTRINS] = ph_known_props(env->ctx);
     extra[NETHACK_EXTRA_ROLEOH + env->role_idx] = 1;
     extra[NETHACK_EXTRA_ROLEOH + 13 + env->race_idx] = 1;
     extra[NETHACK_EXTRA_ROLEOH + 18 + env->gend_idx] = 1;
 
     int wt, wcap;
-    nle_weight(env->ctx, &wt, &wcap);
+    ph_weight(env->ctx, &wt, &wcap);
     if (wcap < 1) wcap = 1;
     extra[NETHACK_EXTRA_WEIGHT + 0] = (int)(100L * wt / wcap);
     extra[NETHACK_EXTRA_WEIGHT + 1] = wcap;
 
     // gold/price as a percent, capped at 100 (0 = no purchase available here)
-    long price = nle_shop_price(env->ctx);
-    long gold = env->blstats[NLE_BL_GOLD];
-    extra[NETHACK_EXTRA_SHOP] = nle_inside_shop(env->ctx);
+    long price = ph_shop_price(env->ctx);
+    long gold = env->blstats[PH_BL_GOLD];
+    extra[NETHACK_EXTRA_SHOP] = ph_inside_shop(env->ctx);
     extra[NETHACK_EXTRA_SHOP + 1] = (price > 0)
         ? (int32_t)(gold >= price ? 100 : (gold * 100) / price) : 0;
 
@@ -88,7 +88,7 @@ static void nethack_pack_obs(Nethack* env) {
         if (env->inv_oclasses[i] < NETHACK_NUM_OCLASSES) {
             g = env->inv_glyphs[i], t = env->inv_true[i];
             if (g >= NETHACK_GLYPH_OBJ_LO && g < NETHACK_GLYPH_OBJ_HI) {
-                int a = nethack_app_index(g - NETHACK_GLYPH_OBJ_LO), tag = env->obs.inv_state[i * NLE_INV_STATE_FIELDS + 7];
+                int a = nethack_app_index(g - NETHACK_GLYPH_OBJ_LO), tag = env->obs.inv_state[i * PH_INV_STATE_FIELDS + 7];
                 g = t != NETHACK_PAD_GLYPH ? t : a >= 0 ? NETHACK_APP_BASE + a : g;
                 t = tag >= 1 && tag <= NETHACK_TAG_N ? NETHACK_APP_BASE + NETHACK_APP_N + tag - 1 : NETHACK_PAD_GLYPH;
             }
@@ -97,9 +97,9 @@ static void nethack_pack_obs(Nethack* env) {
     }
     memcpy(o + NETHACK_OFF_INVST, env->obs.inv_state, sizeof(env->inv_state)); // the item state, with the deduction overlay
     { // remembered floor objects, then the nearest monsters and objects as token lists
-        unsigned fl = (unsigned)((env->blstats[NLE_BL_DNUM] << 8) | env->blstats[NLE_BL_DLEVEL]);
+        unsigned fl = (unsigned)((env->blstats[PH_BL_DNUM] << 8) | env->blstats[PH_BL_DLEVEL]);
         if (fl != env->terr_floor) { memset(env->obj_mem, 0, sizeof(env->obj_mem)); env->terr_floor = fl; } // a new level
-        int hx = (int)env->blstats[NLE_BL_X], hy = (int)env->blstats[NLE_BL_Y];
+        int hx = (int)env->blstats[PH_BL_X], hy = (int)env->blstats[PH_BL_Y];
         int hero = hx >= 0 && hx < NH_COLS && hy >= 0 && hy < NH_ROWS ? hy * NH_COLS + hx : -1;
         int mon[256], nmon = 0, item[256], nitem = 0; // in cell order, the first 256 of each
         for (int c = 0; c < NH_GRID; c++) {
@@ -117,7 +117,7 @@ static void nethack_pack_obs(Nethack* env) {
             if (c < 0) break;
             int g = env->glyphs[c], sp = g % NETHACK_NUMMONS; // monster, pet and detected glyphs all stride NUMMONS
             int det = g >= NETHACK_GLYPH_DET_OFF, pet = g >= NETHACK_GLYPH_PET_OFF && !det;
-            int peace = pet || nle_peaceful_at(env->ctx, c % NH_COLS + 1, c / NH_COLS);
+            int peace = pet || ph_peaceful_at(env->ctx, c % NH_COLS + 1, c / NH_COLS);
             unsigned char* t = mp + k * NETHACK_V3_MONF;
             nh_put16(t, sp + 1);
             t[2] = (unsigned char)(c % NH_COLS - hx), t[3] = (unsigned char)(c / NH_COLS - hy);
