@@ -124,10 +124,6 @@ struct Env {
     float mask_run; // 1 removes RUN from the action space
     float multi_role; // 1 = random role/race/gender/align per reset (challenge protocol)
 
-    uint64_t tok_mon[(NH_GRID + 63) / 64], tok_item[(NH_GRID + 63) / 64]; // monster / remembered-object cells
-    unsigned warn_rows; // rows that may hold a warning glyph (a superset), so the ray scan only loads candidate cells
-    uint32_t tok_mon_nz, tok_item_nz; // nonzero words of tok_mon / tok_item, so the token lists read only occupied words
-    long tok_hero; // hero cell those planes assumed
     Stats stats; // every-step counters first; the per-level visited map trails off
     unsigned short obj_mem[NH_GRID]; // v3: remembered floor object (item row+1; 0 none)
 
@@ -289,27 +285,11 @@ static int nethack_ray_first(Nethack* env, int dx, int dy) {
         long x = hx + dx * k, y = hy + dy * k;
         if (x < 0 || x >= NH_COLS || y < 0 || y >= NH_ROWS) return 0;
         long c = y * NH_COLS + x;
-        if (!((env->tok_mon[c >> 6] >> (c & 63)) & 1) && !((env->warn_rows >> y) & 1)) continue;
         int gl = env->glyphs[c];
         if ((gl >= 0 && gl < NETHACK_NUMMONS) || (gl >= 762 && gl < 1144) || (gl >= 5589 && gl < 5595))
             return nle_peaceful_at(env->ctx, (int)x + 1, (int)y) ? 2 : 1;
     }
     return 0;
-}
-static int nethack_ray_box_empty(const Nethack* env) { // no ray candidate within 8 cells of the hero: every ray_first is 0
-    long hx = env->blstats[NLE_BL_X], hy = env->blstats[NLE_BL_Y];
-    if (hx < 0 || hx >= NH_COLS || hy < 0 || hy >= NH_ROWS) return 0;
-    long y0 = hy > 8 ? hy - 8 : 0, y1 = hy + 8 < NH_ROWS - 1 ? hy + 8 : NH_ROWS - 1;
-    long x0 = hx > 8 ? hx - 8 : 0, x1 = hx + 8 < NH_COLS - 1 ? hx + 8 : NH_COLS - 1;
-    if (env->warn_rows & ((2u << y1) - (1u << y0))) return 0;
-    if (!env->tok_mon_nz) return 1; // no monster cell anywhere
-    uint64_t m = (1ull << (x1 - x0 + 1)) - 1, any = 0;
-    for (long y = y0; y <= y1; y++) {
-        long c = y * NH_COLS + x0, w = c >> 6, b = c & 63;
-        uint64_t hi = w + 1 < (NH_GRID + 63) / 64 ? env->tok_mon[w + 1] : 0;
-        any |= ((env->tok_mon[w] >> b) | ((hi << 1) << (63 - b))) & m; // bits c .. c + 16
-    }
-    return any == 0;
 }
 
 // item slot heads before the per-step ray filter (bit i = slot i): per-slot facts as bitmasks in one walk, the
@@ -396,39 +376,18 @@ static void nethack_item_cands(const Nethack* env, unsigned long long* cand_out,
 }
 // branch-free bit expansions: per-game data-dependent loop exits mispredict when a core rotates through many games
 static uint64_t nh_bb_lut[256];
-static uint64_t nh_row_m[NH_ROWS][4]; // per map row: the 79 ones at its bit offset base & 63, as words w .. w + 3 (base = 79 * row)
 __attribute__((constructor)) static void nh_bit_luts(void) {
     for (int b = 0; b < 256; b++) { uint64_t v = 0;
         for (int i = 0; i < 8; i++) if (b >> i & 1) v |= 1ull << (8 * i);
         nh_bb_lut[b] = v; }
-    for (int y = 0; y < NH_ROWS; y++) {
-        const int s = (y * NH_COLS) & 63;
-        nh_row_m[y][0] = ~0ull << s;
-        nh_row_m[y][1] = s ? ~0ull >> (64 - s) | 0x7fffull << s : 0x7fffull;
-        nh_row_m[y][2] = s ? 0x7fffull >> (64 - s) : 0;
-    }
 }
 static inline void nh_bits_to_bytes(unsigned char* dst, unsigned long long bits, int n) { // dst[k] = bit k of bits, k < n (n >= 8)
     int j = 0;
     for (; j + 8 <= n; j += 8) { uint64_t v = nh_bb_lut[(bits >> j) & 0xff]; memcpy(dst + j, &v, 8); }
     if (j < n) { uint64_t v = nh_bb_lut[(bits >> (n - 8)) & 0xff]; memcpy(dst + n - 8, &v, 8); }
 }
-static inline int nh_bitset_cells(const uint64_t* words, uint32_t nz, int* out, int cap) { // set-bit indices in order (nz: nonzero words), the first cap; out[cap + 4]
-    int n = 0;
-    for (; nz; nz &= nz - 1) {
-        int w = __builtin_ctz(nz), base = w * 64, p = n < cap ? n : cap;
-        uint64_t b = words[w];
-        n += __builtin_popcountll(b);
-        // the first four set bits without a data-dependent exit (an emptied word writes past the count, into later
-        // entries or the slack); denser words finish in the loop
-        for (int j = 0; j < 4; j++, b &= b - 1) out[p + j] = base + __builtin_ctzll(b | 1ull << 63);
-        if (b != 0) // a word with more than four (rare): the rest one at a time
-            for (p += 4; b && p < cap; b &= b - 1) out[p++] = base + __builtin_ctzll(b);
-    }
-    return n < cap ? n : cap;
-}
 // mon_cell: the tok_mon cells in order (nmon < 256: all of them); price: the shop price the observation asked for at engine step price_eng
-static void nethack_compute_mask(Nethack* env, const int* mon_cell, int nmon, long price, unsigned price_eng) {
+static void nethack_compute_mask(Nethack* env, long price, unsigned price_eng) {
     nethack_track_cant_hold(env);
     unsigned char* mask = env->action_mask;
     memset(mask, 1, NETHACK_NUM_ACTIONS);
@@ -621,34 +580,10 @@ static void nethack_compute_mask(Nethack* env, const int* mon_cell, int nmon, lo
     unsigned char* tdirs = dirs + nethack_dir_head(NETHACK_ACT_THROW) * NETHACK_NUM_DIRS;
     unsigned tbits = 0; // bit d: a hostile target on ray d
     unsigned pbits = 0; // bit d: ray d's first monster is peaceful (NH_ACTFIX: the only rays ZAP and CAST lose)
-    long ry0 = hero_y > 8 ? hero_y - 8 : 0, ry1 = hero_y + 8 < NH_ROWS - 1 ? hero_y + 8 : NH_ROWS - 1;
-    if (hero_x >= 0 && hero_x < NH_COLS && hero_y >= 0 && hero_y < NH_ROWS && nmon < 256
-        && !(env->warn_rows & ((2u << ry1) - (1u << ry0)))) {
-        // no warning row in reach: a ray's first target is its nearest monster cell holding a target glyph (the
-        // ray cells before it lie in the map), so only the listed monster cells are visited
-        static const signed char dir_of[9] = {4, 0, 5, 2, -1, 3, 6, 1, 7}; // (sign dy + 1) * 3 + sign dx + 1 -> d
-        int bk[NETHACK_NUM_DIRS], bc[NETHACK_NUM_DIRS];
-        unsigned have = 0; // rays with a target glyph within 8
-        for (int d = 0; d < NETHACK_NUM_DIRS; d++) bk[d] = 9, bc[d] = 0;
-        for (int i = 0; i < nmon; i++) {
-            int c = mon_cell[i], dx = c % NH_COLS - (int)hero_x, dy = c / NH_COLS - (int)hero_y;
-            int ax = abs(dx), ay = abs(dy), k = ax > ay ? ax : ay;
-            if (k == 0 || k > 8 || (ax && ay && ax != ay)) continue; // on no ray within 8
-            int gl = env->glyphs[c];
-            if (!((gl >= 0 && gl < NETHACK_NUMMONS) || (gl >= 762 && gl < 1144) || (gl >= 5589 && gl < 5595))) continue;
-            int d = dir_of[((dy > 0) - (dy < 0) + 1) * 3 + (dx > 0) - (dx < 0) + 1];
-            if (k < bk[d]) bk[d] = k, bc[d] = c, have |= 1u << d;
-        }
-        for (unsigned m = have; m; m &= m - 1) { // attitudes asked in direction order, only on the rays that have a target
-            int d = __builtin_ctz(m);
-            int pc = nle_peaceful_at(env->ctx, bc[d] % NH_COLS + 1, bc[d] / NH_COLS);
-            tbits |= (unsigned)!pc << d, pbits |= (unsigned)(pc != 0) << d;
-        }
-    } else if (!nethack_ray_box_empty(env))
-        for (int d = 0; d < NETHACK_NUM_DIRS; d++) {
-            int r = nethack_ray_first(env, NETHACK_DIR_DX[d], NETHACK_DIR_DY[d]);
-            tbits |= (unsigned)(r == 1) << d, pbits |= (unsigned)(r == 2) << d;
-        }
+    for (int d = 0; d < NETHACK_NUM_DIRS; d++) {
+        int r = nethack_ray_first(env, NETHACK_DIR_DX[d], NETHACK_DIR_DY[d]);
+        tbits |= (unsigned)(r == 1) << d, pbits |= (unsigned)(r == 2) << d;
+    }
     const uint64_t trow = nh_bb_lut[tbits ? tbits : 0xffu]; // no target: every direction
     memcpy(tdirs, &trow, 8);
     const uint64_t zrow = nh_bb_lut[(0xffu & ~pbits) ? (0xffu & ~pbits) : 0xffu]; // dig, freeze, open: any ray but a peaceful's
@@ -687,18 +622,6 @@ static void nethack_compute_mask(Nethack* env, const int* mon_cell, int nmon, lo
 // observations
 
 
-// order[r] = i for the n <= 32 entries ranked by (d[i], i): the stable distance order, by all-pairs key compares
-// (no 0..80 bucket clear and prefix pass for the few tokens a step usually has). Keys d << 5 | i fit 16 bits (d <= 255):
-// 16 to a vector, built whole from the distance bytes, INT16_MAX from n on (above every real key); one vector up to 16 entries
-static inline void nh_rank_order32(const unsigned char* d, int n, short* order) {
-    int32_t key[32];
-    for (int i = 0; i < n; i++) key[i] = d[i] << 5 | i;
-    for (int i = 0; i < n; i++) {
-        int r = 0;
-        for (int j = 0; j < n; j++) r += key[j] < key[i];
-        order[r] = (short)i;
-    }
-}
 // the first step after a record snapshots the row's tail and mask at step entry, before the engine rewrites the item state in place
 static void nethack_od_begin(Nethack* env) {
     int od_a = nh_od_row(env);
@@ -733,6 +656,19 @@ static int nethack_item_row(Nethack* env, int cell, int row) {
     return row;
 }
 
+static inline void nh_put16(unsigned char* p, int v) { p[0] = (unsigned char)(v & 0xff), p[1] = (unsigned char)((v >> 8) & 0xff); }
+// the nearest cell to the hero (Chebyshev distance, ties in cell order) in cells[0, n); taken cells become -1
+static int nh_take_nearest(int* cells, int n, int hx, int hy) {
+    int best = -1, bd = 1 << 30;
+    for (int i = 0; i < n; i++) {
+        if (cells[i] < 0) continue;
+        int dx = abs(cells[i] % NH_COLS - hx), dy = abs(cells[i] / NH_COLS - hy), d = dx > dy ? dx : dy;
+        if (d < bd) bd = d, best = i;
+    }
+    if (best < 0) return -1;
+    int c = cells[best]; cells[best] = -1;
+    return c;
+}
 static void nethack_pack_obs(Nethack* env) {
     nethack_kn_overlay(env);
     int od_a = nh_od_row(env);
@@ -849,141 +785,46 @@ static void nethack_pack_obs(Nethack* env) {
         env->stall_ctr = 0;
         env->stall_prev_turn = turn;
     }
-    int mon_cell[256 + 8], nmon = 0; // monster cells in order (the first 256), shared with the ray targets
-    { // typed level planes: floor-object memory, two token lists
+    { // remembered floor objects, then the nearest monsters and objects as token lists
         unsigned fl = (unsigned)((env->blstats[NLE_BL_DNUM] << 8) | env->blstats[NLE_BL_DLEVEL]);
-        int full = fl != env->terr_floor;
-        if (full) {
-            memset(env->obj_mem, 0, sizeof(env->obj_mem));
-            env->terr_floor = fl;
+        unsigned rows = nle_glyph_take_rows();
+        if (fl != env->terr_floor) { memset(env->obj_mem, 0, sizeof(env->obj_mem)); env->terr_floor = fl; rows = ~0u; }
+        if (od_a >= 0 && g_od.valid && g_od.row == od_a) g_od.rows |= rows;
+        int hx = (int)env->blstats[NLE_BL_X], hy = (int)env->blstats[NLE_BL_Y];
+        int hero = hx >= 0 && hx < NH_COLS && hy >= 0 && hy < NH_ROWS ? hy * NH_COLS + hx : -1;
+        int mon[256], nmon = 0, item[256], nitem = 0; // in cell order, the first 256 of each
+        for (int c = 0; c < NH_GRID; c++) {
+            int g = env->glyphs[c];
+            if (g >= NETHACK_GLYPH_CMAP_OFF && g < NETHACK_GLYPH_CMAP_OFF + 96) env->obj_mem[c] = 0; // bare floor: nothing here
+            else if (g >= NETHACK_GLYPH_OBJ_LO && g < NETHACK_GLYPH_OBJ_HI) env->obj_mem[c] = (unsigned short)(g - NETHACK_GLYPH_OBJ_LO + 1);
+            else if (g >= NETHACK_GLYPH_BODY_OFF && g < NETHACK_GLYPH_BODY_HI) env->obj_mem[c] = (unsigned short)(g - NETHACK_GLYPH_BODY_OFF + 454);
+            if (g >= 0 && g < NETHACK_GLYPH_BODY_OFF && c != hero && nmon < 256) mon[nmon++] = c; // monsters, pets, detected
+            if (env->obj_mem[c] && nitem < 256) item[nitem++] = c; // a monster on top keeps the object as last seen
         }
-        long hx = env->blstats[NLE_BL_X], hy = env->blstats[NLE_BL_Y];
-        int it_cell[256 + 8], nit = 0; // cells with a remembered object, in cell order (first 256)
-        long hero_cell = (hx >= 0 && hx < NH_COLS && hy >= 0 && hy < NH_ROWS) ? hy * NH_COLS + hx : -1;
-        // a cell's object memory and token kind depend only on its glyph (and the hero cell), so only
-        // rows the engine rewrote since the last pack, and the old and new hero cells, are reclassified
-#define NH_TOK_CELL(cell)                                                                    \
-        do {                                                                                 \
-            int c_ = (cell), g = env->glyphs[c_];                                            \
-            uint64_t bit = 1ull << (c_ & 63);                                                \
-            if (g >= NETHACK_GLYPH_CMAP_OFF && g < NETHACK_GLYPH_CMAP_OFF + 96)              \
-                env->obj_mem[c_] = 0; /* bare floor shown: no object here */                 \
-            else if (g >= NETHACK_GLYPH_OBJ_LO && g < NETHACK_GLYPH_OBJ_HI)                  \
-                env->obj_mem[c_] = (unsigned short)(g - NETHACK_GLYPH_OBJ_LO + 1);           \
-            else if (g >= NETHACK_GLYPH_BODY_OFF && g < NETHACK_GLYPH_BODY_HI)               \
-                env->obj_mem[c_] = (unsigned short)(g - NETHACK_GLYPH_BODY_OFF + 454);       \
-            /* monsters, pets and detected alike; a monster on top keeps obj_mem as last seen */ \
-            if (g >= 0 && g < NETHACK_GLYPH_BODY_OFF && c_ != hero_cell) env->tok_mon[c_ >> 6] |= bit; \
-            else env->tok_mon[c_ >> 6] &= ~bit;                                              \
-            if (g >= 5589 && g < 5595) env->warn_rows |= 1u << (c_ / NH_COLS);              \
-            if (env->obj_mem[c_]) env->tok_item[c_ >> 6] |= bit;                             \
-            else env->tok_item[c_ >> 6] &= ~bit;                                             \
-            env->tok_mon_nz = (env->tok_mon_nz & ~(1u << (c_ >> 6))) | (uint32_t)(env->tok_mon[c_ >> 6] != 0) << (c_ >> 6);   \
-            env->tok_item_nz = (env->tok_item_nz & ~(1u << (c_ >> 6))) | (uint32_t)(env->tok_item[c_ >> 6] != 0) << (c_ >> 6); \
-        } while (0)
-        if (full) {
-            if (od_a >= 0 && g_od.valid && g_od.row == od_a) g_od.rows = ~0u;
-            memset(env->tok_mon, 0, sizeof(env->tok_mon));
-            env->warn_rows = 0;
-            memset(env->tok_item, 0, sizeof(env->tok_item));
-            env->tok_mon_nz = env->tok_item_nz = 0;
-            for (int cell = 0; cell < NH_GRID; cell++) NH_TOK_CELL(cell);
-        } else {
-            unsigned rows = nle_glyph_take_rows();
-            if (od_a >= 0 && g_od.valid && g_od.row == od_a) g_od.rows |= rows;
-            for (int y = 0; y < NH_ROWS; y++)
-                if (rows & (1u << y)) {
-                    env->warn_rows &= ~(1u << y);
-                    for (int cell = y * NH_COLS; cell < (y + 1) * NH_COLS; cell++) NH_TOK_CELL(cell);
-                }
-            if (hero_cell != env->tok_hero) {
-                if (env->tok_hero >= 0) NH_TOK_CELL(env->tok_hero);
-                if (hero_cell >= 0) NH_TOK_CELL(hero_cell);
-            }
-        }
-#undef NH_TOK_CELL
-        env->tok_hero = hero_cell;
-        nmon = nh_bitset_cells(env->tok_mon, env->tok_mon_nz, mon_cell, 256);
-        nit = nh_bitset_cells(env->tok_item, env->tok_item_nz, it_cell, 256);
-        // lean token block: lists only, memory planes stay env-internal
         unsigned char* mp = ((obs_t*)env->agents[0].observations) + NETHACK_OFF_TOKM;
-        // monster tokens: K nearest by Chebyshev distance, ties in cell order. Like the item tokens below, a stable
-        // order by distance (counting sort over the 0..79 distances) is exactly what repeated first-minimum selection
-        // produced, in O(n) instead of O(K n).
         memset(mp, 0, NETHACK_V3_K * NETHACK_V3_MONF);
-        unsigned char mn_d[256]; short mn_order[256]; int mn_cnt[82];
-        for (int i = 0; i < nmon; i++) {
-            int dx = mon_cell[i] % NH_COLS - (int)hx, dy = mon_cell[i] / NH_COLS - (int)hy;
-            int d = abs(dx) > abs(dy) ? abs(dx) : abs(dy);
-            mn_d[i] = (unsigned char)(d > 80 ? 80 : d); // map coordinates keep d < 80; the clamp only guards the table
+        for (int k = 0; k < NETHACK_V3_K; k++) { // nearest first by Chebyshev distance, ties in cell order
+            int c = nh_take_nearest(mon, nmon, hx, hy);
+            if (c < 0) break;
+            int g = env->glyphs[c], sp = g % NETHACK_NUMMONS; // monster, pet and detected glyphs all stride NUMMONS
+            int det = g >= NETHACK_GLYPH_DET_OFF, pet = g >= NETHACK_GLYPH_PET_OFF && !det;
+            int peace = pet || nle_peaceful_at(env->ctx, c % NH_COLS + 1, c / NH_COLS);
+            unsigned char* t = mp + k * NETHACK_V3_MONF;
+            nh_put16(t, sp + 1);
+            t[2] = (unsigned char)(c % NH_COLS - hx), t[3] = (unsigned char)(c / NH_COLS - hy);
+            t[4] = (unsigned char)((peace ? 2 : 1) | (det ? 4 : 0) | (pet ? 8 : 0));
+            t[5] = (unsigned char)NH_MON_DIFF[sp], t[6] = (unsigned char)NH_MON_SPEED[sp];
         }
-        if (nmon <= 32) nh_rank_order32(mn_d, nmon, mn_order);
-        else {
-            memset(mn_cnt, 0, sizeof mn_cnt);
-            for (int i = 0; i < nmon; i++) mn_cnt[mn_d[i] + 1]++;
-            for (int d = 0; d <= 80; d++) mn_cnt[d + 1] += mn_cnt[d];
-            for (int i = 0; i < nmon; i++) mn_order[mn_cnt[mn_d[i]]++] = (short)i;
-        }
-        for (int k = 0; k < NETHACK_V3_K && k < nmon; k++) {
-            int best = mn_order[k];
-            int cell = mon_cell[best], g = env->glyphs[cell];
-            uint64_t xy;
-            xy = (uint8_t)(cell % NH_COLS - (int)hx) | (uint64_t)(uint8_t)(cell / NH_COLS - (int)hy) << 8;
-            int det = g >= NETHACK_GLYPH_DET_OFF;
-            int pet = g >= NETHACK_GLYPH_PET_OFF && g < NETHACK_GLYPH_DET_OFF;
-            int sp = g % NETHACK_NUMMONS; // mon/pet/detect ranges all stride NUMMONS
-            int peace = pet || nle_peaceful_at(env->ctx, cell % NH_COLS + 1, cell / NH_COLS);
-            // species u16 | dx | dy | flags | diff | speed | 0, one store
-            uint64_t e = (uint64_t)(uint16_t)(sp + 1) | xy << 16
-                       | (uint64_t)((peace ? 0 : 1) | (peace ? 2 : 0) | (det ? 4 : 0) | (pet ? 8 : 0)) << 32
-                       | (uint64_t)(uint8_t)NH_MON_DIFF[sp] << 40 | (uint64_t)(uint8_t)NH_MON_SPEED[sp] << 48;
-            memcpy(mp + k * NETHACK_V3_MONF, &e, 8);
-        }
-        // item tokens from the object memory (includes remembered/occluded items).
-        // K nearest by Chebyshev distance, ties in cell order: a stable order by
-        // distance (counting sort) is exactly what repeated first-minimum
-        // selection produced; falls back to selection if a distance overflows.
         unsigned char* ip = ((obs_t*)env->agents[0].observations) + NETHACK_OFF_TOKI;
         memset(ip, 0, NETHACK_V3_K * NETHACK_V3_ITEMF);
-        unsigned char it_d[256]; short it_order[256]; int it_cnt[257]; int dmax = 0;
-        for (int i = 0; i < nit; i++) {
-            int dx = it_cell[i] % NH_COLS - (int)hx, dy = it_cell[i] / NH_COLS - (int)hy;
-            int d = abs(dx) > abs(dy) ? abs(dx) : abs(dy);
-            if (d > dmax) dmax = d;
-            it_d[i] = (unsigned char)(d > 255 ? 255 : d);
-        }
-        int nord = 0;
-        if (dmax <= 255 && nit <= 32) {
-            nh_rank_order32(it_d, nit, it_order);
-            nord = nit;
-        } else if (dmax <= 255) {
-            int dlim = dmax < 80 ? 80 : dmax; // map distances stay below 80: a fixed bound keeps the loop exit predictable
-            memset(it_cnt, 0, sizeof(int) * (dlim + 2));
-            for (int i = 0; i < nit; i++) it_cnt[it_d[i] + 1]++;
-            for (int d = 0; d <= dlim; d++) it_cnt[d + 1] += it_cnt[d];
-            for (int i = 0; i < nit; i++) it_order[it_cnt[it_d[i]]++] = (short)i;
-            nord = nit;
-        }
-        for (int k = 0; k < NETHACK_V3_K && k < nit; k++) {
-            int best = -1;
-            if (nord) best = it_order[k];
-            else {
-                int bd = 1 << 30;
-                for (int i = 0; i < nit; i++) {
-                    if (it_cell[i] < 0) continue;
-                    int dx = it_cell[i] % NH_COLS - (int)hx, dy = it_cell[i] / NH_COLS - (int)hy;
-                    int d = abs(dx) > abs(dy) ? abs(dx) : abs(dy);
-                    if (d < bd) { bd = d; best = i; }
-                }
-            }
-            if (best < 0) break;
-            int cell = it_cell[best]; it_cell[best] = -1;
-            int row = nethack_item_row(env, cell, env->obj_mem[cell]);
-            int dx = cell % NH_COLS - (int)hx, dy = cell / NH_COLS - (int)hy;
-            // item row u16 | dx | dy | 0 (oclass placeholder: the row encodes the type) | flags | 0 | 0, one store
-            uint64_t e = (uint64_t)(uint16_t)row | (uint64_t)(uint8_t)dx << 16 | (uint64_t)(uint8_t)dy << 24
-                       | (uint64_t)(((dx == 0 && dy == 0) ? 1 : 0) | (row >= 454 && row < 835 ? 2 : 0)) << 40;
-            memcpy(ip + k * NETHACK_V3_ITEMF, &e, 8);
+        for (int k = 0; k < NETHACK_V3_K; k++) {
+            int c = nh_take_nearest(item, nitem, hx, hy);
+            if (c < 0) break;
+            int row = nethack_item_row(env, c, env->obj_mem[c]), dx = c % NH_COLS - hx, dy = c / NH_COLS - hy;
+            unsigned char* t = ip + k * NETHACK_V3_ITEMF;
+            nh_put16(t, row);
+            t[2] = (unsigned char)dx, t[3] = (unsigned char)dy;
+            t[5] = (unsigned char)((dx == 0 && dy == 0 ? 1 : 0) | (row >= 454 && row < 835 ? 2 : 0)); // underfoot, a body
         }
     }
     // topline
@@ -992,7 +833,7 @@ static void nethack_pack_obs(Nethack* env) {
     memcpy(mv, env->message, mlen);
     if (mlen < (size_t)NETHACK_MSG_LEN) memset(mv + mlen, 0, NETHACK_MSG_LEN - mlen);
 
-    if (env->action_mask != NULL) nethack_compute_mask(env, mon_cell, nmon, price, price_eng);
+    if (env->action_mask != NULL) nethack_compute_mask(env, price, price_eng);
 }
 
 // logging
