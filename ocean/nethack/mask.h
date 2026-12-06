@@ -32,84 +32,67 @@ static int nethack_ray_first(Nethack* env, int dx, int dy) {
     return 0;
 }
 
-// item slot heads before the per-step ray filter (bit i = slot i): per-slot facts as bitmasks in one walk, the
-// verb x class union unrolled over the constant verb table, the WEAR layering rule as per-category slot masks
-static void nethack_item_cands(const Nethack* env, unsigned long long* cand_out, unsigned long long* wand_out) { // cand_out by slot head; wand_out: lettered wand slots
-    unsigned long long class_m[NETHACK_NUM_OCLASSES + 1] = {0}, catm[8] = {0}; // class_m[18], catm[0]: not counted
-    unsigned long long worn_a = 0, cursed_a = 0, cont_m = 0, wep_cursed = 0;
-    unsigned int worn_cats = 0, worn_cursed_cats = 0; // worn armour categories over every lettered slot (the WEAR layering rule)
-    int m = 0; // lettered slots
+// APPLY past the tools, as the engine offers them (apply.c getobj): a wand breaks (St 10), an axe, mattock or bullwhip swings
+// the chosen way, known oil lights, a cream pie or a eucalyptus leaf; pole-arms (a map position) and stones (a second item)
+// wait for those arguments. Containers are left to the env's own loot handling.
+static int nethack_applicable(const Nethack* env, int i) {
+    int cls = env->inv_oclasses[i], ot = env->inv_glyphs[i] - NH_GLYPH_OBJ_OFF;
+    if (ot >= 189 && ot <= 194) return 0; // LARGE_BOX .. BAG_OF_HOLDING
+    if (cls == 6) return 1;
+    if (cls == 11) return env->blstats[PH_BL_STR125] >= 10;
+    if (cls == 2 || cls == 7 || cls == 8) // AXE BATTLE_AXE DWARVISH_MATTOCK BULLWHIP EUCALYPTUS_LEAF CREAM_PIE, known POT_OIL
+        return ot == 27 || ot == 28 || ot == 50 || ot == 64 || ot == 251 || ot == 262 || env->inv_true[i] == NH_GLYPH_OBJ_OFF + 296;
+    return 0;
+}
+// a spellbook whose spell the hero still knows well (retention above 2000): reading it again is wasted
+static int nethack_book_fresh(const Nethack* env, int i) {
+    if (env->inv_oclasses[i] != 10 || env->inv_true[i] == NETHACK_PAD_GLYPH) return 0;
+    for (int j = 0; j < NETHACK_SPELL_SLOTS; j++)
+        if (env->spell_ids[j] == env->inv_true[i] - NH_GLYPH_OBJ_OFF && env->spell_knows[j] > 2000) return 1;
+    return 0;
+}
+// the item slots each verb may take (bit i = slot i), before the per-step ray filter; wand_out: the wand slots
+static void nethack_item_cands(const Nethack* env, unsigned long long* cand_out, unsigned long long* wand_out) {
+    int m = 0, inv_n = 0; // the lettered slots, and their class-ordered prefix (a padded tail ends it)
     while (m < NETHACK_INV_SLOTS && env->inv_letters[m]) m++;
-    int inv_n = 0; // the class-ordered prefix (padded tail stops it)
     while (inv_n < m && env->inv_oclasses[inv_n] < NETHACK_NUM_OCLASSES) inv_n++;
-    for (int i = 0; i < m; i++) {
-        unsigned long long bit = 1ULL << i;
-        uint64_t st; memcpy(&st, env->obs.inv_state + i * PH_INV_STATE_FIELDS, 8);
-        unsigned s0 = (unsigned)(st & 0xff), s5 = (unsigned)(st >> 40) & 0xff;
-        unsigned long long cur = (unsigned long long)(s0 == 1) << i;
-        worn_a |= (unsigned long long)(s5 & 1) << i;
-        cursed_a |= cur;
-        wep_cursed |= cur & ((unsigned long long)((s5 >> 1) & 1) << i);
-        class_m[i < inv_n ? env->inv_oclasses[i] : NETHACK_NUM_OCLASSES] |= bit;
-        int gn = env->inv_glyphs[i] - NH_GLYPH_OBJ_OFF;
-        catm[ph_obj_armor_category(gn) + 1] |= bit;
-        cont_m |= (unsigned long long)((unsigned)(gn - 189) <= 194 - 189) << i; // LARGE_BOX .. BAG_OF_HOLDING
-    }
+    // worn armour categories, those held by a known-cursed piece, and a welded weapon (cursed and wielded)
+    unsigned worn_cats = 0, cursed_cats = 0;
+    int welded = 0;
     *wand_out = 0;
-    for (int i = 0; i < m; i++) *wand_out |= (unsigned long long)(env->inv_oclasses[i] == 11) << i;
-    for (int k = 0; k < 7; k++) {
-        worn_cats |= (unsigned)((catm[k + 1] & worn_a) != 0) << k;
-        worn_cursed_cats |= (unsigned)((catm[k + 1] & worn_a & cursed_a) != 0) << k;
+    for (int i = 0; i < m; i++) {
+        const signed char* st = env->obs.inv_state + i * PH_INV_STATE_FIELDS;
+        int cat = ph_obj_armor_category(env->inv_glyphs[i] - NH_GLYPH_OBJ_OFF);
+        if ((st[5] & 1) && cat >= 0) worn_cats |= 1u << cat, cursed_cats |= (unsigned)(st[0] == 1) << cat;
+        if (st[0] == 1 && (st[5] & 2)) welded = 1;
+        if (env->inv_oclasses[i] == 11) *wand_out |= 1ULL << i;
     }
-    unsigned long long inv_m = (1ULL << inv_n) - 1;
-    unsigned long long worn_m = worn_a & inv_m, cursed_m = cursed_a & inv_m;
-    cont_m &= inv_m;
-    int welded = wep_cursed != 0;
-    unsigned long long book_fresh_m = 0;
-    for (unsigned long long c = class_m[10]; c; c &= c - 1) {
-        int i = __builtin_ctzll(c);
-        if (env->inv_true[i] == NETHACK_PAD_GLYPH) continue;
-        int otyp = env->inv_true[i] - NH_GLYPH_OBJ_OFF;
-        for (int j = 0; j < NETHACK_SPELL_SLOTS; j++)
-            if (env->spell_ids[j] == otyp && env->spell_knows[j] > 2000) { book_fresh_m |= 1ULL << i; break; }
-    }
-    unsigned long long wear_blk = ((catm[1] | catm[7]) & (0ULL - ((worn_cats >> 5) & 1))) | (catm[7] & (0ULL - (worn_cats & 1)));
-    for (unsigned c = worn_cursed_cats; c; c &= c - 1) wear_blk |= catm[__builtin_ctz(c) + 1];
     int blind = (env->blstats[PH_BL_CONDITION] & 0x20L) != 0;
-    // APPLY past the tools, as the engine offers them (apply.c getobj): a wand breaks (St 10), an axe, mattock or bullwhip
-    // swings the chosen way, known oil lights, a cream pie or a eucalyptus leaf; pole-arms (a map position) and stones (a
-    // second item) wait for those arguments
-    unsigned long long apply_m = class_m[6] | (env->blstats[PH_BL_STR125] >= 10 ? class_m[11] : 0);
-    for (unsigned long long c = class_m[2] | class_m[7] | class_m[8]; c; c &= c - 1) {
-        int i = __builtin_ctzll(c), ot = env->inv_glyphs[i] - NH_GLYPH_OBJ_OFF;
-        int ok = ot == 27 || ot == 28 || ot == 50 || ot == 64 || ot == 251 || ot == 262 // AXE BATTLE_AXE DWARVISH_MATTOCK BULLWHIP EUCALYPTUS_LEAF CREAM_PIE
-                 || env->inv_true[i] == NH_GLYPH_OBJ_OFF + 296; // POT_OIL, known
-        apply_m |= (unsigned long long)ok << i;
-    }
     for (int a = 0; a < NETHACK_NUM_ACTIONS; a++) {
         const Verb* verb = &NETHACK_VERBS[a];
         if (verb->head < 0) continue; // direct verb, no item argument
+        int read = verb->item_classes == ((1u << 9) | (1u << 10)), wear = verb->item_classes == (1u << 3);
         unsigned long long cand = 0;
-        if (__builtin_popcount(verb->item_classes & ((1u << NETHACK_NUM_OCLASSES) - 1u)) > NETHACK_NUM_OCLASSES / 2) {
-            cand = inv_m; // most classes (DROP): every class-ordered slot minus the excluded classes' slots
-            for (int c = 0; c < NETHACK_NUM_OCLASSES; c++)
-                if (!(verb->item_classes >> c & 1)) cand &= ~class_m[c];
-        } else {
-            for (int c = 0; c < NETHACK_NUM_OCLASSES; c++)
-                if (verb->item_classes >> c & 1) cand |= class_m[c];
+        if ((a == NETHACK_ACT_WIELD && welded) || (read && blind)
+            || (env->cant_hold && (a == NETHACK_ACT_WIELD || a == NETHACK_ACT_THROW || a == NETHACK_ACT_WEAR))) {
+            cand_out[verb->head] = 0;
+            continue;
         }
-        if (a == NETHACK_ACT_WIELD && welded) cand = 0;
-        if (env->cant_hold && (a == NETHACK_ACT_WIELD || a == NETHACK_ACT_THROW || a == NETHACK_ACT_WEAR)) cand = 0;
-        if (a == NETHACK_ACT_APPLY) cand &= ~cont_m;
-        if (a == NETHACK_ACT_WIELD || a == NETHACK_ACT_THROW) cand &= ~worn_m; // worn armour and accessories refuse
-        if (a == NETHACK_ACT_THROW) cand &= ~wep_cursed; // so does a welded weapon
-        if (a == NETHACK_ACT_APPLY) cand &= apply_m;
-        if (verb->item_classes == ((1u << 9) | (1u << 10))) cand = blind ? 0 : cand & ~book_fresh_m;
-        if (a == NETHACK_ACT_TAKEOFF || a == NETHACK_ACT_REMOVE) cand &= ~cursed_m;
-        if (verb->wornreq == WORN_ONLY) cand &= worn_m;
-        else if (verb->wornreq == UNWORN_ONLY) {
-            cand &= ~worn_m;
-            if (verb->item_classes == (1u << 3)) cand &= ~wear_blk; // suit/shirt under a cloak, shirt under a suit, known-cursed same-slot swap
+        for (int i = 0; i < inv_n; i++) {
+            const signed char* st = env->obs.inv_state + i * PH_INV_STATE_FIELDS;
+            int worn = st[5] & 1, cursed = st[0] == 1, cat = ph_obj_armor_category(env->inv_glyphs[i] - NH_GLYPH_OBJ_OFF);
+            if (!(verb->item_classes >> env->inv_oclasses[i] & 1)) continue;
+            if (a == NETHACK_ACT_APPLY && !nethack_applicable(env, i)) continue;
+            if ((a == NETHACK_ACT_WIELD || a == NETHACK_ACT_THROW) && worn) continue; // worn armour and accessories refuse
+            if (a == NETHACK_ACT_THROW && cursed && (st[5] & 2)) continue; // so does a welded weapon
+            if (read && nethack_book_fresh(env, i)) continue;
+            if ((a == NETHACK_ACT_TAKEOFF || a == NETHACK_ACT_REMOVE) && cursed) continue;
+            if (verb->wornreq == WORN_ONLY && !worn) continue;
+            if (verb->wornreq == UNWORN_ONLY && worn) continue;
+            // WEAR layering: no suit or shirt under a cloak, no shirt under a suit, no swap into a known-cursed piece's slot
+            if (verb->wornreq == UNWORN_ONLY && wear && cat >= 0
+                && (((cat == 0 || cat == 6) && (worn_cats >> 5 & 1)) || (cat == 6 && (worn_cats & 1)) || (cursed_cats >> cat & 1))) continue;
+            cand |= 1ULL << i;
         }
         cand_out[verb->head] = cand;
     }
