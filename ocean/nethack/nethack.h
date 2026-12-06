@@ -376,8 +376,8 @@ static inline void nh_bits_to_bytes(unsigned char* dst, unsigned long long bits,
     for (; j + 8 <= n; j += 8) { uint64_t v = nh_bb_lut[(bits >> j) & 0xff]; memcpy(dst + j, &v, 8); }
     if (j < n) { uint64_t v = nh_bb_lut[(bits >> (n - 8)) & 0xff]; memcpy(dst + n - 8, &v, 8); }
 }
-// mon_cell: the tok_mon cells in order (nmon < 256: all of them); price: the shop price the observation asked for at engine step price_eng
-static void nethack_compute_mask(Nethack* env, long price, unsigned price_eng) {
+// shop_price: the price of what lies underfoot, as the observation just packed it
+static void nethack_compute_mask(Nethack* env, long shop_price) {
     nethack_track_cant_hold(env);
     unsigned char* mask = env->action_mask;
     memset(mask, 1, NETHACK_NUM_ACTIONS);
@@ -456,7 +456,6 @@ static void nethack_compute_mask(Nethack* env, long price, unsigned price_eng) {
     // shop goods we can't pay for: picking them up incurs a bill the agent
     // has no way to settle, so gate on affordability (price is quoted to the
     // player on arrival, so this is public information)
-    long shop_price = price_eng == env->eng_n ? price : nle_shop_price(env->ctx); // a pure query: reused unless the engine stepped since
     if (shop_price > env->blstats[NLE_BL_GOLD]) mask[NETHACK_ACT_PICKUP] = 0;
 
     // item slot heads. Exact shortcuts: the class set carried in inventory
@@ -611,16 +610,6 @@ static void nethack_compute_mask(Nethack* env, long price, unsigned price_eng) {
 
 // observations
 
-// after a stall burst the item state is the env's copy: the next step puts it back into the row section (after the snapshot, so
-// the record carries any change) and the engine, seeing a new buffer, rewrites every slot there
-static inline void nethack_inv_state_rebind(Nethack* env) {
-    const unsigned char* base = env->agents[0].observations;
-    if (env->obs.inv_state == env->inv_state && base) {
-        signed char* ist = (signed char*)(base + NETHACK_OFF_INVST);
-        memcpy(ist, env->inv_state, sizeof(env->inv_state));
-        env->obs.inv_state = ist;
-    }
-}
 // NH_APPTOK: the model's item row for the remembered object row ROW at map CELL (y * NH_COLS + x, x = column - 1): an unidentified
 // shuffled type shown there now becomes 835 + its appearance index; anything else, or an occluded cell, keeps ROW
 static int nethack_item_row(Nethack* env, int cell, int row) {
@@ -693,7 +682,6 @@ static void nethack_pack_obs(Nethack* env) {
 
     // gold/price as a percent, capped at 100 (0 = no purchase available here)
     long price = nle_shop_price(env->ctx);
-    const unsigned price_eng = env->eng_n;
     long gold = env->blstats[NLE_BL_GOLD];
     extra[NETHACK_EXTRA_SHOP] = nle_inside_shop(env->ctx);
     extra[NETHACK_EXTRA_SHOP + 1] = (price > 0)
@@ -715,29 +703,6 @@ static void nethack_pack_obs(Nethack* env) {
             }
         }
         nh_put16(inv + 2 * i, g), nh_put16(itrue + 2 * i, t);
-    }
-    // item state
-    if ((signed char*)(((obs_t*)env->agents[0].observations) + NETHACK_OFF_INVST) != env->obs.inv_state)
-        memcpy(((obs_t*)env->agents[0].observations) + NETHACK_OFF_INVST, env->obs.inv_state, sizeof(env->inv_state));
-    // stall watchdog: a key-eating modal (getpos-class) can freeze the game
-    // turn while swallowing every action; at 96 frozen steps fire an ESC burst
-    // (ESC is a harmless no-op at the main prompt)
-    long turn = env->blstats[NLE_BL_TIME];
-    if (turn == env->stall_prev_turn && !env->obs.done) {
-        if (++env->stall_ctr == 96) {
-            // the row holds the item state as packed; a fill inside the burst goes to the env's copy, which the mask reads
-            // (nethack_inv_state_rebind moves it back into the row at the next step)
-            if (env->obs.inv_state != env->inv_state)
-                memcpy(env->inv_state, env->obs.inv_state, sizeof(env->inv_state)), env->obs.inv_state = env->inv_state;
-            for (int k = 0; k < 8 && !env->obs.done; k++) {
-                env->obs.action = 27;
-                nethack_engine_step(env);
-            }
-            env->stall_ctr = 0; // re-arm; recovery shows as turn advance
-        }
-    } else {
-        env->stall_ctr = 0;
-        env->stall_prev_turn = turn;
     }
     { // remembered floor objects, then the nearest monsters and objects as token lists
         unsigned fl = (unsigned)((env->blstats[NLE_BL_DNUM] << 8) | env->blstats[NLE_BL_DLEVEL]);
@@ -786,7 +751,7 @@ static void nethack_pack_obs(Nethack* env) {
     memcpy(mv, env->message, mlen);
     if (mlen < (size_t)NETHACK_MSG_LEN) memset(mv + mlen, 0, NETHACK_MSG_LEN - mlen);
 
-    if (env->action_mask != NULL) nethack_compute_mask(env, price, price_eng);
+    if (env->action_mask != NULL) nethack_compute_mask(env, price);
 }
 
 // logging
@@ -938,6 +903,7 @@ static void nethack_do_reset(Nethack* env) {
     env->ev_t0 = env->blstats[NLE_BL_TIME];
     env->ev_d0 = (int)env->blstats[NLE_BL_DEPTH]; env->ev_dn = (int)env->blstats[NLE_BL_DNUM]; env->ev_dl = (int)env->blstats[NLE_BL_DLEVEL];
     { static long epn = 0; env->ev_epid = __atomic_add_fetch(&epn, 1, __ATOMIC_RELAXED); }
+    env->stall_ctr = 0, env->stall_prev_turn = env->blstats[NLE_BL_TIME];
     nethack_pack_obs(env);
 }
 
@@ -1285,10 +1251,22 @@ static void nethack_sync_buffers(Nethack* env) {
     if (env->agents[0].observations != env->obs_bound) nethack_bind_glyphs(env);
 }
 
+// stall watchdog: a key-eating modal (getpos-class) can freeze the game turn while swallowing every action; after 96 frozen
+// steps, up to 8 ESCs (a harmless no-op at the main prompt)
+static void nethack_stall_watchdog(Nethack* env) {
+    long turn = env->blstats[NLE_BL_TIME];
+    if (turn != env->stall_prev_turn || env->obs.done) {
+        env->stall_ctr = 0;
+        env->stall_prev_turn = turn;
+    } else if (++env->stall_ctr == 96) {
+        for (int k = 0; k < 8 && !env->obs.done; k++) nethack_send_key(env, 27);
+        env->stall_ctr = 0;
+    }
+}
+
 void puf_step(Nethack* env) {
     nethack_sync_buffers(env); // agent pointers are re-dealt between epochs
     nh_od_begin(env);
-    nethack_inv_state_rebind(env);
     if (env->pending_reset) {
         // the actions were picked on the frame before this reset: return the new game's first frame instead of playing them
         env->pending_reset = 0;
@@ -1356,6 +1334,7 @@ void puf_step(Nethack* env) {
         // eager same-thread reset: the terminal step returns the fresh obs
         nethack_do_reset(env);
     } else {
+        nethack_stall_watchdog(env);
         nethack_pack_obs(env);
     }
 }
