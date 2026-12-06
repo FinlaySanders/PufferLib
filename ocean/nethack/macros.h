@@ -28,9 +28,12 @@ __attribute__((cold, noinline)) static void nethack_answer_getpos(Nethack* env) 
     }
 }
 
+static void nethack_kn_scan(Nethack* env);
+
 static void nethack_engine_step(Nethack* env) {
     env->ctx = nle_step(env->ctx, &env->obs);
     env->eng_n++;
+    if (env->engid_app >= 0 || env->engid_pre) nethack_kn_scan(env);
     if (nethack_msg_tap) nethack_msg_tap(env);
     if (nle_in_getpos && !env->obs.done && nle_in_getpos(env->ctx)) nethack_answer_getpos(env);
 }
@@ -91,6 +94,25 @@ static inline size_t nh_nd_len(const char* nd) { return strlen(nd); }
 #endif
 #define nethack_msg_contains(env, needle) nethack_msg_has((env), NH_ND(needle), sizeof(needle) - 1)
 
+// what the agent learns from messages, as a player would: the engrave-test tells while one is in progress (stock
+// engrave.c's messages)
+enum { NH_TELL_STRIKE = 1, NH_TELL_SLOW = 2, NH_TELL_SPEED = 4, NH_TELL_MISSILE = 8, NH_TELL_COLD = 16, NH_TELL_POLY = 32,
+       NH_TELL_SLEEPDEATH = 64, NH_TELL_VANISH = 128 };
+static void nethack_kn_scan(Nethack* env) {
+    if (env->engid_pre && nethack_msg_contains(env, "with your fingertip"))
+        env->engid_dust = 1; // "You write in the dust with your fingertip.": the engraving under the wand is dust
+    if (env->engid_app >= 0) {
+        if (nethack_msg_contains(env, "unsuccessfully fights your")) env->engid_tells |= NH_TELL_STRIKE;
+        if (nethack_msg_contains(env, " slow down!") && nethack_msg_contains(env, "bugs on the")) env->engid_tells |= NH_TELL_SLOW;
+        if (nethack_msg_contains(env, " speed up!") && nethack_msg_contains(env, "bugs on the")) env->engid_tells |= NH_TELL_SPEED;
+        if (nethack_msg_contains(env, "riddled by bullet holes")) env->engid_tells |= NH_TELL_MISSILE;
+        if (nethack_msg_contains(env, "ice cubes drop from the wand")) env->engid_tells |= NH_TELL_COLD;
+        if (nethack_msg_contains(env, "engraving now reads")) env->engid_tells |= NH_TELL_POLY;
+        if (nethack_msg_contains(env, " stop moving!") && nethack_msg_contains(env, "bugs on the")) env->engid_tells |= NH_TELL_SLEEPDEATH;
+        if (nethack_msg_contains(env, " vanishes!") && nethack_msg_contains(env, "engraving on the")) env->engid_tells |= NH_TELL_VANISH;
+    }
+}
+
 // parse a getobj bracket list ("[b-d f or ?*]") into cand[]; returns count
 static int nethack_parse_candidates(const Nethack* env, char* cand, int cap) {
     const unsigned char* m = env->message;
@@ -117,8 +139,46 @@ static int nethack_parse_candidates(const Nethack* env, char* cand, int cap) {
 
 // dismiss passive prompts (welcome, --More--, getline) until the game is back
 // at the main command prompt
+// a wish ("For what do you wish?"): the first entry of a fixed list not wished for yet this episode and not already
+// carried (identified items); the last entry repeats
+static const char* const nh_wish_text[] = {"blessed +2 gray dragon scale mail", "blessed amulet of life saving",
+    "blessed +2 shield of reflection", "blessed +2 speed boots", "blessed ring of levitation", "blessed wand of digging",
+    "3 blessed potions of full healing"};
+static const short nh_wish_have[][4] = { // otyps that make the entry unnecessary
+    {82, 127, 0} /* gray dragon scale mail, cloak of magic resistance */, {179, 0} /* amulet of life saving */,
+    {83, 135, 185} /* silver dragon scale mail, shield of reflection, amulet of reflection */, {143, 0} /* speed boots */,
+    {160, 149, 0} /* ring, boots of levitation */, {400, 0} /* wand of digging */, {0}};
+static const short nh_wish_otyp[] = {82, 179, 135, 143, 160, 400, 290}; // the type each entry asks for (onames.h)
+static int nethack_answer_wish(Nethack* env) {
+    // "Call a ...:" after a use that did not identify the type: name it, as a player records a tried appearance
+    if (!env->obs.done && env->misc[NETHACK_MISC_GETLIN] && nethack_msg_contains(env, "Call a")) {
+        for (const char* c = "tried"; *c && !env->obs.done && env->misc[NETHACK_MISC_GETLIN]; c++) nethack_send_key(env, (unsigned char)*c);
+        if (!env->obs.done && env->misc[NETHACK_MISC_GETLIN]) nethack_send_key(env, '\r');
+        return 1;
+    }
+    if (env->obs.done || !env->misc[NETHACK_MISC_GETLIN] || !nethack_msg_contains(env, "For what do you wish")) return 0;
+    int k = 0, last = (int)(sizeof nh_wish_text / sizeof *nh_wish_text) - 1;
+    for (; k < last; k++) {
+        int have = (env->wish_done >> k) & 1;
+        for (int i = 0; i < NETHACK_INV_SLOTS && env->inv_letters[i] && !have; i++)
+            for (int j = 0; j < 4 && nh_wish_have[k][j] && !have; j++) have = env->inv_true[i] == NH_GLYPH_OBJ_OFF + nh_wish_have[k][j];
+        if (!have) break;
+    }
+    for (const char* c = nh_wish_text[k]; *c && !env->obs.done && env->misc[NETHACK_MISC_GETLIN]; c++) nethack_send_key(env, (unsigned char)*c);
+    if (!env->obs.done && env->misc[NETHACK_MISC_GETLIN]) nethack_send_key(env, '\r');
+    env->wish_done |= 1u << k;
+    // the agent knows what it named: the item is the one the wish's own message lists ("x - ..."), found at the next pack
+    const char* m = (const char*)env->message;
+    env->wish_otyp = nh_wish_otyp[k], env->wish_letter = 0, env->wish_ttl = 0;
+    if (!env->obs.done && ((m[0] >= 'a' && m[0] <= 'z') || (m[0] >= 'A' && m[0] <= 'Z')) && m[1] == ' ' && m[2] == '-' && m[3] == ' ')
+        env->wish_letter = m[0], env->wish_ttl = 4;
+    env->stats.wishes++;
+    return 1;
+}
+
 static void nethack_drain_prompts(Nethack* env) {
     for (int i = 0; i < NETHACK_AUTODISMISS_MAX && !env->obs.done; i++) {
+        if (nethack_answer_wish(env)) continue;
         // skill-advance notice can flash by mid-drain; flag the pending auto-claim
         if (nethack_msg_contains(env, "more confident in your")) env->enh_ready = 1;
         int yn = env->misc[NETHACK_MISC_YN];
@@ -135,6 +195,7 @@ static void nethack_drain_prompts(Nethack* env) {
 // (hostilizes Minetown); those and everything else get ESC. Returns 1 if a
 // sub-prompt fired (the illegal_penalty condition).
 static int nethack_handle_prompts(Nethack* env) {
+    if (nethack_answer_wish(env)) { nethack_drain_prompts(env); return 0; }
     // direction prompts stay live — the agent's next key answers them
     if (env->misc[NETHACK_MISC_YN] && nethack_msg_contains(env, "n what direction"))
         return 0;
@@ -150,6 +211,7 @@ static int nethack_handle_prompts(Nethack* env) {
         return 0;
     }
     for (int i = 0; i < NETHACK_AUTODISMISS_MAX && !env->obs.done; i++) {
+        if (nethack_answer_wish(env)) continue;
         if (nethack_msg_contains(env, "more confident in your")) env->enh_ready = 1;
         int yn = env->misc[NETHACK_MISC_YN];
         if (!yn && !env->misc[NETHACK_MISC_GETLIN] && !env->misc[NETHACK_MISC_XWAIT]
@@ -165,7 +227,11 @@ static int nethack_handle_prompts(Nethack* env) {
         if (commit && nethack_msg_contains(env, "gold piece")
                    && nethack_msg_contains(env, "Sell"))
             env->stats.sells++;
-        env->obs.action = ring ? 'r' : (commit ? 'y' : 27);
+        // a known-cursed wielded weapon holds the right hand: the ring goes on the left
+        int left = 0;
+        for (int j = 0; ring && j < NETHACK_INV_SLOTS && env->inv_letters[j]; j++)
+            left |= (env->obs.inv_state[j * NLE_INV_STATE_FIELDS + 5] & 2) && env->obs.inv_state[j * NLE_INV_STATE_FIELDS + 0] == 1;
+        env->obs.action = ring ? (left ? 'l' : 'r') : (commit ? 'y' : 27);
         nethack_engine_step(env);
     }
     if (illegal) env->stats.illegal_actions++;
@@ -176,6 +242,26 @@ static void nethack_answer_direction(Nethack* env, int key) {
     if (!env->obs.done && env->misc[NETHACK_MISC_YN]
         && nethack_msg_contains(env, "n what direction"))
         nethack_send_key(env, key);
+}
+
+// the first carried digging tool (pick-axe, dwarvish mattock), -1 none
+static int nethack_digger_slot(const Nethack* env) {
+    for (int i = 0; i < NETHACK_INV_SLOTS && env->inv_letters[i]; i++) {
+        int ot = env->inv_glyphs[i] - NH_GLYPH_OBJ_OFF;
+        if (ot == 234 /* PICK_AXE */ || ot == 50 /* DWARVISH_MATTOCK */) return i;
+    }
+    return -1;
+}
+
+// after an apply: clear --More--s (wielding a digging tool first prints one), confirm a wand break and say yes to "Improvise?", so a digging
+// tool's or a frost or fire horn's direction prompt is up for nethack_answer_direction
+static void nethack_apply_dialogue(Nethack* env) {
+    for (int i = 0; i < 4 && !env->obs.done; i++) {
+        if (env->misc[NETHACK_MISC_XWAIT]) nethack_send_key(env, '\r');
+        else if (env->misc[NETHACK_MISC_YN] && nethack_msg_contains(env, "Improvise")) nethack_send_key(env, 'y');
+        else if (env->misc[NETHACK_MISC_YN] && nethack_msg_contains(env, "want to break")) nethack_send_key(env, 'y');
+        else break;
+    }
 }
 
 // selection menus (pickup pile, identify) yield inside xwaitforspace: answer
@@ -203,7 +289,8 @@ static int nethack_item_use(Nethack* env, int cmd, const char* gate,
         else if (env->misc[NETHACK_MISC_YN] && floor && nethack_msg_has(env, floor, nh_nd_len(floor))) {
             // quaff: decline fountain/sink offers so the potion prompt follows;
             // eat: accept floor food except the cockatrice family
-            if (cmd == 'q' || nethack_msg_contains(env, "atrice")) env->obs.action = 'n';
+            int chose_food = 0;
+            if (cmd == 'q' || chose_food || nethack_msg_contains(env, "atrice")) env->obs.action = 'n';
             else {
                 env->stats.floor_eats++;
                 nethack_send_key(env, 'y');
@@ -215,7 +302,7 @@ static int nethack_item_use(Nethack* env, int cmd, const char* gate,
             char cand[52];
             int n = nethack_parse_candidates(env, cand, (int)sizeof(cand));
             char want = (char)env->inv_letters[slot];
-            int ok = 0;
+            int ok = cmd == 'w' || cmd == 't'; // any item: the suggested letters are only the weapons
             for (int j = 0; j < n; j++) {
                 if (cand[j] != want) continue;
                 ok = 1;
@@ -264,20 +351,11 @@ static void nethack_verb_wield(Nethack* env, int slot, int* bad_pick) {
     nethack_item_use(env, 'w', NH_ND("wield"), NULL, slot, &env->stats.verb_uses[NETHACK_ACT_WIELD], bad_pick);
 }
 
-// engrave Elbereth with a fingertip (E, '-', "Elbereth", RET) — the early
-// game's strongest panic button; each stage gated on its expected prompt,
-// aborts fall through to nethack_handle_prompts
-static void nethack_do_elbereth(Nethack* env) {
-    env->obs.action = 'E';
-    nethack_engine_step(env);
-    if (env->obs.done || !env->misc[NETHACK_MISC_YN]
-        || !nethack_msg_contains(env, "write with")) return;
-    env->obs.action = '-';
-    nethack_engine_step(env);
-    // the dust --More-- raises xwait ALONGSIDE the getlin — clear it before
-    // typing; decline "add to current engraving?" so the fresh text replaces it
-    const char* c = "Elbereth\r";
+// ride an engrave dialogue typing C: the dust --More-- raises xwait ALONGSIDE the getlin — clear it before typing; decline
+// "add to current engraving?" so the fresh text replaces it; a wish (engrave-testing a wand of wishing) gets the list
+static void nethack_engrave_text(Nethack* env, const char* c) {
     for (int i = 0; i < NETHACK_AUTODISMISS_MAX && !env->obs.done && *c; i++) {
+        if (nethack_answer_wish(env)) continue;
         if (env->misc[NETHACK_MISC_XWAIT]) env->obs.action = ' ';
         else if (env->misc[NETHACK_MISC_YN]
                  && nethack_msg_contains(env, "current engraving")) env->obs.action = 'n';
@@ -287,9 +365,105 @@ static void nethack_do_elbereth(Nethack* env) {
     }
 }
 
-// engrave-test the first unidentified wand (E, wand letter, ride the
-// dialogue): fire/lightning/digging formally identify (+10 score), the rest
-// print their tell. Throwaway text 'x'; same prompt loop as Elbereth.
+// E, then the "write with" prompt's answer STYLUS; 0 when the prompt did not come
+static int nethack_engrave_with(Nethack* env, int stylus) {
+    env->obs.action = 'E';
+    nethack_engine_step(env);
+    if (env->obs.done || !env->misc[NETHACK_MISC_YN]
+        || !nethack_msg_contains(env, "write with")) return 0;
+    env->obs.action = stylus;
+    nethack_engine_step(env);
+    return 1;
+}
+
+// engrave Elbereth with a fingertip (E, '-', "Elbereth", RET) — the early
+// game's strongest panic button; each stage gated on its expected prompt,
+// aborts fall through to nethack_handle_prompts
+static void nethack_do_elbereth(Nethack* env) {
+    if (nethack_engrave_with(env, '-')) nethack_engrave_text(env, "Elbereth\r");
+}
+
+// the agent's identifications (kn_*): what the env deduces from messages, as a player would; the engine keeps stock knowledge
+static void nethack_kn_learn(Nethack* env, int a, int otyp) {
+    if (env->kn_otyp[a]) return;
+    env->kn_otyp[a] = (short)otyp;
+    if (env->kn_tag[a]) env->kn_tag[a] = 0, env->kn_open--;
+}
+// the engrave-test candidate sets (stock engrave.c): 1 "The bugs on the floor stop moving!", 2 "The engraving ... vanishes!" over
+// the dust Elbereth just written, 3 the same over anything else (a burned engraving: cold vanishes it too, and its ice cubes do
+// not show when the writing then stops short)
+static const short nh_engid_sets[3][5] = {{404, 405, 0} /* sleep, death */,
+                                          {396, 395, 390, 0} /* teleportation, cancellation, make invisible */,
+                                          {396, 395, 390, 403, 0} /* ... or cold */};
+// a message only one wand type gives identifies the type; a shared one opens its candidate set
+static void nethack_engid_conclude(Nethack* env, int a) {
+    unsigned t = env->engid_tells;
+    int ot = (t & NH_TELL_COLD) ? 403 : (t & NH_TELL_STRIKE) ? 389 : (t & NH_TELL_SLOW) ? 391 : (t & NH_TELL_SPEED) ? 392
+           : (t & NH_TELL_MISSILE) ? 401 : (t & NH_TELL_POLY) ? 394 : 0;
+    if (ot) { nethack_kn_learn(env, a, ot); return; }
+    int set = (t & NH_TELL_SLEEPDEATH) ? 1 : (t & NH_TELL_VANISH) ? (env->engid_dust ? 2 : 3) : 0;
+    if (set && !env->kn_otyp[a] && !env->kn_tag[a]) env->kn_tag[a] = (unsigned char)set, env->kn_open++;
+}
+// where the agent knows type otyp to be: the appearance index the game identified it at (the discoveries list shows it), else
+// the one the agent deduced, else -1
+static int nethack_kn_where(Nethack* env, int otyp) {
+    int s = nle_type_known(env->ctx, otyp);
+    if (s >= 0) return nethack_app_index(s);
+    for (int a = 0; a < NETHACK_APP_N; a++) if (env->kn_otyp[a] == otyp) return a;
+    return -1;
+}
+// the appearance's class block (nh_app_lo/nh_app_cnt): a wish's letter must hold the wished class
+static int nethack_app_block(int a) {
+    for (int k = 0, base = 0; k < 10; base += nh_app_cnt[k++]) if (a < base + nh_app_cnt[k]) return k;
+    return -1;
+}
+// once per pack, before masks and tokens: the wish's item, candidate sets closed by elimination, and the inventory overlay (the
+// identified-type channel and the type-known and name-tag bytes); the engine rewrites a slot only when it changes, so this runs
+// every pack
+static void nethack_kn_overlay(Nethack* env) {
+    if (env->wish_ttl > 0) {
+        {
+            int wa = nethack_app_index(env->wish_otyp);
+            for (int i = 0; i < NETHACK_INV_SLOTS && env->inv_letters[i]; i++) {
+                if (env->inv_letters[i] != env->wish_letter) continue;
+                int gl = env->inv_glyphs[i];
+                int a = gl >= NETHACK_GLYPH_OBJ_LO && gl < NETHACK_GLYPH_OBJ_HI ? nethack_app_index(gl - NETHACK_GLYPH_OBJ_LO) : -1;
+                if (a >= 0 && wa >= 0 && nethack_app_block(a) == nethack_app_block(wa) && env->inv_true[i] == NETHACK_PAD_GLYPH)
+                    nethack_kn_learn(env, a, env->wish_otyp);
+                break;
+            }
+            env->wish_ttl = 0;
+        }
+    }
+    // a candidate known to be this appearance is its type; one known elsewhere is out; the last one left is the type
+    for (int a = 0; env->kn_open > 0 && a < NETHACK_APP_N; a++) {
+        if (!env->kn_tag[a] || env->kn_otyp[a]) continue;
+        const short* c = nh_engid_sets[env->kn_tag[a] - 1];
+        int left = 0, last = 0, here = 0;
+        for (int j = 0; c[j] && !here; j++) {
+            int w = nethack_kn_where(env, c[j]);
+            if (w == a) here = c[j];
+            else if (w < 0) left++, last = c[j];
+        }
+        if (here) nethack_kn_learn(env, a, here);
+        else if (left == 1) nethack_kn_learn(env, a, last);
+    }
+    for (int i = 0; i < NETHACK_INV_SLOTS && env->inv_letters[i]; i++) {
+        int gl = env->inv_glyphs[i];
+        if (gl < NETHACK_GLYPH_OBJ_LO || gl >= NETHACK_GLYPH_OBJ_HI) continue;
+        int a = nethack_app_index(gl - NETHACK_GLYPH_OBJ_LO);
+        if (a < 0) continue;
+        signed char* st = env->obs.inv_state + i * NLE_INV_STATE_FIELDS;
+        // the slot keeps the overlay until the engine re-exports it, which may rewrite the state bytes alone
+        if (env->kn_otyp[a] && (env->inv_true[i] == NETHACK_PAD_GLYPH || env->inv_true[i] == NH_GLYPH_OBJ_OFF + env->kn_otyp[a]))
+            env->inv_true[i] = (short)(NH_GLYPH_OBJ_OFF + env->kn_otyp[a]), st[6] = 1, st[7] = 0;
+        else if (!env->kn_otyp[a] && env->kn_tag[a] && env->inv_true[i] == NETHACK_PAD_GLYPH) st[7] = (signed char)env->kn_tag[a];
+    }
+}
+
+// engrave-test the first unidentified wand: Elbereth in the dust first (the shared tells "vanishes" and "now reads" act on
+// an engraving), then E + the wand writing Elbereth again (fire, lightning and digging burn or cut it for good, and the game
+// identifies them). The env reads the other tells (nethack_engid_conclude).
 static void nethack_do_engrave_id(Nethack* env) {
     int slot = -1;
     for (int i = 0; i < NETHACK_INV_SLOTS && env->inv_letters[i]; i++) {
@@ -301,23 +475,19 @@ static void nethack_do_engrave_id(Nethack* env) {
         break;
     }
     if (slot < 0) return;
-    int lb = nethack_letter_bit(env->inv_letters[slot]);
+    int let = env->inv_letters[slot], lb = nethack_letter_bit(let), gl = env->inv_glyphs[slot];
+    int a = gl >= NETHACK_GLYPH_OBJ_LO && gl < NETHACK_GLYPH_OBJ_HI ? nethack_app_index(gl - NETHACK_GLYPH_OBJ_LO) : -1;
     if (lb >= 0) env->engid_tested |= 1ULL << lb;
-    env->obs.action = 'E';
-    nethack_engine_step(env);
-    if (env->obs.done || !env->misc[NETHACK_MISC_YN]
-        || !nethack_msg_contains(env, "write with")) return;
-    env->obs.action = env->inv_letters[slot];
-    nethack_engine_step(env);
-    const char* c = "x\r";
-    for (int i = 0; i < NETHACK_AUTODISMISS_MAX && !env->obs.done && *c; i++) {
-        if (env->misc[NETHACK_MISC_XWAIT]) env->obs.action = ' ';
-        else if (env->misc[NETHACK_MISC_YN]
-                 && nethack_msg_contains(env, "current engraving")) env->obs.action = 'n';
-        else if (env->misc[NETHACK_MISC_GETLIN]) env->obs.action = (unsigned char)*c++;
-        else break;
-        nethack_engine_step(env);
-    }
+    env->engid_pre = 1, env->engid_dust = 0;
+    if (!nethack_engrave_with(env, '-')) { env->engid_pre = 0; return; }
+    nethack_engrave_text(env, "Elbereth\r");
+    env->engid_pre = 0;
+    if (env->obs.done || env->misc[NETHACK_MISC_YN] || env->misc[NETHACK_MISC_GETLIN] || env->misc[NETHACK_MISC_XWAIT]) return;
+    env->engid_app = a, env->engid_tells = 0;
+    if (nethack_engrave_with(env, let)) nethack_engrave_text(env, "Elbereth\r");
+    nethack_drain_prompts(env); // the tells behind a --More-- (a burned engraving's cold: ice cubes, then the vanishing)
+    env->engid_app = -1;
+    if (a >= 0) nethack_engid_conclude(env, a);
 }
 
 // claim a banked skill advance the moment its notice appears (zero-turn,

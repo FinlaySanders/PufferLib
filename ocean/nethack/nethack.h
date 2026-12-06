@@ -11,11 +11,13 @@
 #include <assert.h>
 #include <math.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
 #include <dirent.h>
 #include <signal.h>
+#include <pthread.h>
 #ifdef __AVX2__
 #include <immintrin.h>
 #endif
@@ -25,6 +27,8 @@ typedef unsigned char obs_t;
 
 // nletypes.h, not nle.h: nle.h's `settings` macro would rewrite env->settings
 #include "nletypes.h"
+#define NH_DNUM_PLANES 7 // the Elemental Planes
+#define NH_OTYP_AMULET_OF_YENDOR 188 // onames.h (3.6.6 and 3.6.7)
 
 #ifdef __cplusplus
 extern "C" {
@@ -47,8 +51,13 @@ extern void nle_weight(nle_ctx_t*, int*, int*);
 extern int nle_spells(nle_ctx_t*, short*, signed char*, signed char*, int*, int);
 extern int nle_cast_blocked(nle_ctx_t*);
 extern int nle_intrinsics(nle_ctx_t*);
+extern long nle_moves_used(nle_ctx_t*); // the moves the hero has spent (PufferHack d39f3fe)
+extern int nle_known_props(nle_ctx_t*) __attribute__((weak)); // NH_KPROPS: the 32 property bits the player knows
+extern int nle_type_known(nle_ctx_t*, int) __attribute__((weak)); // an identified type's appearance slot (the discoveries list), -1
 extern void nle_end(nle_ctx_t*);
 extern void nle_identity(nle_ctx_t*, int*, int*, int*, int*);
+extern int nle_app_token(nle_ctx_t*, int, int) __attribute__((weak));
+extern int nle_hole_underfoot(nle_ctx_t*) __attribute__((weak)); // NH_ACTFIX: a seen trap door or hole underfoot // NH_APPTOK: the model's token for the object at a map cell
 #ifdef __cplusplus
 }
 #endif
@@ -56,12 +65,13 @@ extern void nle_identity(nle_ctx_t*, int*, int*, int*, int*);
 #include "netlib.h"
 
 #define OBS_SIZE NETHACK_OBS_SIZE
-#define NUM_ATNS 20
+#define NUM_ATNS (NETHACK_ACT_SPELL + 1)
+#define NH_TARGET_SIZE NETHACK_INV_SLOTS,
 #define ACT_SIZES {NETHACK_NUM_ACTIONS, \
     NETHACK_INV_SLOTS, NETHACK_INV_SLOTS, NETHACK_INV_SLOTS, NETHACK_INV_SLOTS, \
     NETHACK_INV_SLOTS, NETHACK_INV_SLOTS, NETHACK_INV_SLOTS, NETHACK_INV_SLOTS, \
     NETHACK_INV_SLOTS, NETHACK_INV_SLOTS, NETHACK_INV_SLOTS, NETHACK_INV_SLOTS, \
-    NETHACK_NUM_DIRS, NETHACK_NUM_DIRS, NETHACK_NUM_DIRS, \
+    NH_TARGET_SIZE NETHACK_NUM_DIRS, NETHACK_NUM_DIRS, NETHACK_NUM_DIRS, \
     NETHACK_NUM_DIRS, NETHACK_NUM_DIRS, NETHACK_NUM_DIRS, \
     NETHACK_SPELL_SLOTS}
 
@@ -75,6 +85,10 @@ struct Env {
     nle_ctx_t* ctx;
     int pending_reset; // NLE's coroutine must reset on a stepping thread
     int role_idx, race_idx, gend_idx; // multi-role identity (read back)
+    int target_slot; // NH_TARGET: this step's TARGET head slot
+    int ach_lev; // NH_ACH_LEV: an identified ring of levitation has been held this episode (paid once)
+    int paid_depth; // NH_READY: the depth progress paid so far (capped by readiness)
+    int ev_verbs[NETHACK_NUM_ACTIONS], ev_altd[3], ev_x0, ev_y0, ev_x, ev_y, ev_d0, ev_dn, ev_dl; long ev_t0, ev_epid; // NH_START_EPLOG: per-episode Astral diagnostics
     nle_obs obs;
 
     // NLE-written buffers. glyphs points into the agent's observation slot
@@ -101,7 +115,7 @@ struct Env {
     int cant_hold; long cant_hold_t;
     unsigned eng_n, ch_key; int ch_cls; // engine steps; message class cached per step
     int prev_dir;
-    int zt_n;
+    int rf_n; // refused actions remembered since the hero last spent a move
 
     // reward-delta trackers
     int prev_action;
@@ -143,7 +157,17 @@ struct Env {
     unsigned long seed; // advanced each reset
     int disc0; // discoveries count at reset (episode delta = types learned)
     unsigned long long engid_tested; // letters engrave-tested this episode
-    int zt_verb[32], zt_slot[32], zt_dir[32], zt_cnt[32]; long zt_x, zt_y, zt_d, zt_t;
+    unsigned wish_done; // wish-list entries wished for this episode
+    // the agent's identifications, deduced in the env from what a player sees (the engine reports stock knowledge only):
+    // appearance index -> the type deduced (0 none); an open engrave-test candidate set (1 sleep or death, 2 teleportation,
+    // cancellation or make invisible, 3 the same or cold), the inventory's name-tag byte; per episode
+    short kn_otyp[NETHACK_APP_N];
+    unsigned char kn_tag[NETHACK_APP_N];
+    int kn_open; // appearances with a candidate set still open
+    int engid_app; unsigned engid_tells; // an engrave-test in progress: the wand's appearance index (-1 none), the tells seen
+    int engid_pre, engid_dust; // the dust step before it, and whether it wrote (then no burned engraving is under the wand)
+    int wish_otyp, wish_letter, wish_ttl; // the last wish: its type, the letter the game gave it, steps left to find it
+    int rf_verb[32], rf_slot[32], rf_dir[32]; long rf_at; // each one's verb, item or spell (-1 none), direction (-1 none); the move count they belong to
     int gp_len, gp_n; // getpos answers in the action whose stats.length is gp_len
     signed char inv_state[NLE_INVENTORY_SIZE * NLE_INV_STATE_FIELDS]; // item-state backing when no observation slot is bound
     Log log;
@@ -240,7 +264,15 @@ static void nethack_init_settings(Nethack* env) {
     env->settings.skip_gamelogs = skip_logs ? (*skip_logs && *skip_logs != '0') : (!nethack_options_override && !nethack_want_chars);
 }
 
+// an inventory slot whose discovered type is glyph G
+static int nethack_holds_true(const Nethack* env, int g) {
+    for (int i = 0; i < NETHACK_INV_SLOTS && env->inv_letters[i]; i++) if (env->inv_true[i] == g) return 1;
+    return 0;
+}
+
 void init(Nethack* env) {
+    if (!nle_type_known) { fprintf(stderr, "nethack: the engine has no nle_type_known (install PufferHack 434db90 or later)\n"); abort(); }
+    if (!nle_known_props) { fprintf(stderr, "NH_KPROPS: the engine has no nle_known_props (install PufferHack da1f261 or later)\n"); abort(); }
     env->seed = 0xCAFEBEEFUL + (unsigned long)env->rng; // rng = env index
     // opt into consumed-head gating (env_head_consume_map below); =0 still disables
     setenv("PUFFER_HEAD_GATING", "1", 0);
@@ -277,25 +309,9 @@ static void nethack_track_cant_hold(Nethack* env) { // handless polymorph: the e
     if (env->ch_cls == 1) { env->cant_hold = 1; env->cant_hold_t = env->blstats[NLE_BL_TIME]; }
     else if (env->ch_cls == 2) env->cant_hold = 0;
 }
-static int nethack_zt_world_same(const Nethack* env) {
-    return env->blstats[NLE_BL_X] == env->zt_x && env->blstats[NLE_BL_Y] == env->zt_y
-        && env->blstats[NLE_BL_DEPTH] == env->zt_d && env->blstats[NLE_BL_TIME] == env->zt_t;
-}
-// zero-time mask (NH_ZT_MASK=1, stock evals): an action refused for free twice in the same world stays masked until the world changes
-static int nethack_zt_mask_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("NH_ZT_MASK"); v = e && atoi(e) != 0; } return v; }
-// the inventory slots the zero-time memory blocks, taken off the slot candidates of the verbs' heads (bit i = slot i)
-static void nethack_zt_block_slots(const Nethack* env, unsigned long long* cand) {
-    if (!nethack_zt_mask_on() || !env->zt_n || !nethack_zt_world_same(env)) return;
-    for (int k = 0; k < env->zt_n; k++) {
-        int v = env->zt_verb[k], s = env->zt_slot[k];
-        if (env->zt_cnt[k] >= 2 && v >= 0 && v < NETHACK_NUM_ACTIONS && s >= 0 && s < 64 && NETHACK_VERBS[v].head >= 0)
-            cand[NETHACK_VERBS[v].head] &= ~(1ULL << s);
-    }
-}
-static int __attribute__((unused)) nethack_slot_usable(const Nethack* env, const Verb* verb, int i, unsigned long long zt_blk) {
+static int __attribute__((unused)) nethack_slot_usable(const Nethack* env, const Verb* verb, int i) {
     if (env->cant_hold && (verb == &NETHACK_VERBS[NETHACK_ACT_WIELD] || verb == &NETHACK_VERBS[NETHACK_ACT_THROW]
                            || verb == &NETHACK_VERBS[NETHACK_ACT_WEAR])) return 0;
-    if ((zt_blk >> i) & 1ULL) return 0;
     if (!(verb->item_classes & (1u << env->inv_oclasses[i]))) return 0;
     // APPLY on a container (box/bag) is a silent zero-turn no-op: the macro
     // drives no put-in/take-out menus, so it is an absorbing spam loop, not a
@@ -354,6 +370,20 @@ static int __attribute__((unused)) nethack_slot_usable(const Nethack* env, const
 // visible HOSTILE target (monster/detected/warning glyph) on the ray within
 // 8 tiles. A peaceful in the line blocks the shot: ranged attacks have no
 // "really attack?" prompt, so aiming at (or through) a watchman starts a war
+// ray (dx, dy)'s first monster within 8: 0 none, 1 hostile, 2 peaceful (nethack_ray_target is 1 for hostile)
+static int nethack_ray_first(Nethack* env, int dx, int dy) {
+    long hx = env->blstats[NLE_BL_X], hy = env->blstats[NLE_BL_Y];
+    for (int k = 1; k <= 8; k++) {
+        long x = hx + dx * k, y = hy + dy * k;
+        if (x < 0 || x >= NH_COLS || y < 0 || y >= NH_ROWS) return 0;
+        long c = y * NH_COLS + x;
+        if (!((env->tok_mon[c >> 6] >> (c & 63)) & 1) && !((env->warn_rows >> y) & 1)) continue;
+        int gl = env->glyphs[c];
+        if ((gl >= 0 && gl < NETHACK_NUMMONS) || (gl >= 762 && gl < 1144) || (gl >= 5589 && gl < 5595))
+            return nle_peaceful_at(env->ctx, (int)x + 1, (int)y) ? 2 : 1;
+    }
+    return 0;
+}
 static int nethack_ray_target(Nethack* env, int dx, int dy) {
     long hx = env->blstats[NLE_BL_X], hy = env->blstats[NLE_BL_Y];
     for (int k = 1; k <= 8; k++) {
@@ -500,6 +530,16 @@ static void nethack_item_cands(const Nethack* env, unsigned long long* cand_out,
     unsigned long long wear_blk = ((catm[1] | catm[7]) & (0ULL - ((worn_cats >> 5) & 1))) | (catm[7] & (0ULL - (worn_cats & 1)));
     for (unsigned c = worn_cursed_cats; c; c &= c - 1) wear_blk |= catm[__builtin_ctz(c) + 1];
     int blind = (env->blstats[NLE_BL_CONDITION] & 0x20L) != 0;
+    // APPLY past the tools, as the engine offers them (apply.c getobj): a wand breaks (St 10), an axe, mattock or bullwhip
+    // swings the chosen way, known oil lights, a cream pie or a eucalyptus leaf; pole-arms (a map position) and stones (a
+    // second item) wait for those arguments
+    unsigned long long apply_m = class_m[6] | (env->blstats[NLE_BL_STR125] >= 10 ? class_m[11] : 0);
+    for (unsigned long long c = class_m[2] | class_m[7] | class_m[8]; c; c &= c - 1) {
+        int i = __builtin_ctzll(c), ot = env->inv_glyphs[i] - NH_GLYPH_OBJ_OFF;
+        int ok = ot == 27 || ot == 28 || ot == 50 || ot == 64 || ot == 251 || ot == 262 // AXE BATTLE_AXE DWARVISH_MATTOCK BULLWHIP EUCALYPTUS_LEAF CREAM_PIE
+                 || env->inv_true[i] == NH_GLYPH_OBJ_OFF + 296; // POT_OIL, known
+        apply_m |= (unsigned long long)ok << i;
+    }
 #pragma GCC unroll 32
     for (int a = 0; a < NETHACK_NUM_ACTIONS; a++) {
         const Verb* verb = &NETHACK_VERBS[a];
@@ -518,6 +558,9 @@ static void nethack_item_cands(const Nethack* env, unsigned long long* cand_out,
         if (a == NETHACK_ACT_WIELD && welded) cand = 0;
         if (env->cant_hold && (a == NETHACK_ACT_WIELD || a == NETHACK_ACT_THROW || a == NETHACK_ACT_WEAR)) cand = 0;
         if (a == NETHACK_ACT_APPLY) cand &= ~cont_m;
+        if (a == NETHACK_ACT_WIELD || a == NETHACK_ACT_THROW) cand &= ~worn_m; // worn armour and accessories refuse
+        if (a == NETHACK_ACT_THROW) cand &= ~wep_cursed; // so does a welded weapon
+        if (a == NETHACK_ACT_APPLY) cand &= apply_m;
         if (verb->item_classes == ((1u << 9) | (1u << 10))) cand = blind ? 0 : cand & ~book_fresh_m;
         if (a == NETHACK_ACT_TAKEOFF || a == NETHACK_ACT_REMOVE) cand &= ~cursed_m;
         if (verb->wornreq == WORN_ONLY) cand &= worn_m;
@@ -575,6 +618,7 @@ static inline int nh_bitset_cells(const uint64_t* words, uint32_t nz, int* out, 
     return n < cap ? n : cap;
 }
 // mon_cell: the tok_mon cells in order (nmon < 256: all of them); price: the shop price the observation asked for at engine step price_eng
+static int nh_exp_max = -1; // NH_EXP_MAX=1: the exp term pays only above the episode's best
 static void nethack_compute_mask(Nethack* env, const int* mon_cell, int nmon, long price, unsigned price_eng) {
     nethack_track_cant_hold(env);
     unsigned char* mask = env->action_mask;
@@ -600,16 +644,18 @@ static void nethack_compute_mask(Nethack* env, const int* mon_cell, int nmon, lo
     // strand the agent on a littered staircase
     int terrain = nle_terrain_underfoot(env->ctx);
     mask[NETHACK_ACT_DOWN] = (terrain == NETHACK_GLYPH_DNSTAIR) | (terrain == NETHACK_GLYPH_DNLADDER);
+    if (nle_hole_underfoot) mask[NETHACK_ACT_DOWN] |= (unsigned char)(nle_hole_underfoot(env->ctx) != 0); // '>' plunges through it
     mask[NETHACK_ACT_UP] = ((terrain == NETHACK_GLYPH_UPSTAIR) | (terrain == NETHACK_GLYPH_UPLADDER))
                            & (env->blstats[NLE_BL_DEPTH] > 1); // declined exit
     mask[NETHACK_ACT_PICKUP] = (unsigned char)(on_object | on_corpse);
     mask[NETHACK_ACT_ALTAR_ID] = terrain == NETHACK_GLYPH_ALTAR;
+    if (terrain == NETHACK_GLYPH_ALTAR && env->blstats[NLE_BL_DNUM] == NH_DNUM_PLANES) env->stats.on_astral_altar = 1;
     // presence is public (the container renders); locked/empty is learnable
     mask[NETHACK_ACT_TIP] = nle_container_at(env->ctx) != 0;
 
     // engrave-test needs an unidentified wand not yet tested this episode:
     // one test prints all its information, re-testing just drains charges
-    unsigned long long cands[12], wand_m; // by slot head
+    unsigned long long cands[NETHACK_SLOT_HEADS], wand_m; // by slot head
     nethack_item_cands(env, cands, &wand_m);
     int unid_wand = 0;
     for (; wand_m; wand_m &= wand_m - 1) {
@@ -620,18 +666,18 @@ static void nethack_compute_mask(Nethack* env, const int* mon_cell, int nmon, lo
         unid_wand = 1;
         break;
     }
-    mask[NETHACK_ACT_ENGRAVE_ID] = (unsigned char)unid_wand;
 
-    // ELBERETH: unengravable terrain (fountain/water/lava/air/cloud) and
-    // levitating/engulfed both refuse for free
+    // ELBERETH and ENGRAVE_ID: unengravable terrain (fountain/water/lava/air/cloud) and
+    // levitating/engulfed both refuse for free; an engrave-test's tells must also be seen
     int tg = terrain - 2359;
     const uint64_t no_engr = 1ull << 31 | 1ull << 32 | 1ull << 34 | 1ull << 39 | 1ull << 40 | 1ull << 41; // tg 31 32 34 39 40 41
     mask[NETHACK_ACT_ELBERETH] = !((no_engr >> (tg & 63) & ((unsigned)tg < 64)) | (env->cant_hold != 0)
                                    | ((env->blstats[NLE_BL_CONDITION] & 0x400L) != 0) | ((env->internal[6] & 4) != 0));
+    mask[NETHACK_ACT_ENGRAVE_ID] = (unsigned char)(unid_wand & mask[NETHACK_ACT_ELBERETH] & ((env->blstats[NLE_BL_CONDITION] & 0x20L) == 0));
 
     // spell-slot head: castable iff still known (retention > 0) and Pw covers
     // 5 * level; fail% is deliberately NOT masked (it's in the obs)
-    unsigned char* sp = mask + NETHACK_NUM_ACTIONS + 12 * NETHACK_INV_SLOTS
+    unsigned char* sp = mask + NETHACK_NUM_ACTIONS + NETHACK_SLOT_HEADS * NETHACK_INV_SLOTS
                         + NETHACK_DIR_HEADS * NETHACK_NUM_DIRS;
     memset(sp, 0, NETHACK_SPELL_SLOTS);
     int castable = 0;
@@ -646,7 +692,8 @@ static void nethack_compute_mask(Nethack* env, const int* mon_cell, int nmon, lo
     // CAST zero-turn refusal mirror (engine predicate: stun, chant, freehand,
     // too-weak, hunger): a free refusal never advances the clock, so the
     // blocking condition can never expire -- self-sealing wedge
-    if (!castable || env->blstats[NLE_BL_HUNGER] >= 3 || nle_cast_blocked(env->ctx)) // public hunger band, not the exact counter
+    int cast_blocked = castable && nle_cast_blocked(env->ctx);
+    if (!castable || env->blstats[NLE_BL_HUNGER] >= 3 || cast_blocked) // public hunger band, not the exact counter
         mask[NETHACK_ACT_CAST] = 0;
     // shop goods we can't pay for: picking them up incurs a bill the agent
     // has no way to settle, so gate on affordability (price is quoted to the
@@ -658,7 +705,6 @@ static void nethack_compute_mask(Nethack* env, const int* mon_cell, int nmon, lo
     // decides at the predicate's first test, so a verb whose classes are all
     // absent has no usable slot without walking them; the WIELD weld scan
     // reads no per-slot state, so it runs once instead of once per slot.
-    nethack_zt_block_slots(env, cands);
     // no usable item: slot 0 stays legal (the bits cand | (cand == 0)) and the verb goes off, unless EAT has actual floor food
     // underfoot (any-object gating kept EAT legal on inedible piles -- refusal loop); unrolled over the verb table, no branch per head
     const int eat_h = NETHACK_VERBS[NETHACK_ACT_EAT].head;
@@ -672,14 +718,22 @@ static void nethack_compute_mask(Nethack* env, const int* mon_cell, int nmon, lo
         if (a == NETHACK_ACT_EAT) mask[a] &= (unsigned char)((cand != 0) | floor_food); // the choke gate wrote it
         else mask[a] = (unsigned char)(cand != 0); // still the memset's 1
     }
+    { // TARGET: any carried item but gold (the engine uses it where it fits: an unidentified item for identify, a
+      // chargeable one for charging)
+        unsigned long long tm = 0;
+        for (int i = 0; i < NETHACK_INV_SLOTS && env->inv_letters[i]; i++) tm |= (unsigned long long)(env->inv_oclasses[i] != 12) << i;
+        nh_bits_to_bytes(mask + NETHACK_NUM_ACTIONS + NETHACK_TARGET_HEAD * NETHACK_INV_SLOTS, tm | (unsigned long long)(tm == 0), NETHACK_INV_SLOTS);
+    }
+    mask[NETHACK_ACT_PAD] = 0;
+    mask[NETHACK_ACT_APPLYDOWN] = (unsigned char)(nethack_digger_slot(env) >= 0 && !(env->blstats[NLE_BL_CONDITION] & 0x400L));
+    mask[NETHACK_ACT_CASTSELF] = mask[NETHACK_ACT_CAST];
 
 
     // per-verb dir rows: wall legality; THROW/ZAP use target rays (all-1 fallback)
-    unsigned char* dirs = mask + NETHACK_NUM_ACTIONS + 12 * NETHACK_INV_SLOTS;
+    unsigned char* dirs = mask + NETHACK_NUM_ACTIONS + NETHACK_SLOT_HEADS * NETHACK_INV_SLOTS;
     int on_door = (tg >= 12 && tg <= 14);
-    if (hero_x >= 1 && hero_x < NH_COLS - 1 && hero_y >= 1 && hero_y < NH_ROWS - 1
-        && !(nethack_zt_mask_on() && env->zt_n && nethack_zt_world_same(env))) {
-        // every neighbour in the map and no zero-time edit: the rows below as bit masks (bit d = direction d) over
+    if (hero_x >= 1 && hero_x < NH_COLS - 1 && hero_y >= 1 && hero_y < NH_ROWS - 1) {
+        // every neighbour in the map: the rows below as bit masks (bit d = direction d) over
         // one read of the eight neighbours; each adjacent monster's attitude asked once for MOVE and RUN
         const short* gc = env->glyphs + hero_y * NH_COLS + hero_x;
         unsigned wall = 0, mon = 0, door = 0, peace = 0;
@@ -719,6 +773,7 @@ static void nethack_compute_mask(Nethack* env, const int* mon_cell, int nmon, lo
         unsigned mv = legal & ~((mon & peace) | (0xf0u & (on_door ? 0xffu : door))); // peaceful-adjacent and diagonal-door moves
         unsigned rn = legal & ~(mon & ~peace); // a run at an adjacent hostile
         uint64_t rows[NETHACK_DIR_HEADS] = {nh_bb_lut[mv ? mv : legal], nh_bb_lut[rn ? rn : legal], nh_bb_lut[legal], nh_bb_lut[legal], nh_bb_lut[legal], nh_bb_lut[legal]};
+        rows[5] = nh_bb_lut[0xffu]; // APPLY: a digging tool digs into the wall
         memcpy(dirs, rows, sizeof rows);
     } else {
         memset(dirs, 1, NETHACK_NUM_DIRS);
@@ -736,27 +791,7 @@ static void nethack_compute_mask(Nethack* env, const int* mon_cell, int nmon, lo
         if (!legal_dirs) memset(dirs, 1, NETHACK_NUM_DIRS);
         for (int h = 1; h < NETHACK_DIR_HEADS; h++)
             memcpy(dirs + h * NETHACK_NUM_DIRS, dirs, NETHACK_NUM_DIRS);
-
-        // zero-time memory: directional verbs lose the refused direction, headless verbs switch off
-        if (nethack_zt_mask_on() && env->zt_n && nethack_zt_world_same(env)) {
-            for (int k = 0; k < env->zt_n; k++) {
-                int v = env->zt_verb[k];
-                if (env->zt_cnt[k] < 2 || NETHACK_VERBS[v].head >= 0) continue;
-                int dh = nethack_dir_head(v);
-                int same_verb = 0;
-                for (int j = 0; j < env->zt_n; j++) same_verb += (env->zt_verb[j] == v && env->zt_cnt[j] >= 2);
-                if (dh >= 0 && env->zt_dir[k] >= 0 && same_verb < 3) {
-                    unsigned char* row = dirs + dh * NETHACK_NUM_DIRS;
-                    row[env->zt_dir[k]] = 0;
-                    int left = 0;
-                    for (int d = 0; d < NETHACK_NUM_DIRS; d++) left += row[d];
-                    if (!left) { mask[v] = 0; row[0] = 1; } // keep one legal head entry
-                } else mask[v] = 0;
-            }
-            int any = 0;
-            for (int v = 0; v < NETHACK_NUM_ACTIONS; v++) any += mask[v];
-            if (!any) mask[NETHACK_ACT_SEARCH] = 1;
-        }
+        memset(dirs + 5 * NETHACK_NUM_DIRS, 1, NETHACK_NUM_DIRS); // APPLY: a digging tool digs into the wall
 
         // MOVE-head refinements: peaceful-adjacent and diagonal-door moves are void
         unsigned char keep[NETHACK_NUM_DIRS];
@@ -798,6 +833,7 @@ static void nethack_compute_mask(Nethack* env, const int* mon_cell, int nmon, lo
     // THROW and ZAP aim by the same rule
     unsigned char* tdirs = dirs + nethack_dir_head(NETHACK_ACT_THROW) * NETHACK_NUM_DIRS;
     unsigned tbits = 0; // bit d: a hostile target on ray d
+    unsigned pbits = 0; // bit d: ray d's first monster is peaceful (NH_ACTFIX: the only rays ZAP and CAST lose)
     long ry0 = hero_y > 8 ? hero_y - 8 : 0, ry1 = hero_y + 8 < NH_ROWS - 1 ? hero_y + 8 : NH_ROWS - 1;
     if (hero_x >= 0 && hero_x < NH_COLS && hero_y >= 0 && hero_y < NH_ROWS && nmon < 256
         && !(env->warn_rows & ((2u << ry1) - (1u << ry0)))) {
@@ -818,14 +854,47 @@ static void nethack_compute_mask(Nethack* env, const int* mon_cell, int nmon, lo
         }
         for (unsigned m = have; m; m &= m - 1) { // attitudes asked in direction order, only on the rays that have a target
             int d = __builtin_ctz(m);
-            tbits |= (unsigned)!nle_peaceful_at(env->ctx, bc[d] % NH_COLS + 1, bc[d] / NH_COLS) << d;
+            int pc = nle_peaceful_at(env->ctx, bc[d] % NH_COLS + 1, bc[d] / NH_COLS);
+            tbits |= (unsigned)!pc << d, pbits |= (unsigned)(pc != 0) << d;
         }
     } else if (!nethack_ray_box_empty(env))
-        for (int d = 0; d < NETHACK_NUM_DIRS; d++)
-            tbits |= (unsigned)(nethack_ray_target(env, NETHACK_DIR_DX[d], NETHACK_DIR_DY[d]) != 0) << d;
+        for (int d = 0; d < NETHACK_NUM_DIRS; d++) {
+            int r = nethack_ray_first(env, NETHACK_DIR_DX[d], NETHACK_DIR_DY[d]);
+            tbits |= (unsigned)(r == 1) << d, pbits |= (unsigned)(r == 2) << d;
+        }
     const uint64_t trow = nh_bb_lut[tbits ? tbits : 0xffu]; // no target: every direction
     memcpy(tdirs, &trow, 8);
-    memcpy(dirs + nethack_dir_head(NETHACK_ACT_ZAP) * NETHACK_NUM_DIRS, &trow, 8);
+    const uint64_t zrow = nh_bb_lut[(0xffu & ~pbits) ? (0xffu & ~pbits) : 0xffu]; // dig, freeze, open: any ray but a peaceful's
+    memcpy(dirs + nethack_dir_head(NETHACK_ACT_ZAP) * NETHACK_NUM_DIRS, &zrow, 8);
+
+    // refused actions: an action the game refused (it spent no move) stays off until the hero spends a move. The item
+    // verbs lose that item, the spells that spell, MOVE/RUN/KICK that direction, the rest the verb; a verb whose row empties
+    // goes off with every verb that shares the row
+    if (env->rf_n && nle_moves_used(env->ctx) == env->rf_at) {
+        unsigned char* sp = mask + NETHACK_NUM_ACTIONS + NETHACK_SLOT_HEADS * NETHACK_INV_SLOTS + NETHACK_DIR_HEADS * NETHACK_NUM_DIRS;
+        for (int k = 0; k < env->rf_n; k++) {
+            int v = env->rf_verb[k], h = NETHACK_VERBS[v].head, dh = nethack_dir_head(v);
+            int i = env->rf_slot[k] >= 0 ? env->rf_slot[k] : env->rf_dir[k];
+            unsigned char* row = NULL;
+            int n = 0;
+            if (h >= 0 && env->rf_slot[k] >= 0) row = mask + NETHACK_NUM_ACTIONS + h * NETHACK_INV_SLOTS, n = NETHACK_INV_SLOTS;
+            else if (NH_IS_CAST(v) && env->rf_slot[k] >= 0) row = sp, n = NETHACK_SPELL_SLOTS;
+            else if (dh >= 0 && env->rf_dir[k] >= 0) row = dirs + dh * NETHACK_NUM_DIRS, n = NETHACK_NUM_DIRS;
+            int left = 0;
+            if (row) {
+                row[i] = 0;
+                for (int j = 0; j < n; j++) left += row[j];
+            }
+            if (left) continue;
+            for (int a = 0; a < NETHACK_NUM_ACTIONS; a++)
+                if (a == v || (row && (h >= 0 ? NETHACK_VERBS[a].head == h : NH_IS_CAST(v) ? NH_IS_CAST(a) : NETHACK_VERBS[a].head < 0 && !NH_IS_CAST(a) && nethack_dir_head(a) == dh)))
+                    mask[a] = 0;
+            if (row) row[0] = 1; // an unconsumed head still needs a legal entry
+        }
+        int any = 0;
+        for (int v = 0; v < NETHACK_NUM_ACTIONS; v++) any += mask[v];
+        if (!any) mask[NETHACK_ACT_SEARCH] = 1; // a search always spends a move
+    }
 }
 
 // observations
@@ -1001,7 +1070,21 @@ static inline void nethack_inv_state_rebind(Nethack* env) {
         env->obs.inv_state = ist;
     }
 }
+// the model's item row for the remembered object row ROW at map CELL (y * NH_COLS + x, x = column - 1): an unidentified
+// shuffled type shown there now becomes 835 + its appearance index; anything else, or an occluded cell, keeps ROW
+static int nethack_item_row(Nethack* env, int cell, int row) {
+    if (row < 1 || row > NETHACK_GLYPH_OBJ_HI - NETHACK_GLYPH_OBJ_LO || !nle_app_token) return row;
+    int t = nle_app_token(env->ctx, cell % NH_COLS + 1, cell / NH_COLS);
+    if (t >= NETHACK_APP_BASE && t < NETHACK_APP_BASE + NETHACK_APP_N) {
+        if (env->kn_otyp[t - NETHACK_APP_BASE]) return env->kn_otyp[t - NETHACK_APP_BASE] + 1; // the agent's identification
+        return 835 + (t - NETHACK_APP_BASE);
+    }
+    if (t >= NETHACK_GLYPH_OBJ_LO && t < NETHACK_GLYPH_OBJ_HI) return t - NETHACK_GLYPH_OBJ_LO + 1;
+    return row;
+}
+
 static void nethack_pack_obs(Nethack* env) {
+    nethack_kn_overlay(env);
     int od_a = nh_od_row(env);
     if ((short*)(((obs_t*)env->agents[0].observations) + NETHACK_OFF_GLYPHS) != env->glyphs)
         memcpy(((obs_t*)env->agents[0].observations) + NETHACK_OFF_GLYPHS, env->glyphs, NH_GRID * sizeof(short));
@@ -1083,7 +1166,7 @@ static void nethack_pack_obs(Nethack* env) {
     }
 #endif
 
-    extra[NETHACK_EXTRA_INTRINS] = nle_intrinsics(env->ctx);
+    extra[NETHACK_EXTRA_INTRINS] = nle_known_props(env->ctx);
     extra[NETHACK_EXTRA_ROLEOH + env->role_idx] = 1;
     extra[NETHACK_EXTRA_ROLEOH + 13 + env->race_idx] = 1;
     extra[NETHACK_EXTRA_ROLEOH + 18 + env->gend_idx] = 1;
@@ -1139,6 +1222,19 @@ static void nethack_pack_obs(Nethack* env) {
         uint16_t t = has && !swap ? tg : (uint16_t)NETHACK_PAD_GLYPH;
         ivb[2*i + 0] = (unsigned char)(g & 0xffu); ivb[2*i + 1] = (unsigned char)(g >> 8);
         itb[2*i + 0] = (unsigned char)(t & 0xffu); itb[2*i + 1] = (unsigned char)(t >> 8);
+    }
+    // a known type is its true glyph; an unknown shuffled type its appearance token; the discovered-type channel carries a
+    // wand's engrave-test tag
+    for (int i = 0; i < NETHACK_INV_SLOTS; i++) {
+        if (env->inv_oclasses[i] >= NETHACK_NUM_OCLASSES) continue;
+        int gl = env->inv_glyphs[i], tg = env->inv_true[i];
+        if (gl < NETHACK_GLYPH_OBJ_LO || gl >= NETHACK_GLYPH_OBJ_HI) continue; // corpses and statues keep their species glyph
+        int a = nethack_app_index(gl - NETHACK_GLYPH_OBJ_LO);
+        int g = tg != NETHACK_PAD_GLYPH ? tg : a >= 0 ? NETHACK_APP_BASE + a : gl;
+        int tag = env->obs.inv_state[i * NLE_INV_STATE_FIELDS + 7];
+        int t = tag >= 1 && tag <= NETHACK_TAG_N ? NETHACK_APP_BASE + NETHACK_APP_N + tag - 1 : NETHACK_PAD_GLYPH;
+        ivb[2 * i] = (unsigned char)(g & 0xff), ivb[2 * i + 1] = (unsigned char)(g >> 8);
+        itb[2 * i] = (unsigned char)(t & 0xff), itb[2 * i + 1] = (unsigned char)(t >> 8);
     }
     memcpy(((obs_t*)env->agents[0].observations) + NETHACK_OFF_INV, ivb, sizeof ivb);
     // item state
@@ -1272,6 +1368,9 @@ static void nethack_pack_obs(Nethack* env) {
                        | (uint64_t)(uint8_t)NH_MON_DIFF[sp] << 40 | (uint64_t)(uint8_t)NH_MON_SPEED[sp] << 48;
             memcpy(mp + k * NETHACK_V3_MONF, &e, 8);
         }
+        // NH_APPTOK: the model's row for an object at CELL: an unidentified shuffled type's appearance token becomes row
+        // 835 + its index (objects 1..453, bodies 454..834); occluded cells keep the remembered row
+#define NH_ITEM_ROW(cell, row) nethack_item_row(env, (cell), (row))
         // item tokens from the object memory (includes remembered/occluded items).
         // K nearest by Chebyshev distance, ties in cell order: a stable order by
         // distance (counting sort) is exactly what repeated first-minimum
@@ -1305,8 +1404,8 @@ static void nethack_pack_obs(Nethack* env) {
 #ifdef __AVX2__
         if (hero_cell >= 0) { // ordered (nord == nit); the hero's own cell is the one at distance 0, so only the first can be it
             for (int k = 0; k < NETHACK_V3_K && k < nit; k++) {
-                int best = it_order[k], row = env->obj_mem[it_cell[best]];
-                uint64_t e = (uint64_t)(uint16_t)row | (uint64_t)it_xy[best] << 16 | (uint64_t)(row >= 454) << 41;
+                int best = it_order[k], row = NH_ITEM_ROW(it_cell[best], env->obj_mem[it_cell[best]]);
+                uint64_t e = (uint64_t)(uint16_t)row | (uint64_t)it_xy[best] << 16 | (uint64_t)(row >= 454 && row < 835) << 41;
                 memcpy(ip + k * NETHACK_V3_ITEMF, &e, 8);
             }
             if (nit && it_d[it_order[0]] == 0) ip[5] |= 1; // flag bit 40
@@ -1326,11 +1425,11 @@ static void nethack_pack_obs(Nethack* env) {
             }
             if (best < 0) break;
             int cell = it_cell[best]; it_cell[best] = -1;
-            int row = env->obj_mem[cell];
+            int row = NH_ITEM_ROW(cell, env->obj_mem[cell]);
             int dx = cell % NH_COLS - (int)hx, dy = cell / NH_COLS - (int)hy;
             // item row u16 | dx | dy | 0 (oclass placeholder: the row encodes the type) | flags | 0 | 0, one store
             uint64_t e = (uint64_t)(uint16_t)row | (uint64_t)(uint8_t)dx << 16 | (uint64_t)(uint8_t)dy << 24
-                       | (uint64_t)(((dx == 0 && dy == 0) ? 1 : 0) | (row >= 454 ? 2 : 0)) << 40;
+                       | (uint64_t)(((dx == 0 && dy == 0) ? 1 : 0) | (row >= 454 && row < 835 ? 2 : 0)) << 40;
             memcpy(ip + k * NETHACK_V3_ITEMF, &e, 8);
         }
     }
@@ -1382,10 +1481,12 @@ static void nethack_add_log(Nethack* env, int how) { // how: nle how_done, -1 = 
     env->log.mines_depth += (float)__builtin_popcountll(env->stats.floors_bits[2]);
     env->log.sokoban_depth += (float)__builtin_popcountll(env->stats.floors_bits[4]);
     env->log.enhances += (float)env->stats.enhances;
+    env->log.wishes += (float)env->stats.wishes;
     env->log.floor_eats += (float)env->stats.floor_eats;
     env->log.reads_scroll += (float)env->stats.reads_scroll;
     env->log.reads_book += (float)env->stats.reads_book;
     env->log.sells += (float)env->stats.sells;
+    env->log.ach_lev += (float)env->stats.ach_lev;
     env->log.buys += (float)env->stats.buys;
     env->log.role_ix += (float)env->role_idx;
     env->log.discoveries += (float)(nle_discoveries(env->ctx) - env->disc0);
@@ -1407,8 +1508,22 @@ static void nethack_add_log(Nethack* env, int how) { // how: nle how_done, -1 = 
     if (how == 0)
         env->log.death_mon_level += (float)env->internal[NETHACK_INTERNAL_KILLER_MLEV];
     if (how >= 0) env->log.death_ac += (float)env->stats.last_ac;
+    if (how == 15) env->log.ascended += 1.0f;
+    static int eplog = -1;
+    if (eplog < 0) eplog = getenv("NH_START_EPLOG") != NULL;
+    if (eplog) // NH_START_EPLOG
+    {
+        char vb[NETHACK_NUM_ACTIONS * 8], *q = vb;
+        for (int i = 0; i < NETHACK_NUM_ACTIONS; i++) q += sprintf(q, i ? ",%d" : "%d", env->ev_verbs[i]);
+        fprintf(stderr, "ASTRAL_EP ep=%ld how=%d steps=%d turns=%ld altar=%d offers=%d hp=%d/%d xl=%d t0=%ld x0=%d y0=%d x1=%d y1=%d"
+                " dl=%d dc=%d dr=%d verbs=%s killer=%d d0=%d dmax=%d dn1=%d dl1=%d ret=%.2f score=%ld role=%d free=%d\n", env->ev_epid, how, env->stats.length, (long)env->prev_time, env->stats.on_astral_altar,
+                env->stats.offers, env->stats.last_hp, env->stats.last_hpmax, env->stats.last_xlvl, env->ev_t0, env->ev_x0,
+                env->ev_y0, env->ev_x, env->ev_y, env->ev_altd[0], env->ev_altd[1], env->ev_altd[2], vb, env->internal[9], env->ev_d0, env->stats.max_depth, env->ev_dn, env->ev_dl, env->stats.ret, (long)env->prev_score, env->role_idx,
+                env->stats.free_actions);
+    }
+    env->log.astral_altar += (float)env->stats.on_astral_altar;
+    env->log.offers += (float)env->stats.offers;
     env->log.n += 1.0f;
-
 }
 
 static void nethack_do_reset(Nethack* env) {
@@ -1468,6 +1583,8 @@ static void nethack_do_reset(Nethack* env) {
     env->prev_score = 0;
     env->prev_exp = env->blstats[NLE_BL_EXP];
     env->start_gold = env->blstats[NLE_BL_GOLD];
+    env->ach_lev = nethack_holds_true(env, NH_GLYPH_OBJ_OFF + 160); // a kit's own ring is not an achievement
+    env->paid_depth = (int)env->blstats[NLE_BL_DEPTH];
     env->prev_gold = 0; // clamped net gold
     env->prev_depth = (int)env->blstats[NLE_BL_DEPTH];
     env->prev_time = env->blstats[NLE_BL_TIME];
@@ -1477,10 +1594,14 @@ static void nethack_do_reset(Nethack* env) {
     env->prev_floor = (unsigned)(env->blstats[NLE_BL_DNUM] << 8 | env->blstats[NLE_BL_DLEVEL]);
     env->disc0 = nle_discoveries(env->ctx);
     env->engid_tested = 0;
+    env->wish_done = 0;
+    memset(env->kn_otyp, 0, sizeof env->kn_otyp);
+    memset(env->kn_tag, 0, sizeof env->kn_tag);
+    env->kn_open = 0, env->engid_app = -1, env->engid_tells = 0, env->wish_ttl = 0, env->engid_pre = env->engid_dust = 0;
     env->enh_ready = 0;
     env->gp_len = -1;
     env->cant_hold = 0; env->cant_hold_t = 0;
-    env->zt_n = 0; env->prev_dir = -1;
+    env->rf_n = 0; env->prev_dir = -1;
     memset(&env->stats, 0, offsetof(Stats, visited)); // a scout-ledger row is zeroed when a floor claims it
     memset(env->obj_mem, 0, sizeof(env->obj_mem));
     env->terr_floor = 0xFFFFFFFFu;
@@ -1488,6 +1609,12 @@ static void nethack_do_reset(Nethack* env) {
     env->stats.max_xp = (int)env->blstats[NLE_BL_XP];
     env->stats.min_ac = (int)env->blstats[NLE_BL_AC];
     env->stats.last_ac = (int)env->blstats[NLE_BL_AC];
+    memset(env->ev_verbs, 0, sizeof(env->ev_verbs));
+    env->ev_altd[0] = env->ev_altd[1] = env->ev_altd[2] = 99;
+    env->ev_x0 = env->ev_x = (int)env->blstats[NLE_BL_X]; env->ev_y0 = env->ev_y = (int)env->blstats[NLE_BL_Y];
+    env->ev_t0 = env->blstats[NLE_BL_TIME];
+    env->ev_d0 = (int)env->blstats[NLE_BL_DEPTH]; env->ev_dn = (int)env->blstats[NLE_BL_DNUM]; env->ev_dl = (int)env->blstats[NLE_BL_DLEVEL];
+    { static long epn = 0; env->ev_epid = __atomic_add_fetch(&epn, 1, __ATOMIC_RELAXED); }
     nethack_pack_obs(env);
 }
 
@@ -1544,9 +1671,11 @@ static float nethack_reward(Nethack* env) {
 
     // exp, gains only
     long exp = env->blstats[NLE_BL_EXP];
+    // NH_EXP_MAX=1: pay only above the episode's best (a drained level earned back pays nothing)
+    if (nh_exp_max < 0) { const char* e = getenv("NH_EXP_MAX"); nh_exp_max = e && e[0] == '1'; }
     if (exp > env->prev_exp)
         r += env->exp_coef * (float)(exp - env->prev_exp);
-    env->prev_exp = exp;
+    if (!nh_exp_max || exp > env->prev_exp) env->prev_exp = exp;
 
     // gold, net of start
     long g = env->blstats[NLE_BL_GOLD] - env->start_gold;
@@ -1565,8 +1694,21 @@ static float nethack_reward(Nethack* env) {
         }
     }
 
+    // NH_ACH_LEV=C (scaffold probe): C once per episode when an identified ring of levitation is first in the pack
+    static float ach_lev_coef = -1.0f;
+    if (ach_lev_coef < 0.0f) { const char* e = getenv("NH_ACH_LEV"); ach_lev_coef = e ? (float)atof(e) : 0.0f; }
+    if (ach_lev_coef > 0.0f && !env->ach_lev && nethack_holds_true(env, NH_GLYPH_OBJ_OFF + 160)) { env->ach_lev = 1; r += ach_lev_coef; env->stats.ach_lev++; }
+
     // descent pays per max-depth delta
-    if (depth > env->stats.max_depth) {
+    // NH_READY=K (scaffold): descent pays only up to K x the experience level (progress = min(max depth, K * XL)), so a dive
+    // past readiness pays once the hero has levelled up
+    static float nh_ready = -1.0f;
+    if (nh_ready < 0.0f) { const char* e = getenv("NH_READY"); nh_ready = e ? (float)atof(e) : 0.0f; }
+    if (nh_ready > 0.0f) {
+        if (depth > env->stats.max_depth) env->stats.max_depth = depth;
+        int cap = (int)(nh_ready * (float)env->blstats[NLE_BL_XP]), prog = env->stats.max_depth < cap ? env->stats.max_depth : cap;
+        if (prog > env->paid_depth) { r += env->descent_coef * (float)(prog - env->paid_depth); env->paid_depth = prog; }
+    } else if (depth > env->stats.max_depth) {
         r += env->descent_coef * (float)(depth - env->stats.max_depth);
         env->stats.max_depth = depth;
     }
@@ -1622,7 +1764,6 @@ static float nethack_reward(Nethack* env) {
         env->stats.last_hpmax = (int)env->blstats[NLE_BL_HPMAX];
         env->stats.last_depth = (int)env->blstats[NLE_BL_DEPTH];
     }
-
     return r;
 }
 
@@ -1640,9 +1781,15 @@ static void nethack_execute(Nethack* env, int verb, int slot, int dirkey, int* b
         break;
     case NETHACK_ACT_DOWN:
         nethack_send_key(env, '>');
+        // the Valley's "Are you sure you want to enter?" sits behind a --More--, where the prompt drain would ESC it (= no)
+        for (int i = 0; i < 4 && !env->obs.done; i++) {
+            if (env->misc[NETHACK_MISC_YN] && nethack_msg_contains(env, "want to enter")) { nethack_send_key(env, 'y'); break; }
+            if (!env->misc[NETHACK_MISC_XWAIT]) break;
+            nethack_send_key(env, '\r');
+        }
         break;
     case NETHACK_ACT_UP:
-        nethack_send_key(env, '<');
+        nethack_send_key(env, '<'); // also the first action after a reset, picked on the last game's final frame
         break;
     case NETHACK_ACT_KICK:
         nethack_send_key(env, 4); // ^D
@@ -1683,7 +1830,7 @@ static void nethack_execute(Nethack* env, int verb, int slot, int dirkey, int* b
         nethack_item_use(env, 'W', NH_ND("want to wear"), NULL, slot, &st->verb_uses[verb], bad_pick);
         break;
     case NETHACK_ACT_EAT:
-        nethack_item_use(env, 'e', NH_ND("want to eat"), NH_ND("eat it"), slot, &st->verb_uses[verb], bad_pick);
+        nethack_item_use(env, 'e', NH_ND("want to eat"), NH_ND("here; eat"), slot, &st->verb_uses[verb], bad_pick); // "eat it?" and "eat one?"
         break;
     case NETHACK_ACT_QUAFF:
         nethack_item_use(env, 'q', NH_ND("want to drink"), NH_ND("rink from the"), slot, &st->verb_uses[verb], bad_pick);
@@ -1695,6 +1842,10 @@ static void nethack_execute(Nethack* env, int verb, int slot, int dirkey, int* b
     case NETHACK_ACT_ZAP:
         if (nethack_item_use(env, 'z', NH_ND("want to zap"), NULL, slot, &st->verb_uses[verb], bad_pick))
             nethack_answer_direction(env, dirkey);
+        break;
+    case NETHACK_ACT_ZAPDOWN:
+        if (nethack_item_use(env, 'z', NH_ND("want to zap"), NULL, slot, &st->verb_uses[verb], bad_pick))
+            nethack_answer_direction(env, '>');
         break;
     case NETHACK_ACT_TAKEOFF:
         nethack_item_use(env, 'T', NH_ND("take off"), NULL, slot, &st->verb_uses[verb], bad_pick);
@@ -1710,25 +1861,75 @@ static void nethack_execute(Nethack* env, int verb, int slot, int dirkey, int* b
         break;
     case NETHACK_ACT_APPLY:
         if (nethack_item_use(env, 'a', NH_ND("apply"), NULL, slot, &st->verb_uses[verb], bad_pick)) {
-            // diggers dig down
-            int otyp = env->inv_glyphs[slot] - NH_GLYPH_OBJ_OFF;
-            nethack_answer_direction(env,
-                (otyp == 234 /* PICK_AXE */ || otyp == 50 /* MATTOCK */) ? '>' : dirkey);
+            // a digging tool digs the chosen way (APPLYDOWN digs down); an instrument improvises, and a frost or fire horn
+            // then fires the chosen way
+            nethack_apply_dialogue(env);
+            nethack_answer_direction(env, dirkey);
         }
         break;
+    case NETHACK_ACT_ZAPSELF:
+        if (nethack_item_use(env, 'z', NH_ND("want to zap"), NULL, slot, &st->verb_uses[verb], bad_pick))
+            nethack_answer_direction(env, '.');
+        break;
+    case NETHACK_ACT_CASTSELF:
+        st->verb_uses[verb]++;
+        nethack_send_key(env, 'Z');
+        if (!env->obs.done && env->misc[NETHACK_MISC_XWAIT]) {
+            nethack_send_key(env, 'a' + (slot >= 0 && slot < NETHACK_SPELL_SLOTS ? slot : 0));
+            nethack_answer_direction(env, '.');
+        }
+        break;
+    case NETHACK_ACT_APPLYDOWN: {
+        int ds = nethack_digger_slot(env);
+        if (ds >= 0 && nethack_item_use(env, 'a', NH_ND("apply"), NULL, ds, &st->verb_uses[verb], bad_pick)) {
+            nethack_apply_dialogue(env);
+            nethack_answer_direction(env, '>');
+        }
+        break;
+    }
     case NETHACK_ACT_READ: {
         int oc = env->inv_oclasses[slot];
+        // the TARGET item: an identify menu picks it (its letter, then RET; a known one is not offered: all, as before), a
+        // charging scroll charges it
+        int tl = env->target_slot >= 0 && env->target_slot < NETHACK_INV_SLOTS ? env->inv_letters[env->target_slot] : 0;
+        if (tl && env->inv_true[env->target_slot] != NETHACK_PAD_GLYPH) tl = 0;
         if (nethack_item_use(env, 'r', NH_ND("read"), NULL, slot, &st->verb_uses[verb], bad_pick)) {
             if (oc == 9) st->reads_scroll++;
             else if (oc == 10) st->reads_book++;
+            if (tl && !env->obs.done && env->misc[NETHACK_MISC_XWAIT]) {
+                nethack_send_key(env, tl);
+                if (!env->obs.done && env->misc[NETHACK_MISC_XWAIT]) nethack_send_key(env, '\r');
+            }
             nethack_answer_menu(env);
+            for (int i = 0; i < 4 && !env->obs.done; i++) {
+                if (env->misc[NETHACK_MISC_XWAIT]) nethack_send_key(env, '\r');
+                else if (env->misc[NETHACK_MISC_YN] && nethack_msg_contains(env, "want to charge")) {
+                    char cand[52];
+                    int n = nethack_parse_candidates(env, cand, (int)sizeof(cand)), ok = 0;
+                    for (int j = 0; j < n; j++) ok |= tl && cand[j] == tl;
+                    nethack_send_key(env, ok ? tl : 27);
+                    break;
+                } else break;
+            }
         }
         break;
     }
     case NETHACK_ACT_ALTAR_ID: {
+        st->verb_uses[verb]++;
+        if (env->blstats[NLE_BL_DNUM] == NH_DNUM_PLANES) {
+            // on the planes the altar verb offers the Amulet (#offer, M-o): the policy has no offer action of its own
+            int am = -1;
+            for (int i = 0; i < NETHACK_INV_SLOTS && env->inv_letters[i]; i++)
+                if (env->inv_true[i] == NH_GLYPH_OBJ_OFF + NH_OTYP_AMULET_OF_YENDOR) am = i;
+            if (am >= 0) {
+                st->offers++;
+                nethack_item_use(env, 0x80 | 'o', NH_ND("sacrifice"), NULL, am, NULL, NULL);
+                nethack_drain_prompts(env);
+                break;
+            }
+        }
         // each drop onto an altar flashes the item's curse state (sets bknown),
         // so dump everything still unknown and take it straight back
-        st->verb_uses[verb]++;
         for (int i = 0; i < NETHACK_INV_SLOTS && env->inv_letters[i] && !env->obs.done; i++) {
             if (env->inv_oclasses[i] >= NETHACK_NUM_OCLASSES) break;
             if (env->inv_oclasses[i] == 12) continue; // gold: no flash
@@ -1794,32 +1995,48 @@ void puf_step(Nethack* env) {
     int verb = (int)env->agents[0].actions[0];
     int head = NETHACK_VERBS[verb].head;
     int slot = (head >= 0) ? (int)env->agents[0].actions[1 + head] : 0;
-    if (verb == NETHACK_ACT_CAST) slot = (int)env->agents[0].actions[19];
+    if (NH_IS_CAST(verb)) slot = (int)env->agents[0].actions[NETHACK_ACT_SPELL];
+    env->target_slot = (int)env->agents[0].actions[1 + NETHACK_TARGET_HEAD];
     int dh = nethack_dir_head(verb);
-    int dirkey = NETHACK_DIR_KEYS[dh >= 0 ? (int)env->agents[0].actions[13 + dh] : 0];
+    int dirkey = NETHACK_DIR_KEYS[dh >= 0 ? (int)env->agents[0].actions[NETHACK_ACT_DIR0 + dh] : 0];
 
     long time_before = env->blstats[NLE_BL_TIME];
     long hx0 = env->blstats[NLE_BL_X], hy0 = env->blstats[NLE_BL_Y], hd0 = env->blstats[NLE_BL_DEPTH];
     int bad_pick = 0;
+    long moves0 = nle_moves_used(env->ctx);
     nethack_execute(env, verb, slot, dirkey, &bad_pick);
 
     env->prev_action = verb;
-    env->prev_dir = dh >= 0 ? (int)env->agents[0].actions[13 + dh] : -1;
+    env->prev_dir = dh >= 0 ? (int)env->agents[0].actions[NETHACK_ACT_DIR0 + dh] : -1;
     nethack_track_cant_hold(env); // before prompt handling blanks the message
     nethack_handle_prompts(env);
     if (!env->obs.done) nle_obs_refresh(env->ctx, &env->obs);
-    // zero-time memory: no clock, no move = refused, whatever the message said
-    if (!env->obs.done && env->blstats[NLE_BL_TIME] == time_before && env->blstats[NLE_BL_X] == hx0
-        && env->blstats[NLE_BL_Y] == hy0 && env->blstats[NLE_BL_DEPTH] == hd0) {
-        if (!env->zt_n || !nethack_zt_world_same(env)) { env->zt_n = 0; env->zt_x = hx0; env->zt_y = hy0; env->zt_d = hd0; env->zt_t = time_before; }
-        int dup = 0;
-        for (int k = 0; k < env->zt_n; k++)
-            if (env->zt_verb[k] == verb && env->zt_slot[k] == slot && env->zt_dir[k] == env->prev_dir) { dup = 1; env->zt_cnt[k]++; }
-        if (!dup && env->zt_n < 32) { env->zt_verb[env->zt_n] = verb; env->zt_slot[env->zt_n] = slot; env->zt_dir[env->zt_n] = env->prev_dir; env->zt_cnt[env->zt_n] = 1; env->zt_n++; }
-    } else env->zt_n = 0;
+    // the action spent no move: the game refused it (exact, unlike the turn counter for a fast hero). Remember it so the mask
+    // keeps it off until the hero spends a move; one the mask could not single out (refused again) takes its whole verb
+    if (!env->obs.done && nle_moves_used(env->ctx) == moves0) {
+        env->stats.free_actions++;
+        if (env->rf_at != moves0) env->rf_n = 0, env->rf_at = moves0;
+        int rs = head >= 0 || NH_IS_CAST(verb) ? slot : -1, rd = head < 0 && !NH_IS_CAST(verb) ? env->prev_dir : -1;
+        for (int k = 0; k < env->rf_n; k++)
+            if (env->rf_verb[k] == verb && env->rf_slot[k] == rs && env->rf_dir[k] == rd) rs = rd = -1;
+        if (env->rf_n < 32) env->rf_verb[env->rf_n] = verb, env->rf_slot[env->rf_n] = rs, env->rf_dir[env->rf_n] = rd, env->rf_n++;
+    }
     nethack_auto_enhance(env);
 
     if (bad_pick) env->stats.illegal_actions++;
+    if (verb >= 0 && verb < NETHACK_NUM_ACTIONS) env->ev_verbs[verb]++;
+    if (!env->obs.done) {
+        env->ev_x = (int)env->blstats[NLE_BL_X], env->ev_y = (int)env->blstats[NLE_BL_Y];
+        env->ev_dn = (int)env->blstats[NLE_BL_DNUM], env->ev_dl = (int)env->blstats[NLE_BL_DLEVEL];
+    }
+    if (!env->obs.done && env->blstats[NLE_BL_DNUM] == NH_DNUM_PLANES && env->blstats[NLE_BL_DEPTH] == -5) {
+        static const int ax[3] = {10, 40, 70}, ay[3] = {10, 6, 10}; // the Astral Plane's three high altars
+        int x = (int)env->blstats[NLE_BL_X], y = (int)env->blstats[NLE_BL_Y];
+        for (int k = 0; k < 3; k++) {
+            int d = abs(x - ax[k]) > abs(y - ay[k]) ? abs(x - ax[k]) : abs(y - ay[k]);
+            if (d < env->ev_altd[k]) env->ev_altd[k] = d;
+        }
+    }
     if (env->blstats[NLE_BL_TIME] > time_before) env->stats.valid_moves++;
     env->stats.length++;
 
@@ -1901,6 +2118,7 @@ void puf_log(Log* log, Dict* out) {
     dict_set(out, "mines_depth", log->mines_depth);
     dict_set(out, "sokoban_depth", log->sokoban_depth);
     dict_set(out, "sells", log->sells);
+    dict_set(out, "ach_lev", log->ach_lev);
     dict_set(out, "buys", log->buys);
     dict_set(out, "role_ix", log->role_ix);
     dict_set(out, "discoveries", log->discoveries);
@@ -1918,6 +2136,7 @@ void puf_log(Log* log, Dict* out) {
     dict_set(out, "illegal_actions", log->illegal_actions);
     dict_set(out, "new_tiles", log->new_tiles);
     dict_set(out, "enhances", log->enhances);
+    dict_set(out, "wishes", log->wishes);
     dict_set(out, "floor_eats", log->floor_eats);
     dict_set(out, "reads_scroll", log->reads_scroll);
     dict_set(out, "reads_book", log->reads_book);
@@ -1928,11 +2147,14 @@ void puf_log(Log* log, Dict* out) {
     dict_set(out, "exp_points", log->exp_points);
     dict_set(out, "floors", log->floors);
     dict_set(out, "truncated", log->truncated);
+    dict_set(out, "ascended", log->ascended);
+    dict_set(out, "astral_altar", log->astral_altar);
+    dict_set(out, "offers", log->offers);
 }
 
 // Per-(verb,head) consumption map for PPO consumed-head gating (weak symbol
 // read by src/algo.cu). heads: [0]=verb, [1..12]=slot heads 0..11,
-// [13..18]=per-verb dir heads, [19]=spell-slot head (CAST). A head is
+// [13..18]=per-verb dir heads, [19]=spell-slot head (CAST); NH_TARGET puts the TARGET head at [13] and shifts the rest. A head is
 // "consumed" iff the sampled verb actually uses it.
 #define PUFFER_PROVIDES_HEAD_CONSUME_MAP 1
 const signed char* env_head_consume_map(int* n_verbs, int* n_atns) {
@@ -1946,8 +2168,9 @@ const signed char* env_head_consume_map(int* n_verbs, int* n_atns) {
             int sh = NETHACK_VERBS[v].head; // slot head 0..11 or -1
             if (sh >= 0) row[1 + sh] = 1;
             int dh = nethack_dir_head(v);
-            if (dh >= 0) row[13 + dh] = 1;
-            if (v == NETHACK_ACT_CAST) row[19] = 1; // spell-slot head
+            if (dh >= 0) row[NETHACK_ACT_DIR0 + dh] = 1;
+            if (NH_IS_CAST(v)) row[NETHACK_ACT_SPELL] = 1; // spell-slot head
+            if (v == NETHACK_ACT_READ) row[1 + NETHACK_TARGET_HEAD] = 1; // READ's second item
         }
         built = 1;
     }

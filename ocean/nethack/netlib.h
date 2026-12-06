@@ -39,6 +39,21 @@ static const signed char nh_obj_armcat[NH_NUM_OBJECTS] = {
 
 #define NETHACK_PAD_GLYPH 5976
 
+// NH_APPTOK: an unidentified object of a shuffled-appearance type is shown to the model as its own token,
+// NETHACK_APP_BASE + the index of the appearance it wears (helmets, cloaks, gloves, boots, rings, amulets, potions, scrolls,
+// spellbooks, wands: the engine's obj_shuffle_range groups, in that order), never as the id of an identified type; a wand's
+// engrave-test tag rides the discovered-type channel as NETHACK_APP_BASE + NETHACK_APP_N + tag - 1
+#define NETHACK_APP_BASE 5977
+#define NETHACK_APP_N 189
+#define NETHACK_TAG_N 4 // + 4: a type the hero named after a use that did not identify it ("tried")
+static const short nh_app_lo[10] = {78, 125, 136, 143, 150, 178, 272, 298, 340, 383};
+static const short nh_app_cnt[10] = {4, 4, 4, 7, 28, 9, 25, 41, 40, 27};
+static inline int nethack_app_index(int otyp) {
+    for (int k = 0, base = 0; k < 10; base += nh_app_cnt[k++])
+        if (otyp >= nh_app_lo[k] && otyp < nh_app_lo[k] + nh_app_cnt[k]) return base + otyp - nh_app_lo[k];
+    return -1;
+}
+
 // corpse glyphs: [GLYPH_BODY_OFF, +NUMMONS), display.h
 #define NETHACK_GLYPH_BODY_OFF 1144
 #define NETHACK_NUMMONS 381
@@ -57,6 +72,7 @@ static const signed char nh_obj_armcat[NH_NUM_OBJECTS] = {
 #define NETHACK_GLYPH_UPLADDER 2384
 #define NETHACK_GLYPH_DNLADDER 2385
 #define NETHACK_GLYPH_ALTAR 2386
+#define NETHACK_GLYPH_FOUNTAIN 2390
 
 // obs layout: glyphs | blstats | extra | inventory | item state | discovered | message
 
@@ -78,15 +94,14 @@ static const signed char nh_obj_armcat[NH_NUM_OBJECTS] = {
 // encumbrance percent (unclipped past 100) + raw carry capacity
 #define NETHACK_SPELL_SLOTS 8
 #define NETHACK_OFF_EXTRA (NETHACK_OFF_BLSTATS + NLE_BLSTATS_SIZE * 4)
-// intrinsics: 8 player-knowable intrinsic bits (poison/fire/cold/sleep/shock
+// intrinsics (NH_KPROPS: nle_known_props' 32 bits, extrinsics with an identified source too): 8 player-knowable intrinsic bits (poison/fire/cold/sleep/shock
 // res, telepathy, see-invis, fast) -- 7% of deaths are poison instadeath at
 // full HP and the policy has no persistent representation of resistance
 // typed token streams (encoder side nethack.cu); implies
 // the lean token lists.
 // flag, default off since the aux-heads score verdict).
 // aux target count: 10 = original probe set, 26 = mega-spec (NH_LAB)
-#define NETHACK_EXTRA_INTS (2 + NETHACK_NUM_OCLASSES + 2 + 1 + 4 * NETHACK_SPELL_SLOTS + 2 + 13 + 5 + 2 \
-                            + 1)
+#define NETHACK_EXTRA_INTS (2 + NETHACK_NUM_OCLASSES + 2 + 1 + 4 * NETHACK_SPELL_SLOTS + 2 + 13 + 5 + 2 + 1)
 #define NETHACK_EXTRA_ROLEOH (2 + NETHACK_NUM_OCLASSES + 2 + 1 + 4 * NETHACK_SPELL_SLOTS + 2)
 #define NETHACK_EXTRA_INTRINS (NETHACK_EXTRA_ROLEOH + 20)
 // threat block: [dist, bearing, adj_cnt, near3_cnt, vis_cnt, diff, speed]
@@ -160,9 +175,24 @@ enum { NETHACK_MISC_YN = 0, NETHACK_MISC_GETLIN = 1, NETHACK_MISC_XWAIT = 2 };
 
 // action space: verb head (26) + 12 item-slot heads (55) + 6 per-verb
 // direction heads (8 each: MOVE RUN KICK THROW ZAP APPLY) + spell-slot head (8)
-#define NETHACK_NUM_ACTIONS 26
+// ZAPDOWN (zap a wand at '>': a wand of digging digs a hole) is on unless NH_NO_ZAPDOWN (the 26-verb policies);
+// NH_DIP adds #dip (an item into a fountain underfoot: Excalibur for a lawful XL 5+ long sword); both change the model
+#define NH_ZAPDOWN
+// NH_ACTFIX (the action-audit fixes; needs ZAPDOWN, not NH_DIP): APPLYDOWN (apply a digging tool at '>') takes the pad's
+// place, APPLY digs in the chosen direction, EAT eats the chosen item, rays are masked only toward peacefuls, horns fire,
+// DOWN plunges through a seen trap door or hole, WIELD and THROW take any item, APPLY anything the engine applies, and
+// ZAPSELF / CASTSELF aim a wand or a spell at '.'
+#define NETHACK_NUM_ACTIONS 31 // + a pad verb: the 13th slot head would leave the mask odd
+#define NH_PAD_VERB
+#define NH_APPLYDOWN
 #define NETHACK_NUM_DIRS 8
 #define NETHACK_DIR_HEADS 6
+// NH_TARGET adds a 13th slot head, TARGET (12): the second item READ hands the engine (the item an identify menu picks
+// first, the item a charging scroll charges); changes the model
+#define NETHACK_SLOT_HEADS 13
+#define NETHACK_TARGET_HEAD 12
+#define NETHACK_ACT_DIR0 (1 + NETHACK_SLOT_HEADS) // actions[] index of the first dir head
+#define NETHACK_ACT_SPELL (NETHACK_ACT_DIR0 + NETHACK_DIR_HEADS) // actions[] index of the spell-slot head
 
 static const int NETHACK_DIR_KEYS[NETHACK_NUM_DIRS] =
     {'k','j','h','l','y','u','b','n'}; // N S W E NW NE SW SE
@@ -196,7 +226,14 @@ enum {
     NETHACK_ACT_TIP = 23, // empty a floor container (chest/box) underfoot
     NETHACK_ACT_ENGRAVE_ID = 24, // engrave-test the first unidentified wand
     NETHACK_ACT_CAST = 25, // cast a known spell (fail% is in the obs)
+    NETHACK_ACT_ZAPDOWN = 26, // zap a wand straight down (ZAP's item head picks it)
+    NETHACK_ACT_APPLYDOWN = 27, // apply a digging tool straight down (the first one carried)
+    NETHACK_ACT_PAD = 30, // never legal
+    NETHACK_ACT_ZAPSELF = 28, // zap a wand at yourself (ZAP's item head picks it)
+    NETHACK_ACT_CASTSELF = 29, // cast a spell at yourself (CAST's spell head picks it)
 };
+
+#define NH_IS_CAST(v) ((v) == NETHACK_ACT_CAST || (v) == NETHACK_ACT_CASTSELF)
 
 // dir-head index (0..NETHACK_DIR_HEADS-1) for verbs that take a direction
 static inline int nethack_dir_head(int verb) {
@@ -258,21 +295,26 @@ static const Verb NETHACK_VERBS[NETHACK_NUM_ACTIONS] = {
     {1, 1u<<7, WORN_ANY} /* EAT */,
     {2, 1u<<8, WORN_ANY} /* QUAFF */,
     {-1} /* PRAY */,
-    {3, 1u<<2, WORN_ANY} /* THROW */,
+    {3, 0x3EFFFu, WORN_ANY} /* THROW: anything but gold */,
     {4, 1u<<11, WORN_ANY} /* ZAP */,
     {-1} /* SEARCH20 */,
     {-1} /* PICKUP */,
     {5, 1u<<3, WORN_ONLY} /* TAKEOFF */,
     {6, (1u<<4)|(1u<<5), UNWORN_ONLY} /* PUTON */,
     {7, (1u<<4)|(1u<<5), WORN_ONLY} /* REMOVE */,
-    {8, 1u<<2, WORN_ANY} /* WIELD */,
-    {9, 1u<<6, WORN_ANY} /* APPLY */,
+    {8, 0x3EFFFu, WORN_ANY} /* WIELD: anything but gold */,
+    {9, (1u<<2)|(1u<<6)|(1u<<7)|(1u<<8)|(1u<<11), WORN_ANY} /* APPLY: tools, wands, some weapons, food and potions */,
     {10, (1u<<9)|(1u<<10), WORN_ANY} /* READ */,
     {11, 0x3EFFFu, UNWORN_ONLY} /* DROP */,
     {-1} /* ALTAR_ID */,
     {-1} /* TIP */,
     {-1} /* ENGRAVE_ID */,
     {-1} /* CAST */
+    , {4, 1u<<11, WORN_ANY} /* ZAPDOWN: the zap head */
+    , {-1} /* APPLYDOWN: the first digging tool carried */
+    , {4, 1u<<11, WORN_ANY} /* ZAPSELF: the zap head */
+    , {-1} /* CASTSELF: the spell head */
+    , {-1} /* PAD */
 };
 
 // wandb key per verb success counter (NULL = not logged)
@@ -303,6 +345,11 @@ static const char* NETHACK_VERB_STAT[NETHACK_NUM_ACTIONS] = {
     "tips" /* TIP */,
     "engrave_ids" /* ENGRAVE_ID */,
     "casts" /* CAST */
+    , "zapdowns" /* ZAPDOWN */
+    , "applydowns" /* APPLYDOWN */
+    , "zapselfs" /* ZAPSELF */
+    , "castselfs" /* CASTSELF */
+    , NULL /* PAD */
 };
 
 // telemetry
@@ -322,11 +369,13 @@ typedef struct Log {
     float mines_depth; // unique Gnomish Mines floors visited (0 = never entered)
     float sokoban_depth; // unique Sokoban floors visited (4 = reached the top)
     float enhances; // #enhance presses (skill advancement claims)
+    float wishes; // wish prompts answered from the fixed list
     float floor_eats; // eats that accepted a floor "eat it?" offer
     float reads_scroll;
     float reads_book;
     float discoveries; // object types discovered this episode (oc_name_known delta)
     float sells; // shop sale offers accepted (deliberate drop in a shop)
+    float ach_lev; // NH_ACH_LEV: episodes that first held an identified ring of levitation
     float buys; // shop pickups paid for
     float role_ix; // multi-role: sampled engine role index (mixing signature)
     float burdened_frac; // steps with encumbrance > Unencumbered
@@ -343,6 +392,9 @@ typedef struct Log {
     float death_mon_level; // killer's monster level (vs max_xp_level = the mismatch)
     float death_ac; // AC on the last obs before death
     float truncated; // hit NETHACK_MAX_EPISODE_STEPS
+    float ascended; // how_done ASCENDED (15)
+    float astral_altar; // stood on an altar of the Astral Plane
+    float offers; // #offer of the Amulet (the altar verb on the planes)
     float n;
 } Log;
 
@@ -370,11 +422,16 @@ typedef struct Stats {
     unsigned long long floors_bits[16]; // dnum 0..15, bit dlevel-1
     long verb_uses[NETHACK_NUM_ACTIONS];
     long enhances;
+    long wishes;
     long floor_eats;
     long reads_scroll;
     long reads_book;
     long sells;
+    long ach_lev; // NH_ACH_LEV payments (0/1 per episode)
     long buys;
+    int on_astral_altar;
+    int offers;
+    int free_actions; // agent actions that spent no move (refused or cancelled)
     uint64_t visited[NETHACK_MAX_DEPTH][(NH_GRID + 63) / 64];
 } Stats;
 

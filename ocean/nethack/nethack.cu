@@ -20,10 +20,12 @@
 // ---- observation layout (written by ocean/nethack/netlib.h) and model widths ----
 
 static constexpr int NH_MAPW = 79, NH_MAPH = 21, NH_MGRID = NH_MAPW * NH_MAPH;
-static constexpr int NH_GLYPH_VOCAB = 5977;             // MAX_GLYPH + 1 (NetHack 3.6.6)
-static constexpr int NH_PAD_GLYPH = NH_GLYPH_VOCAB - 1;  // NO_GLYPH: empty slots, off-map cells
+// MAX_GLYPH + 1 (NetHack 3.6.6) + the env's unidentified-appearance tokens (5977..6165), engrave-test tags (6166..6168)
+// and the named-type tag (6169)
+static constexpr int NH_APP_BASE = NETHACK_APP_BASE, NH_GLYPH_VOCAB = NETHACK_APP_BASE + NETHACK_APP_N + 4;
+static constexpr int NH_PAD_GLYPH = 5976; // NO_GLYPH: empty slots, off-map cells
 static constexpr int NH_BODY_OFF = 1144, NH_OBJ_LO = 1906;
-static constexpr int NH_ACTIONS = 26, NH_OCLASSES = 18, NH_SPELL_SLOTS = 8, NH_INV = 55;
+static constexpr int NH_ACTIONS = NETHACK_NUM_ACTIONS, NH_OCLASSES = 18, NH_SPELL_SLOTS = 8, NH_INV = 55;
 static constexpr int NH_BL_RAW = 27, NH_ST_RAW = 8, NH_MSG_LEN = 128, NH_V3K = NETHACK_V3_K;
 static constexpr int NH_BL_HP = 10, NH_BL_ENE = 14, NH_BL_HUNGER = 21, NH_BL_DNUM = 23, NH_BL_CONDITION = 25;
 static constexpr int NH_EXTRA_SHOP = 2 + NH_OCLASSES;                                   // extra ints: shop pair
@@ -41,10 +43,11 @@ static constexpr int NH_LOCC_DIM = 8, NH_LOCC_CLASSES = 9;        // wall floor 
 static constexpr int NH_LOC_IN = NH_CGRID * NH_LOCC_DIM, NH_LOC_H1 = 256, NH_LOC_HID = 256;
 static constexpr int NH_TERRF = 12 * 4 + 8 * 4 * 17, NH_TERR_H1 = 256, NH_GLB_HID = 128; // landmarks, sector/band counts
 static constexpr int NH_F_HUNGER = 25, NH_F_COND = NH_F_HUNGER + 7, NH_F_PREV = NH_F_COND + 13; // blstats features
-static constexpr int NH_F_INV = NH_F_PREV + NH_ACTIONS, NH_F_FRAC = NH_F_INV + NH_OCLASSES, NH_F_DNUM = NH_F_FRAC + 2;
+static constexpr int NH_F_INV = NH_F_PREV + ((NH_ACTIONS + 1) & ~1), // prev-action one-hot padded to even
+                      NH_F_FRAC = NH_F_INV + NH_OCLASSES, NH_F_DNUM = NH_F_FRAC + 2;
 static constexpr int NH_F_ENGR = NH_F_DNUM + 8, NH_F_SHOP = NH_F_ENGR + 2, NH_F_SPELL = NH_F_SHOP + 2;
 static constexpr int NH_F_WEIGHT = NH_F_SPELL + 1, NH_F_ROLE = NH_F_WEIGHT + 2, NH_F_INTRINS = NH_F_ROLE + 20;
-static constexpr int NH_BL_FEAT = NH_F_INTRINS + 8, NH_BL_HID = 64;
+static constexpr int NH_BL_FEAT = NH_F_INTRINS + 32, NH_BL_HID = 64; // 32 known-property bits
 static constexpr int NH_INV_HID = 16, NH_INV_FLAT = NH_INV * NH_INV_HID; // slot rep width = the decoder's key width
 static constexpr int NH_SFEAT = 24, NH_MV = 64, NH_LAB_IN = 48;         // slot state features, MLP width, token rep inputs
 static constexpr int NH_MSG_VOCAB = 1024, NH_MSG_LOG2V = 10, NH_MSG_HID = 256;
@@ -60,13 +63,13 @@ static constexpr int NH_MINV_OFF = NH_IDE_CONCAT_OFF + NH_IDE_DIM;
 static constexpr int NH_MLM_OFF = NH_MINV_OFF + 2 * NH_MV + 256;
 static constexpr int NH_MLI_OFF = NH_MLM_OFF + 2 * NH_MV + NH_INV_HID;
 static constexpr int NH_CONCAT = NH_MLI_OFF + 2 * NH_MV + 2 * NH_INV_HID;
-static_assert(NH_MSG_CONCAT_OFF == 582 && NH_MINV_OFF == 1010 && NH_MLI_OFF == 1538 && NH_CONCAT == 1698, "concat layout");
+static_assert(NH_MSG_CONCAT_OFF == 612 && NH_MINV_OFF == 1040 && NH_MLI_OFF == 1568 && NH_CONCAT == 1728, "concat layout");
 
 // ---- lookup tables ----
 
 // E_eff = E + K[kind(g)] + S[sub(g)]: kind and sub (one row per monster species across its forms) from display.h
 #define NH_GM_QUAL static __device__ const
-#include "glyph_map.h"
+#include "glyph_map_tried.h"
 #undef NH_GM_QUAL
 static_assert(NH_GM_VOCAB == NH_GLYPH_VOCAB, "glyph map vocab");
 static constexpr int NH_NKIND = NH_GM_NKIND, NH_NSUB = NH_GM_NSUB;
@@ -96,6 +99,16 @@ static __device__ const signed char nh_obj_armcat_dev[NH_NUM_OBJECTS] = {
   -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
   -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
 };
+// the otyp a glyph stands for: an object glyph's own, an unidentified-appearance token the otyp of its appearance slot
+// (shuffles stay inside a class or armour group), else -1
+__host__ __device__ __forceinline__ int nh_model_otyp(int g) {
+    if (g >= NH_GLYPH_OBJ_OFF && g < NH_GLYPH_OBJ_OFF + NH_NUM_OBJECTS) return g - NH_GLYPH_OBJ_OFF;
+    const int lo[10] = {78, 125, 136, 143, 150, 178, 272, 298, 340, 383}, cnt[10] = {4, 4, 4, 7, 28, 9, 25, 41, 40, 27};
+    int a = g - NH_APP_BASE;
+    for (int k = 0; k < 10 && a >= 0; a -= cnt[k++])
+        if (a < cnt[k]) return lo[k] + a;
+    return -1;
+}
 
 // Per-blstat normalization: log1p fields get log1p(max(v,0))*scale, the rest
 // v*scale. Hunger (21) and condition (25) are expanded, not scaled.
@@ -496,13 +509,13 @@ static void nethack_encoder_reg_params(void* w, Allocator* alloc) {
 namespace nhe {
 constexpr int RUN = 16;                    // longest run
 constexpr int CHUNKS = 512;                // row chunks of the bias-grad column sums
-constexpr int NMON = 384, NITEM = 840;     // token table rows
+constexpr int NMON = 384, NITEM = 1024;    // token table rows (items: objects 1..453, bodies 454..834, appearances 835..1023)
 constexpr int T_INV = 0, T_TRUE = NH_GLYPH_VOCAB, T_MON = 2 * NH_GLYPH_VOCAB, T_ITEM = T_MON + NMON, T_ROWS = T_ITEM + NITEM;
 constexpr int SPELL_OFF = NH_BL_OFF + 4 * (NH_BL_RAW + NH_EXTRA_SHOP + 3); // 8 x (id, level, fail, retention) int32
-constexpr int LOC = 0, GLB = LOC + NH_LOC_HID, BLO = GLB + NH_GLB_HID, BLF = BLO + NH_BL_HID; // concat [0, 582)
+constexpr int LOC = 0, GLB = LOC + NH_LOC_HID, BLO = GLB + NH_GLB_HID, BLF = BLO + NH_BL_HID; // concat [0, 612)
 constexpr int PASS = NH_MINV_OFF + 2 * NH_MV;      // inventory pass-through panel
 }
-static_assert(nhe::BLF == 448 && nhe::BLF + NH_BL_FEAT == NH_MSG_CONCAT_OFF && nhe::PASS == 1138, "concat layout");
+static_assert(nhe::BLF == 448 && nhe::BLF + NH_BL_FEAT == NH_MSG_CONCAT_OFF && nhe::PASS == 1168, "concat layout");
 static_assert(offsetof(NethackEncoderWeights, obs_size) == 46 * sizeof(Prec), "46 parameters");
 
 // the decoder reads inv_out (its keys: the inventory slot reps) and spk_keys, the trunk reads out
@@ -538,7 +551,7 @@ __device__ __forceinline__ float nh_r(float v) { return to_float(from_float(v));
 __device__ __forceinline__ float nh_fx(long v) { return __ll2float_rn(v) * (1.0f / 16777216.0f); }
 __device__ __forceinline__ void nh_fx_add(long* p, float v) { if (v != 0.0f) atomicAdd((unsigned long long*)p, (unsigned long long)__float2ll_rn(v * 16777216.0f)); }
 __device__ __forceinline__ int nh_tok_glyph(int row, bool mon) {
-    return row <= 0 ? -1 : mon ? row - 1 : row < 454 ? NH_OBJ_LO + row - 1 : NH_BODY_OFF + row - 454;
+    return row <= 0 ? -1 : mon ? row - 1 : row < 454 ? NH_OBJ_LO + row - 1 : row < 835 ? NH_BODY_OFF + row - 454 : NH_APP_BASE + row - 835;
 }
 // block-wide sum, fixed order (blockDim 256)
 __device__ __forceinline__ float nh_block_sum(float v) {
@@ -607,7 +620,7 @@ __device__ __forceinline__ int nh_crop_class(const unsigned char* ob, int hx, in
     if (p == NH_CGRID / 2) return 7;
     int r = hy - NH_CHALF + p / NH_CROP, c = hx - NH_CHALF + p % NH_CROP;
     if (r < 0 || r >= NH_MAPH || c < 0 || c >= NH_MAPW) return lut[NH_PAD_GLYPH];
-    return lut[min(nh_u16(ob + 2 * (r * NH_MAPW + c)), NH_PAD_GLYPH)];
+    return lut[min(nh_u16(ob + 2 * (r * NH_MAPW + c)), NH_GLYPH_VOCAB - 1)];
 }
 // blstats feature j, clamped to [-1, 1]
 __device__ float nh_bl_feat(const unsigned char* bl, const unsigned char* ex, int j) {
@@ -631,7 +644,7 @@ __device__ float nh_bl_feat(const unsigned char* bl, const unsigned char* ex, in
         float d = (float)v * 0.01f - 1.0f;
         f = j == NH_F_WEIGHT ? d / (1.0f + fabsf(d)) : (float)v * 0.001f;
     } else if (j < NH_F_INTRINS) f = 0.0f; // identity goes through the identity tables
-    else f = (float)((nh_i32(ex + 4 * NH_EX_INTRINS) >> (j - NH_F_INTRINS)) & 1);
+    else f = (float)(((unsigned)nh_i32(ex + 4 * NH_EX_INTRINS) >> (j - NH_F_INTRINS)) & 1u);
     return fminf(fmaxf(f, -1.0f), 1.0f);
 }
 // trigram ids of the message, -1 from the first missing trigram on; returns the trigram count
@@ -669,7 +682,7 @@ __global__ void __launch_bounds__(256) nh_rows_kernel(const unsigned char* obs, 
     if (t < 12) lmkey[t] = 0xFFFFFFFFu;
     __syncthreads();
     for (int cell = t; cell < NH_MGRID; cell += blockDim.x) {
-        int tc = cell == hy * NH_MAPW + hx ? 13 : terrc_lut[min(nh_u16(ob + 2 * cell), NH_PAD_GLYPH)];
+        int tc = cell == hy * NH_MAPW + hx ? 13 : terrc_lut[min(nh_u16(ob + 2 * cell), NH_GLYPH_VOCAB - 1)];
         if (tc == 255) continue;
         int dy = cell / NH_MAPW - hy, dx = cell % NH_MAPW - hx;
         if (tc < 12) atomicMin(&lmkey[tc], ((unsigned)max(abs(dx), abs(dy)) << 11) | (unsigned)cell);
@@ -885,7 +898,7 @@ __device__ __forceinline__ void nh_pool_pair(const NhPool& p, float* sum, float*
 // inventory slot s: state features (bf16-rounded), glyph and true glyph
 __device__ void nh_inv_slot(const unsigned char* ob, int s, float f[NH_SFEAT], int* g, int* gt) {
     int raw = nh_u16(ob + NH_INV_OFF + 2 * s), st[NH_ST_RAW];
-    *g = min(raw, NH_PAD_GLYPH); *gt = min(nh_u16(ob + NH_INVTRUE_OFF + 2 * s), NH_PAD_GLYPH);
+    *g = min(raw, NH_GLYPH_VOCAB - 1); *gt = min(nh_u16(ob + NH_INVTRUE_OFF + 2 * s), NH_GLYPH_VOCAB - 1);
     for (int j = 0; j < NH_ST_RAW; j++) st[j] = (signed char)ob[NH_INVST_OFF + NH_ST_RAW * s + j];
     for (int k = 0; k < 4; k++) f[k] = st[0] == k;                // BUC
     bool known = st[1] != -128;
@@ -896,7 +909,7 @@ __device__ void nh_inv_slot(const unsigned char* ob, int s, float f[NH_SFEAT], i
     f[8] = (float)st[4] * (1.0f / 3.0f);
     for (int k = 0; k < 7; k++) f[9 + k] = (st[5] >> k) & 1;      // worn, wielded, swap, quivered, poisoned, greased, fixed
     f[16] = (float)st[6];                                          // type known
-    int ot = raw - NH_GLYPH_OBJ_OFF, cat = ot >= 0 && ot < NH_NUM_OBJECTS ? nh_obj_armcat_dev[ot] : -1;
+    int ot = nh_model_otyp(*g), cat = ot >= 0 ? nh_obj_armcat_dev[ot] : -1;
     for (int k = 0; k < 7; k++) f[17 + k] = cat == k;              // armor category
     for (int j = 0; j < NH_SFEAT; j++) f[j] = nh_r(f[j]);
 }
@@ -921,8 +934,8 @@ __device__ NhInvMeta nh_inv_meta(const unsigned char* ob) {
     for (int h = 0; h < 2; h++) {
         int s = threadIdx.x % 32 + 32 * h;
         if (s >= NH_INV) continue;
-        int raw = nh_u16(ob + NH_INV_OFF + 2 * s), fl = ob[NH_INVST_OFF + NH_ST_RAW * s + 5], ot = raw - NH_GLYPH_OBJ_OFF;
-        bool v = min(raw, NH_PAD_GLYPH) != NH_PAD_GLYPH, worn = v && (fl & 1);
+        int raw = min(nh_u16(ob + NH_INV_OFF + 2 * s), NH_GLYPH_VOCAB - 1), fl = ob[NH_INVST_OFF + NH_ST_RAW * s + 5], ot = nh_model_otyp(raw);
+        bool v = raw != NH_PAD_GLYPH, worn = v && (fl & 1);
         bit[h][0] = v; bit[h][1] = worn; bit[h][2] = v && (fl & 2); bit[h][3] = v && (fl & 8);
         bit[h][4] = worn && ot >= 178 && ot <= 188; bit[h][5] = worn && ot >= 150 && ot <= 177; bit[h][6] = worn && ot >= 207 && ot <= 209;
     }
@@ -998,7 +1011,7 @@ __device__ void nh_tok_x(const float* T, const NethackEncoderWeights& w, int s, 
 __device__ bool nh_spell_slot(const unsigned char* ob, int k, int* g, float sc[4]) {
     const unsigned char* q = ob + nhe::SPELL_OFF + 16 * k;
     int id = nh_u16(q), lev = nh_u16(q + 4), fail = nh_u16(q + 8), know = q[12] | (q[13] << 8) | (q[14] << 16);
-    *g = id > 0 ? min(id + NH_GLYPH_OBJ_OFF, NH_PAD_GLYPH) : -1;
+    *g = id > 0 ? min(id + NH_GLYPH_OBJ_OFF, NH_GLYPH_VOCAB - 1) : -1;
     sc[0] = id > 0; sc[1] = fminf((float)lev * 0.142857f, 1.0f); sc[2] = fminf((float)fail * 0.01f, 1.0f); sc[3] = fminf((float)know * 0.00005f, 1.0f);
     return id > 0;
 }
@@ -1288,7 +1301,7 @@ __device__ bool nh_tile_bwd(const NhArgs& a, int s, int t, int b, int e, const N
         bool live = false;
         for (int hh = 0; hh < 2; hh++) {
             int k0 = 16 * t + r + 8 * hh;
-            live |= k0 < NH_INV && nh_u16(ob + NH_INV_OFF + 2 * k0) < NH_PAD_GLYPH;
+            live |= k0 < NH_INV && min(nh_u16(ob + NH_INV_OFF + 2 * k0), NH_GLYPH_VOCAB - 1) != NH_PAD_GLYPH;
             for (int q = 0; q < 4; q++) live |= kg[hh][q] != 0.0f;
         }
         if (!__any_sync(0xffffffffu, live)) return false;
@@ -1568,7 +1581,8 @@ __global__ void nh_embed_grad_kernel(precision_t* dE_out, NethackEncoderWeights 
     int g = i / NH_EMBED_DIM, d = i % NH_EMBED_DIM;
     int mon = g < 381 ? nhe::T_MON + g + 1 : -1;
     int item = g >= NH_OBJ_LO && g < NH_OBJ_LO + 453 ? nhe::T_ITEM + g - NH_OBJ_LO + 1
-             : g >= NH_BODY_OFF && g < NH_BODY_OFF + 381 ? nhe::T_ITEM + 454 + g - NH_BODY_OFF : -1;
+             : g >= NH_BODY_OFF && g < NH_BODY_OFF + 381 ? nhe::T_ITEM + 454 + g - NH_BODY_OFF
+             : g >= NH_APP_BASE && g < NH_APP_BASE + NETHACK_APP_N ? nhe::T_ITEM + 835 + g - NH_APP_BASE : -1;
     float v = nh_fx(dE[i]);
     for (int k = 0; k < 16; k++) {
         v += nh_fx(dT[(nhe::T_INV + g) * 16 + k]) * to_float(w.inv1_w.data[k * NH_EMBED_DIM + d]);
@@ -1885,13 +1899,13 @@ static void create_nethack_encoder(Encoder* enc) {
 
 #include <mma.h>
 // ---- decoder: verb, direction and value logits, and pointer heads over the inventory and spell keys ----
-// Output row (NH_DEC_OD + 1): [26 verbs | 12 heads x 55 slots | 6 x 8 directions | 8 spells | value]. Verbs, directions
+// Output row (NH_DEC_OD + 1): [31 verbs | 13 heads x 55 slots | 6 x 8 directions | 8 spells | value]. Verbs, directions
 // and the value are one linear (lin_w). Head h scores inventory slot i by exp(ltau_h) (q_h / |q_h|) . k_i with
 // q = W_q x and k_i = W_k s_i (s_i the slot's rep: the encoder's keys); the CAST head scores spell s by q_cast . key_s / 4.
 // lin_w and q_w are adjacent parameters, so [lin | q] rows come from one GEMM. One warp per sample does the rest.
 
 static constexpr int NH_DIRS = 8, NH_DIRHEADS = 6; // move|run|kick|throw|zap|apply
-static constexpr int NH_HEADS = 12;                 // wear|eat|quaff|throw|zap|takeoff|puton|remove|wield|apply|read|drop
+static constexpr int NH_HEADS = NETHACK_SLOT_HEADS; // wear|eat|quaff|throw|zap|takeoff|puton|remove|wield|apply|read|drop|target
 static constexpr int NH_SLOT_OD = NH_HEADS * NH_INV;
 static constexpr int NH_SPELL_BASE = NH_ACTIONS + NH_SLOT_OD + NH_DIRHEADS * NH_DIRS;
 static constexpr int NH_DEC_OD = NH_SPELL_BASE + NH_SPELL_SLOTS, NH_OD1 = NH_DEC_OD + 1; // logits | value
@@ -1975,16 +1989,15 @@ __global__ void __launch_bounds__(128) nh_dec_fwd_kernel(precision_t* __restrict
         wmma::fragment<wmma::matrix_a, 16, 16, 16, __nv_bfloat16, wmma::row_major> a; wmma::load_matrix_sync(a, m.K + r * 256, 16);
         wmma::fragment<wmma::accumulator, 16, 16, 16, float> c; wmma::fill_fragment(c, 0.0f); wmma::mma_sync(c, a, qb, c);
         wmma::store_matrix_sync(m.sc, c, 16, wmma::mem_row_major); __syncwarp();
-        for (int e = lane; e < 16 * NH_HEADS; e += 32) {
-            int i = r * 16 + e / NH_HEADS, h = e % NH_HEADS;
+        for (int e0 = 0; e0 < 16 * NH_HEADS; e0 += 32) { // whole-warp trips: the shuffles need every lane (16 x 13 is not a multiple of 32)
+            int e = e0 + lane, ok = e < 16 * NH_HEADS, i = r * 16 + e / NH_HEADS, h = ok ? e % NH_HEADS : 0;
             float th = __shfl_sync(0xffffffffu, tvh, h), nh = __shfl_sync(0xffffffffu, nv, h);
-            if (i < NH_INV) L[NH_ACTIONS + h * NH_INV + i] = from_float(th * m.sc[(e / NH_HEADS) * 16 + h] / nh);
+            if (ok && i < NH_INV) L[NH_ACTIONS + h * NH_INV + i] = from_float(th * m.sc[(e / NH_HEADS) * 16 + h] / nh);
         }
         __syncwarp();
     }
-    if (slots) {
-        const unsigned* src = (const unsigned*)(L + NH_ACTIONS); unsigned* dst = (unsigned*)(slots + (int64_t)b * NH_SLOT_OD);
-        for (int e = lane; e < NH_SLOT_OD / 2; e += 32) dst[e] = src[e];
+    if (slots) { // element copies: NH_ACTIONS and NH_SLOT_OD are odd, so neither side is 4-byte aligned
+        for (int e = lane; e < NH_SLOT_OD; e += 32) slots[(int64_t)b * NH_SLOT_OD + e] = L[NH_ACTIONS + e];
         return;
     }
     const precision_t* lin = lq + (int64_t)b * NH_LQ;
