@@ -1248,7 +1248,24 @@ static void sched_forward_body(PuffeRL* p, int s, cudaStream_t stream) {
     sched_scatter_rng<<<grid_size(R), BLOCK_SIZE, 0, stream>>>(p->sched_rng, p->rng_states[s], vec->d_idx[s], R);
     sched_record_scatter<<<infer_grid(grid_size(R * max(Op, max(Mp, Ap)))), BLOCK_SIZE, 0, stream>>>(dst, src, vec->d_idx[s], vec->d_tt[s], R, p->hypers.total_agents, Op, Mp, Ap, p->hypers.horizon, puf_roll_amaj());
 }
-static void sched_env_step(void* ctx, int a) { PuffeRL* p = (PuffeRL*)ctx; VecEnv* vec = p->vec; vec->rewards[a] = 0; vec->terminals[a] = 0; puf_step(&vec->envs[a]); }
+/* records (NH_SRC_SLOTS): an agent's first step since its last record snapshots its row and mask on the stepping thread, and the
+   record carries the 32-byte blocks that differ. One snapshot per thread: an agent stepped elsewhere or interleaved is sent whole */
+typedef struct { unsigned packs; unsigned char full; } __attribute__((aligned(64))) RecAgent; /* one cache line per agent */
+static RecAgent* g_rec_ag;
+static __thread struct { int row, valid; unsigned char* snap; } g_rec; /* snap: the row, then the mask */
+static void rec_begin(VecEnv* vec, int a) {
+    RecAgent* ag = &g_rec_ag[a];
+    if (ag->packs++ == 0) {
+        if (g_rec.valid && g_rec.row != a && g_rec_ag[g_rec.row].packs) g_rec_ag[g_rec.row].full = 1;
+        if (!g_rec.snap) g_rec.snap = (unsigned char*)malloc((size_t)OBS_SIZE * sizeof(obs_t) + vec->mask_size);
+        g_rec.row = a; g_rec.valid = 1;
+        memcpy(g_rec.snap, vec->observations + (size_t)a * OBS_SIZE, (size_t)OBS_SIZE * sizeof(obs_t));
+        memcpy(g_rec.snap + (size_t)OBS_SIZE * sizeof(obs_t), vec->action_mask + (size_t)a * vec->mask_size, vec->mask_size);
+    } else if (!(g_rec.valid && g_rec.row == a)) ag->full = 1;
+}
+static void sched_env_step(void* ctx, int a) { PuffeRL* p = (PuffeRL*)ctx; VecEnv* vec = p->vec; vec->rewards[a] = 0; vec->terminals[a] = 0;
+    if (g_rec_ag) rec_begin(vec, a);
+    puf_step(&vec->envs[a]); }
 // Recorded-action replay (PUF_ACTION_REPLAY): agent a at its own step t takes frame (segments_done*horizon + t) of stream a / (agents/4), slot a % 128.
 static void sched_before_step(void* ctx, int a, int t) {
     PuffeRL* p = (PuffeRL*)ctx; VecEnv* vec = p->vec; if (!vec->replay[0]) return;
@@ -1615,8 +1632,7 @@ static void sched_stage_row(void* ctx, int a, int pos) { /* worker, right after 
 }
 #ifdef PUFFER_NETHACK
 static __thread unsigned char* dl_tls_rec = NULL;
-/* NH_SRC_DELTA: the record from what the step already knows (engine-flagged map rows + the tail/mask blocks that differ from the
-   snapshot taken before the step rewrote them); no per-agent shadow, no full-row copy */
+/* NH_SRC_DELTA: the record holds the row and mask blocks that differ from the snapshot taken before the agent's step (rec_begin) */
 static inline bool nh_ne(const unsigned char* a, const unsigned char* b, int n) { /* n <= 32: whole words, the tail as one overlapping word */
     if (n < 8) return memcmp(a, b, n) != 0;
     unsigned long long d = 0, x, y;
@@ -1628,17 +1644,15 @@ static int sched_src_delta(PuffeRL* p, int a) {
     VecEnv* vec = p->vec; int mask = (int)vec->mask_size, ob = vec->dl_obsp / 32, nblk = vec->dl_nblk, mf = mask / 32, mt = mask % 32;
     const int of = (int)OBS_SIZE / 32, ot = (int)OBS_SIZE % 32;
     const unsigned char* row = (const unsigned char*)(vec->observations + (size_t)a * OBS_SIZE); const unsigned char* mrow = vec->action_mask + (size_t)a * mask;
-    unsigned long long bits[4] = {0, 0, 0, 0}; NhOdAgent* ag = &g_od_ag[a];
-    bool mine = g_od.valid && g_od.row == a;
+    unsigned long long bits[4] = {0, 0, 0, 0}; RecAgent* ag = &g_rec_ag[a];
+    bool mine = g_rec.valid && g_rec.row == a;
     if (ag->full || (ag->packs && !mine)) { for (int b = 0; b < nblk; b++) bits[b >> 6] |= 1ull << (b & 63); }
     else if (ag->packs) {
-        for (unsigned r = g_od.rows & ((1u << NH_ROWS) - 1); r; r &= r - 1) { int y = __builtin_ctz(r), lo = y * NH_COLS * 2, hi = lo + NH_COLS * 2 - 1;
-            for (int b = lo / 32; b <= hi / 32; b++) bits[b >> 6] |= 1ull << (b & 63); }
-        const unsigned char* sn = g_od.snap - NH_OD_LO;
-        for (int b = NH_OD_LO / 32; b < of; b++) if (nh_ne(row + 32 * b, sn + 32 * b, 32)) bits[b >> 6] |= 1ull << (b & 63);
+        const unsigned char *sn = g_rec.snap, *msn = g_rec.snap + (size_t)OBS_SIZE * sizeof(obs_t);
+        for (int b = 0; b < of; b++) if (nh_ne(row + 32 * b, sn + 32 * b, 32)) bits[b >> 6] |= 1ull << (b & 63);
         if (ot && nh_ne(row + 32 * of, sn + 32 * of, ot)) bits[of >> 6] |= 1ull << (of & 63);
-        for (int b = 0; b < mf; b++) if (nh_ne(mrow + 32 * b, g_od.msnap + 32 * b, 32)) bits[(ob + b) >> 6] |= 1ull << ((ob + b) & 63);
-        if (mt && nh_ne(mrow + 32 * mf, g_od.msnap + 32 * mf, mt)) bits[(ob + mf) >> 6] |= 1ull << ((ob + mf) & 63);
+        for (int b = 0; b < mf; b++) if (nh_ne(mrow + 32 * b, msn + 32 * b, 32)) bits[(ob + b) >> 6] |= 1ull << ((ob + b) & 63);
+        if (mt && nh_ne(mrow + 32 * mf, msn + 32 * mf, mt)) bits[(ob + mf) >> 6] |= 1ull << ((ob + mf) & 63);
     }
     unsigned char* e = dl_tls_rec + 24; int k = 0;
     for (int w = 0; w < 4; w++) for (unsigned long long m = bits[w]; m; m &= m - 1) { int b = w * 64 + __builtin_ctzll(m), len; const unsigned char* src;
@@ -1646,7 +1660,7 @@ static int sched_src_delta(PuffeRL* p, int a) {
         *(unsigned int*)e = (unsigned int)b;
         if (len == 32) memcpy(e + 4, src, 32); else { memset(e + 4, 0, 32); memcpy(e + 4, src, len); }
         e += 36; k++; }
-    ag->packs = 0; ag->full = 0; if (mine) g_od.valid = 0;
+    ag->packs = 0; ag->full = 0; if (mine) g_rec.valid = 0;
     ((int*)dl_tls_rec)[0] = a; ((int*)dl_tls_rec)[1] = k;
     ((int*)dl_tls_rec)[2] = (vec->sched->roll ? vec->sched->agent[a].slot : vec->sched_write_slot) * p->hypers.horizon + vec->sched->agent[a].t;
     ((float*)dl_tls_rec)[3] = vec->rewards[a]; ((float*)dl_tls_rec)[4] = vec->terminals[a]; ((int*)dl_tls_rec)[5] = 0;
@@ -2150,8 +2164,7 @@ static void sched_setup(PuffeRL* p) {
         g_ov_chunk = ((long)vec->dl_maxrec + 63) / 64 * 64; assert((long)rc_ * g_ov_chunk < (1L << 31));
         assert(cudaHostAlloc((void**)&g_ov_h, (size_t)g_ov_chunk * rc_, cudaHostAllocPortable) == cudaSuccess && cudaMalloc((void**)&g_ov_d, (size_t)g_ov_chunk * rc_) == cudaSuccess);
         g_ov_len = (int*)calloc(rc_, sizeof(int));
-        g_od_mask = mask; g_od_ag = (NhOdAgent*)aligned_alloc(64, (size_t)A_ * sizeof(NhOdAgent)); for (int i = 0; i < A_; i++) { g_od_ag[i].packs = 0; g_od_ag[i].full = 1; }
-        g_od_base = (unsigned char*)vec->observations;
+        g_rec_ag = (RecAgent*)aligned_alloc(64, (size_t)A_ * sizeof(RecAgent)); for (int i = 0; i < A_; i++) { g_rec_ag[i].packs = 0; g_rec_ag[i].full = 1; }
         vec->dl_verify = getenv("PUF_SCHED_DELTA_VERIFY") ? atoi(getenv("PUF_SCHED_DELTA_VERIFY")) : 0;
         assert(cudaMalloc((void**)&vec->dl_dbad, sizeof(unsigned long long)) == cudaSuccess); cudaMemset(vec->dl_dbad, 0, sizeof(unsigned long long));
         if (vec->dl_verify) { int S_ = vec->sched_slots, R_ = vec->agents_per_buf; vec->dl_vobs = (obs_t**)calloc(S_, sizeof(void*)); vec->dl_vmask = (unsigned char**)calloc(S_, sizeof(void*));

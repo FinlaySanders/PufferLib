@@ -24,7 +24,6 @@ extern "C" {
 extern nle_ctx_t* nle_start(nle_obs*, FILE*, nle_settings*);
 extern nle_ctx_t* nle_step(nle_ctx_t*, nle_obs*);
 extern nle_ctx_t* nle_obs_refresh(nle_ctx_t*, nle_obs*);
-extern unsigned nle_glyph_take_rows(void); // map rows rewritten since the previous call
 extern int nle_path_drain(nle_ctx_t*, short*, int);
 extern long nle_shop_price(nle_ctx_t*);
 extern int nle_terrain_underfoot(nle_ctx_t*);
@@ -74,11 +73,8 @@ struct Env {
     int ev_verbs[NETHACK_NUM_ACTIONS], ev_altd[3], ev_x0, ev_y0, ev_x, ev_y, ev_d0, ev_dn, ev_dl; long ev_t0, ev_epid; // NH_START_EPLOG: per-episode Astral diagnostics
     nle_obs obs;
 
-    // NLE-written buffers. glyphs points into the agent's observation slot
-    // when one is bound (the engine fills the grid in place, no copy) and at
-    // glyphs_local otherwise; obs_bound is the slot it was bound to.
-    short* glyphs;
-    const unsigned char* obs_bound;
+    // NLE-written buffers
+    short* glyphs; // the map: glyphs_local
     long blstats[NLE_BLSTATS_SIZE];
     unsigned char message[NLE_MESSAGE_SIZE];
     int misc[NLE_MISC_SIZE];
@@ -150,7 +146,7 @@ struct Env {
     signed char inv_state[NLE_INVENTORY_SIZE * NLE_INV_STATE_FIELDS]; // item-state backing when no observation slot is bound
     Log log;
     unsigned char chars[NH_GRID]; // render only: bound when a renderer asks
-    short glyphs_local[NH_GRID]; // glyph backing when no observation slot is bound
+    short glyphs_local[NH_GRID]; // the map the engine updates in place
     nle_settings settings;
     char vardir[1024];
 };
@@ -170,34 +166,16 @@ static unsigned char* nethack_tty_cursor_sink;
 static const char* nethack_options_override; // demo-only; NULL = default options
 
 static int nethack_want_chars; // renderers/demo bind the char grid; training leaves it unfilled
-#include "obs_delta.h"
-// glyphs live in the agent's observation slot (the engine writes the grid where
-// the trainer reads it); re-bound when the slot moves, carrying the current grid
-static void nethack_bind_glyphs(Nethack* env) {
-    const unsigned char* base = env->agents[0].observations;
-    short* target = (base && ((((uintptr_t)base + NETHACK_OFF_GLYPHS) & 1) == 0))
-                    ? (short*)(base + NETHACK_OFF_GLYPHS) : env->glyphs_local;
-    if (env->glyphs && env->glyphs != target) memcpy(target, env->glyphs, NH_GRID * sizeof(short));
-    env->glyphs = target;
-    env->obs.glyphs = target;
-    // the item state lives in the row's section too (the engine rewrites the slots it changes in place); the bytes move with it
-    signed char* ist = base ? (signed char*)(base + NETHACK_OFF_INVST) : env->inv_state;
-    if (env->obs.inv_state && env->obs.inv_state != ist) memmove(ist, env->obs.inv_state, sizeof(env->inv_state));
-    env->obs.inv_state = ist;
-    if (env->obs_bound != base) nh_od_moved(env);
-    env->obs_bound = base;
-}
 static void nethack_bind_obs(Nethack* env) {
     nle_obs* o = &env->obs;
-    signed char* ist = o->inv_state; // kept: bind_glyphs carries the bytes only when the section moves
     memset(o, 0, sizeof(*o));
-    o->inv_state = ist;
+    o->glyphs = env->glyphs = env->glyphs_local; // the engine updates the map and the item state in place; they persist across resets
+    o->inv_state = env->inv_state;
     o->colors = nethack_color_sink;
     o->inv_strs = nethack_invstr_sink;
     o->tty_chars = nethack_tty_chars_sink;
     o->tty_colors = nethack_tty_colors_sink;
     o->tty_cursor = nethack_tty_cursor_sink;
-    nethack_bind_glyphs(env);
     o->blstats = env->blstats;
     o->chars = nethack_want_chars ? env->chars : NULL;
     o->message = env->message;
@@ -725,7 +703,6 @@ static void nethack_execute(Nethack* env, int verb, int slot, int dirkey, int* b
 // compute_mask writes through this flat alias of agents[0].action_mask
 static void nethack_sync_buffers(Nethack* env) {
     env->action_mask = env->agents[0].action_mask;
-    if (env->agents[0].observations != env->obs_bound) nethack_bind_glyphs(env);
 }
 
 // stall watchdog: a key-eating modal (getpos-class) can freeze the game turn while swallowing every action; after 96 frozen
@@ -742,8 +719,7 @@ static void nethack_stall_watchdog(Nethack* env) {
 }
 
 void puf_step(Nethack* env) {
-    nethack_sync_buffers(env); // agent pointers are re-dealt between epochs
-    nh_od_begin(env);
+    nethack_sync_buffers(env);
     if (env->pending_reset) {
         // the actions were picked on the frame before this reset: return the new game's first frame instead of playing them
         env->pending_reset = 0;

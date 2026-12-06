@@ -30,8 +30,7 @@ static int nh_take_nearest(int* cells, int n, int hx, int hy) {
 static void nethack_pack_obs(Nethack* env) {
     unsigned char* o = (unsigned char*)env->agents[0].observations;
     nethack_kn_overlay(env);
-    if ((short*)(o + NETHACK_OFF_GLYPHS) != env->glyphs)
-        memcpy(o + NETHACK_OFF_GLYPHS, env->glyphs, NH_GRID * sizeof(short));
+    memcpy(o + NETHACK_OFF_GLYPHS, env->glyphs, NH_GRID * sizeof(short));
     static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "obs ints are little-endian bytes");
     for (int i = 0; i < NLE_BLSTATS_SIZE; i++) { // the blstats as 32-bit ints
         int32_t v = (int32_t)env->blstats[i];
@@ -96,9 +95,9 @@ static void nethack_pack_obs(Nethack* env) {
         }
         nh_put16(inv + 2 * i, g), nh_put16(itrue + 2 * i, t);
     }
+    memcpy(o + NETHACK_OFF_INVST, env->obs.inv_state, sizeof(env->inv_state)); // the item state, with the deduction overlay
     { // remembered floor objects, then the nearest monsters and objects as token lists
         unsigned fl = (unsigned)((env->blstats[NLE_BL_DNUM] << 8) | env->blstats[NLE_BL_DLEVEL]);
-        nh_od_rows(env, fl != env->terr_floor);
         if (fl != env->terr_floor) { memset(env->obj_mem, 0, sizeof(env->obj_mem)); env->terr_floor = fl; } // a new level
         int hx = (int)env->blstats[NLE_BL_X], hy = (int)env->blstats[NLE_BL_Y];
         int hero = hx >= 0 && hx < NH_COLS && hy >= 0 && hy < NH_ROWS ? hy * NH_COLS + hx : -1;
