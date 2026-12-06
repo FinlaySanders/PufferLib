@@ -169,17 +169,7 @@ static unsigned char* nethack_tty_cursor_sink;
 static const char* nethack_options_override; // demo-only; NULL = default options
 
 static int nethack_want_chars; // renderers/demo bind the char grid; training leaves it unfilled
-/* source-built observation deltas (NH_SRC_SLOTS records + NH_SRC_DELTA=2): per agent row, what changed since the stager's last record.
-   Map: the rows the engine flags as rewritten. Tail sections + mask: a snapshot taken at the first pack after the last record, compared
-   by the stager. Rows whose snapshot was lost, rebound rows and untracked rows are sent whole. */
-#define NH_OD_LO (NETHACK_OFF_BLSTATS / 32 * 32) /* the snapshot starts at the 32-B block holding the first tail byte */
-#define NH_OD_TAIL (NETHACK_OBS_SIZE - NH_OD_LO)
-typedef struct { unsigned packs; unsigned char full; } __attribute__((aligned(64))) NhOdAgent; /* one line per agent: borrowed steps share none */
-static unsigned char* g_od_base; static long g_od_mask; static NhOdAgent* g_od_ag;
-static __thread struct { int row, valid; unsigned rows; unsigned char snap[NH_OD_TAIL] __attribute__((aligned(32))), msnap[1024] __attribute__((aligned(32))); } g_od;
-static inline int nh_od_row(const Nethack* env) {
-    return g_od_base ? (int)(((const unsigned char*)env->agents[0].observations - g_od_base) / NETHACK_OBS_SIZE) : -1;
-}
+#include "obs_delta.h"
 // glyphs live in the agent's observation slot (the engine writes the grid where
 // the trainer reads it); re-bound when the slot moves, carrying the current grid
 static void nethack_bind_glyphs(Nethack* env) {
@@ -193,7 +183,7 @@ static void nethack_bind_glyphs(Nethack* env) {
     signed char* ist = base ? (signed char*)(base + NETHACK_OFF_INVST) : env->inv_state;
     if (env->obs.inv_state && env->obs.inv_state != ist) memmove(ist, env->obs.inv_state, sizeof(env->inv_state));
     env->obs.inv_state = ist;
-    if (env->obs_bound != base) { int a = nh_od_row(env); if (a >= 0) g_od_ag[a].full = 1; } /* the row moved: send it whole */
+    if (env->obs_bound != base) nh_od_moved(env);
     env->obs_bound = base;
 }
 static void nethack_bind_obs(Nethack* env) {
@@ -621,18 +611,6 @@ static void nethack_compute_mask(Nethack* env, long price, unsigned price_eng) {
 
 // observations
 
-
-// the first step after a record snapshots the row's tail and mask at step entry, before the engine rewrites the item state in place
-static void nethack_od_begin(Nethack* env) {
-    int od_a = nh_od_row(env);
-    if (od_a < 0) return;
-    if (g_od_ag[od_a].packs++ == 0) {
-        if (g_od.valid && g_od.row != od_a && g_od_ag[g_od.row].packs) g_od_ag[g_od.row].full = 1;
-        g_od.row = od_a; g_od.valid = 1; g_od.rows = 0;
-        memcpy(g_od.snap, (const unsigned char*)env->agents[0].observations + NH_OD_LO, NH_OD_TAIL);
-        memcpy(g_od.msnap, env->agents[0].action_mask, g_od_mask);
-    } else if (!(g_od.valid && g_od.row == od_a)) g_od_ag[od_a].full = 1;
-}
 // after a stall burst the item state is the env's copy: the next step puts it back into the row section (after the snapshot, so
 // the record carries any change) and the engine, seeing a new buffer, rewrites every slot there
 static inline void nethack_inv_state_rebind(Nethack* env) {
@@ -671,19 +649,14 @@ static int nh_take_nearest(int* cells, int n, int hx, int hy) {
 }
 static void nethack_pack_obs(Nethack* env) {
     nethack_kn_overlay(env);
-    int od_a = nh_od_row(env);
     if ((short*)(((obs_t*)env->agents[0].observations) + NETHACK_OFF_GLYPHS) != env->glyphs)
         memcpy(((obs_t*)env->agents[0].observations) + NETHACK_OFF_GLYPHS, env->glyphs, NH_GRID * sizeof(short));
     static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "obs ints are little-endian bytes");
-    { // low halves of the long blstats, four per AVX2 permute
-        unsigned char* bo = ((unsigned char*)env->agents[0].observations) + NETHACK_OFF_BLSTATS;
-        int i = 0;
-        for (; i < NLE_BLSTATS_SIZE; i++) { int32_t v = (int32_t)env->blstats[i]; memcpy(bo + 4 * i, &v, 4); }
+    for (int i = 0; i < NLE_BLSTATS_SIZE; i++) { // the blstats as 32-bit ints
+        int32_t v = (int32_t)env->blstats[i];
+        memcpy(((obs_t*)env->agents[0].observations) + NETHACK_OFF_BLSTATS + 4 * i, &v, 4);
     }
-    // every int is written below; only the class counts and the identity one-hots start from zero
-    int32_t extra[NETHACK_EXTRA_INTS];
-    memset(extra + 2, 0, (NETHACK_NUM_OCLASSES + 1) * sizeof(int32_t)); // the class counts and the shop int (the counts' spill slot)
-    memset(extra + NETHACK_EXTRA_ROLEOH, 0, 20 * sizeof(int32_t));
+    int32_t extra[NETHACK_EXTRA_INTS] = {0};
     // engraving state 0/1/2 (bit 2 = engulfed, mask-only -- keep it out of obs)
     extra[0] = env->internal[6] & 3;
     extra[1] = env->prev_action;
@@ -727,44 +700,25 @@ static void nethack_pack_obs(Nethack* env) {
         ? (int32_t)(gold >= price ? 100 : (gold * 100) / price) : 0;
 
     memcpy(((obs_t*)env->agents[0].observations) + NETHACK_OFF_EXTRA, extra, sizeof extra);
-    // slot glyphs; NH_DISC_SWAP=1: discovered identity REPLACES the appearance
-    // glyph (stable rep once known; the add-channel below goes silent)
-    static int dsw = -1;
-    if (dsw < 0) {
-        const char* e = getenv("NH_DISC_SWAP");
-        dsw = e && e[0] && e[0] != '0';
-    }
-    // slot glyphs and discovered-type glyphs (engine pads with NO_GLYPH == NETHACK_PAD_GLYPH), built in locals so the
-    // loop vectorizes (byte stores into the obs alias every env field)
-    const int swap = dsw;
-    unsigned char ivb[2 * NETHACK_INV_SLOTS], itb[2 * NETHACK_INV_SLOTS];
-    int i0 = 0;
-    for (int i = i0; i < NETHACK_INV_SLOTS; i++) {
-        int has = env->inv_oclasses[i] < NETHACK_NUM_OCLASSES;
-        uint16_t tg = (uint16_t)env->inv_true[i];
-        uint16_t g = has ? (swap && tg != NETHACK_PAD_GLYPH ? tg : (uint16_t)env->inv_glyphs[i]) : (uint16_t)NETHACK_PAD_GLYPH;
-        uint16_t t = has && !swap ? tg : (uint16_t)NETHACK_PAD_GLYPH;
-        ivb[2*i + 0] = (unsigned char)(g & 0xffu); ivb[2*i + 1] = (unsigned char)(g >> 8);
-        itb[2*i + 0] = (unsigned char)(t & 0xffu); itb[2*i + 1] = (unsigned char)(t >> 8);
-    }
-    // a known type is its true glyph; an unknown shuffled type its appearance token; the discovered-type channel carries a
-    // wand's engrave-test tag
+    // slot glyphs: a known type is its true glyph, an unknown shuffled type its appearance token, corpses and statues their
+    // species glyph. The discovered-type channel carries the true glyph, or for an object glyph a wand's engrave-test tag
+    unsigned char* inv = ((obs_t*)env->agents[0].observations) + NETHACK_OFF_INV;
+    unsigned char* itrue = ((obs_t*)env->agents[0].observations) + NETHACK_OFF_INVTRUE;
     for (int i = 0; i < NETHACK_INV_SLOTS; i++) {
-        if (env->inv_oclasses[i] >= NETHACK_NUM_OCLASSES) continue;
-        int gl = env->inv_glyphs[i], tg = env->inv_true[i];
-        if (gl < NETHACK_GLYPH_OBJ_LO || gl >= NETHACK_GLYPH_OBJ_HI) continue; // corpses and statues keep their species glyph
-        int a = nethack_app_index(gl - NETHACK_GLYPH_OBJ_LO);
-        int g = tg != NETHACK_PAD_GLYPH ? tg : a >= 0 ? NETHACK_APP_BASE + a : gl;
-        int tag = env->obs.inv_state[i * NLE_INV_STATE_FIELDS + 7];
-        int t = tag >= 1 && tag <= NETHACK_TAG_N ? NETHACK_APP_BASE + NETHACK_APP_N + tag - 1 : NETHACK_PAD_GLYPH;
-        ivb[2 * i] = (unsigned char)(g & 0xff), ivb[2 * i + 1] = (unsigned char)(g >> 8);
-        itb[2 * i] = (unsigned char)(t & 0xff), itb[2 * i + 1] = (unsigned char)(t >> 8);
+        int g = NETHACK_PAD_GLYPH, t = NETHACK_PAD_GLYPH;
+        if (env->inv_oclasses[i] < NETHACK_NUM_OCLASSES) {
+            g = env->inv_glyphs[i], t = env->inv_true[i];
+            if (g >= NETHACK_GLYPH_OBJ_LO && g < NETHACK_GLYPH_OBJ_HI) {
+                int a = nethack_app_index(g - NETHACK_GLYPH_OBJ_LO), tag = env->obs.inv_state[i * NLE_INV_STATE_FIELDS + 7];
+                g = t != NETHACK_PAD_GLYPH ? t : a >= 0 ? NETHACK_APP_BASE + a : g;
+                t = tag >= 1 && tag <= NETHACK_TAG_N ? NETHACK_APP_BASE + NETHACK_APP_N + tag - 1 : NETHACK_PAD_GLYPH;
+            }
+        }
+        nh_put16(inv + 2 * i, g), nh_put16(itrue + 2 * i, t);
     }
-    memcpy(((obs_t*)env->agents[0].observations) + NETHACK_OFF_INV, ivb, sizeof ivb);
     // item state
     if ((signed char*)(((obs_t*)env->agents[0].observations) + NETHACK_OFF_INVST) != env->obs.inv_state)
         memcpy(((obs_t*)env->agents[0].observations) + NETHACK_OFF_INVST, env->obs.inv_state, sizeof(env->inv_state));
-    memcpy(((obs_t*)env->agents[0].observations) + NETHACK_OFF_INVTRUE, itb, sizeof itb);
     // stall watchdog: a key-eating modal (getpos-class) can freeze the game
     // turn while swallowing every action; at 96 frozen steps fire an ESC burst
     // (ESC is a harmless no-op at the main prompt)
@@ -787,9 +741,8 @@ static void nethack_pack_obs(Nethack* env) {
     }
     { // remembered floor objects, then the nearest monsters and objects as token lists
         unsigned fl = (unsigned)((env->blstats[NLE_BL_DNUM] << 8) | env->blstats[NLE_BL_DLEVEL]);
-        unsigned rows = nle_glyph_take_rows();
-        if (fl != env->terr_floor) { memset(env->obj_mem, 0, sizeof(env->obj_mem)); env->terr_floor = fl; rows = ~0u; }
-        if (od_a >= 0 && g_od.valid && g_od.row == od_a) g_od.rows |= rows;
+        nh_od_rows(env, fl != env->terr_floor);
+        if (fl != env->terr_floor) { memset(env->obj_mem, 0, sizeof(env->obj_mem)); env->terr_floor = fl; } // a new level
         int hx = (int)env->blstats[NLE_BL_X], hy = (int)env->blstats[NLE_BL_Y];
         int hero = hx >= 0 && hx < NH_COLS && hy >= 0 && hy < NH_ROWS ? hy * NH_COLS + hx : -1;
         int mon[256], nmon = 0, item[256], nitem = 0; // in cell order, the first 256 of each
@@ -1334,7 +1287,7 @@ static void nethack_sync_buffers(Nethack* env) {
 
 void puf_step(Nethack* env) {
     nethack_sync_buffers(env); // agent pointers are re-dealt between epochs
-    nethack_od_begin(env);
+    nh_od_begin(env);
     nethack_inv_state_rebind(env);
     if (env->pending_reset) {
         // the actions were picked on the frame before this reset: return the new game's first frame instead of playing them
