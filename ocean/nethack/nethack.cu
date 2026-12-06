@@ -68,11 +68,50 @@ static_assert(NH_MSG_CONCAT_OFF == 612 && NH_MINV_OFF == 1040 && NH_MLI_OFF == 1
 // ---- lookup tables ----
 
 // E_eff = E + K[kind(g)] + S[sub(g)]: kind and sub (one row per monster species across its forms) from display.h
-#define NH_GM_QUAL static __device__ const
-#include "glyph_map_tried.h"
-#undef NH_GM_QUAL
-static_assert(NH_GM_VOCAB == NH_GLYPH_VOCAB, "glyph map vocab");
-static constexpr int NH_NKIND = NH_GM_NKIND, NH_NSUB = NH_GM_NSUB;
+// kind: the glyph's block in NetHack 3.6.6's glyph layout (display.h), then the env's appended tokens (10 appearance classes, tags)
+__host__ __device__ constexpr int nh_glyph_kind(int g) {
+    constexpr int b[24] = {381, 762, 763, 1144, 1525, 1906, 2359, 2446, 2509, 2541, 5589, 5595, 5976, 5977, 5981, 5985, 5989, 5996,
+                           6024, 6033, 6058, 6099, 6139, 6166};
+    int k = 0;
+    while (k < 24 && g >= b[k]) k++;
+    return k;
+}
+// sub: one row per monster species across its forms (normal, pet, detected, body, ridden, statue, swallowing), per explosion and
+// zap type, per object, map feature and warning, and per appended token
+__host__ __device__ constexpr int nh_glyph_sub(int g) {
+    constexpr int b[14] = {0, 381, 762, 763, 1144, 1525, 1906, 2359, 2446, 2509, 2541, 5589, 5595, 5976};
+    int k = nh_glyph_kind(g), o = g - (k < 14 ? b[k] : 5977);
+    switch (k) {
+    case 0: case 1: case 3: case 4: case 5: case 12: return o;
+    case 2: return 381;
+    case 6: return 382 + o;
+    case 7: return 835 + o;
+    case 8: return 922 + o / 9;
+    case 9: return 929 + o / 4;
+    case 10: return o / 8;
+    case 11: return 937 + o;
+    case 13: return 943;
+    default: return 944 + o;
+    }
+}
+static constexpr int NH_NKIND = 25, NH_NSUB = 1137;
+static_assert(nh_glyph_kind(NH_GLYPH_VOCAB - 1) == NH_NKIND - 1 && nh_glyph_sub(NH_GLYPH_VOCAB - 1) == NH_NSUB - 1 && nh_glyph_kind(NH_PAD_GLYPH) == 13, "embedding factors");
+// the glyphs of each kind and of each sub, ascending: the backward's row sums for K and S
+__device__ int nh_kind_csr_off[NH_NKIND + 1], nh_sub_csr_off[NH_NSUB + 1];
+__device__ short nh_kind_csr_glyph[NH_GLYPH_VOCAB], nh_sub_csr_glyph[NH_GLYPH_VOCAB];
+static void nh_glyph_csr_init(void) {
+    static int ko[NH_NKIND + 1], so[NH_NSUB + 1], kc[NH_NKIND], sc[NH_NSUB];
+    static short kg[NH_GLYPH_VOCAB], sg[NH_GLYPH_VOCAB];
+    for (int g = 0; g < NH_GLYPH_VOCAB; g++) { ko[nh_glyph_kind(g) + 1]++; so[nh_glyph_sub(g) + 1]++; }
+    for (int r = 0; r < NH_NKIND; r++) ko[r + 1] += ko[r];
+    for (int r = 0; r < NH_NSUB; r++) so[r + 1] += so[r];
+    for (int g = 0; g < NH_GLYPH_VOCAB; g++) {
+        int k = nh_glyph_kind(g), u = nh_glyph_sub(g);
+        kg[ko[k] + kc[k]++] = (short)g; sg[so[u] + sc[u]++] = (short)g;
+    }
+    cudaMemcpyToSymbol(nh_kind_csr_off, ko, sizeof ko); cudaMemcpyToSymbol(nh_kind_csr_glyph, kg, sizeof kg);
+    cudaMemcpyToSymbol(nh_sub_csr_off, so, sizeof so); cudaMemcpyToSymbol(nh_sub_csr_glyph, sg, sizeof sg);
+}
 // armor category per otyp (ARM_SUIT 0 .. ARM_SHIRT 6, -1 not armor), device copy of nh_obj_armcat in netlib.h
 static __device__ const signed char nh_obj_armcat_dev[NH_NUM_OBJECTS] = {
   -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
@@ -146,6 +185,7 @@ static unsigned char* nh_locc_lut_dev = NULL;  // glyph -> 9-class local id
 static unsigned char* nh_terrc_lut_dev = NULL; // glyph -> 17-class terrain id
 static void nh_v5_luts_init(void) {
     if (nh_locc_lut_dev) return;
+    nh_glyph_csr_init();
     unsigned char* loc = (unsigned char*)malloc(NH_GLYPH_VOCAB);
     unsigned char* ter = (unsigned char*)malloc(NH_GLYPH_VOCAB);
     for (int g = 0; g < NH_GLYPH_VOCAB; g++) {
@@ -570,7 +610,7 @@ __global__ void nh_eff_kernel(precision_t* e, const precision_t* E, const precis
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= NH_GLYPH_VOCAB * NH_EMBED_DIM) return;
     int g = i / NH_EMBED_DIM, d = i % NH_EMBED_DIM;
-    e[i] = from_float(to_float(E[i]) + to_float(K[nh_glyph_kind[g] * NH_EMBED_DIM + d]) + to_float(S[nh_glyph_sub[g] * NH_EMBED_DIM + d]));
+    e[i] = from_float(to_float(E[i]) + to_float(K[nh_glyph_kind(g) * NH_EMBED_DIM + d]) + to_float(S[nh_glyph_sub(g) * NH_EMBED_DIM + d]));
 }
 // glyph of table row r and the weight matrix whose first 32 columns read the embedding
 __device__ __forceinline__ int nh_table_glyph(int r, const NethackEncoderWeights& w, const precision_t** W, int* ld) {
