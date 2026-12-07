@@ -41,6 +41,7 @@ struct Env {
     int target_slot; // NH_TARGET: this step's TARGET head slot
     int ev_verbs[NETHACK_NUM_ACTIONS], ev_altd[3], ev_x0, ev_y0, ev_x, ev_y, ev_d0, ev_dn, ev_dl; long ev_t0, ev_epid; // NH_START_EPLOG: per-episode Astral diagnostics
     int ev_seg, ev_start; // the episode's start (starts.h): segment and index, -1 a new game
+    float ev_kitf; // its kit keep fraction (1: the whole kit)
     const char* new_options; // the options file of an ordinary new game
     ph_obs obs;
 
@@ -227,10 +228,10 @@ static void nethack_add_log(Nethack* env, int how) { // how: nle how_done, -1 = 
         char vb[NETHACK_NUM_ACTIONS * 8], *q = vb;
         for (int i = 0; i < NETHACK_NUM_ACTIONS; i++) q += sprintf(q, i ? ",%d" : "%d", env->ev_verbs[i]);
         fprintf(stderr, "ASTRAL_EP ep=%ld how=%d steps=%d turns=%ld altar=%d offers=%d hp=%d/%d xl=%d t0=%ld x0=%d y0=%d x1=%d y1=%d"
-                " dl=%d dc=%d dr=%d verbs=%s killer=%d d0=%d dmax=%d dn1=%d dl1=%d ret=%.2f score=%ld role=%d free=%d seg=%s start=%d\n", env->ev_epid, how, env->stats.length, (long)env->prev_time, env->stats.on_astral_altar,
+                " dl=%d dc=%d dr=%d verbs=%s killer=%d d0=%d dmax=%d dn1=%d dl1=%d ret=%.2f score=%ld role=%d free=%d seg=%s start=%d kitf=%.3f\n", env->ev_epid, how, env->stats.length, (long)env->prev_time, env->stats.on_astral_altar,
                 env->stats.offers, env->stats.last_hp, env->stats.last_hpmax, env->stats.last_xlvl, env->ev_t0, env->ev_x0,
                 env->ev_y0, env->ev_x, env->ev_y, env->ev_altd[0], env->ev_altd[1], env->ev_altd[2], vb, env->internal[9], env->ev_d0, env->stats.max_depth, env->ev_dn, env->ev_dl, env->stats.ret, (long)env->prev_score, env->role_idx,
-                env->stats.free_actions, nethack_seg_name(env->ev_seg), env->ev_start);
+                env->stats.free_actions, nethack_seg_name(env->ev_seg), env->ev_start, env->ev_seg < 0 ? 1.0 : (double)env->ev_kitf);
     }
     env->log.astral_altar += (float)env->stats.on_astral_altar;
     env->log.offers += (float)env->stats.offers;
@@ -781,7 +782,8 @@ void puf_init(Env* env, Dict* kwargs) {
     env->mask_search20 = dict_get(kwargs, "mask_search20");
     env->mask_run = dict_get(kwargs, "mask_run");
     env->multi_role = dict_get(kwargs, "multi_role");
-    nethack_starts_init(dict_get_str(kwargs, "starts"), dict_get_str(kwargs, "starts_dir"), (int)dict_get(kwargs, "starts_heldout"), &env->cfg);
+    nethack_starts_init(dict_get_str(kwargs, "starts"), dict_get_str(kwargs, "starts_dir"), (int)dict_get(kwargs, "starts_heldout"),
+        (int)dict_get(kwargs, "starts_dropout"), &env->cfg);
 }
 
 // Export order: outcomes first (score/depth/reaches/deaths), then action
